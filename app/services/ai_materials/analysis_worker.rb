@@ -45,18 +45,20 @@ module AiMaterials
 
     def complete(id:, token:, result:)
       with_lease(id, token) do |analysis, operation|
-        authorized_source!(analysis, operation)
+        item = authorized_source!(analysis, operation, lock: operation == "summary")
         usage = reserved_usage(analysis, operation) || raise(InvalidLease)
         fields = if operation == "transcription"
           validate_transcription!(result, usage)
         else
           validate_summary!(result)
         end
+        renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
           lease_token: nil, lease_expires_at: nil))
         usage.update!(state: "consumed")
         AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
-          audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result))
+          audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
+          filename_changed: renamed)
       end
     end
 
@@ -96,7 +98,8 @@ module AiMaterials
           [ UsageBudget::SUMMARY_MODEL, "mock" ].include?(model)
         raise InvalidResult
       end
-      { summary: { summary: text, category: category, keywords: keywords, entities: entities }, summary_model: model }
+      { summary: { summary: text, category: category, keywords: keywords, entities: entities,
+        filename_title: SegmentFilename.clean(result["filename_title"]) }, summary_model: model }
     end
 
     def with_lease(id, token)
@@ -113,14 +116,15 @@ module AiMaterials
       end
     end
 
-    def authorized_source!(analysis, operation)
+    def authorized_source!(analysis, operation, lock: false)
       segment = analysis.ai_audio_segment
       job = segment.ai_audio_job
       membership = job.organization_membership
       unless membership.organization_id == job.organization_id && AnalysisAccess.allowed?(membership, operation)
         raise Unavailable
       end
-      source = job.organization.drive_items.active.find(segment.drive_item_id)
+      items = job.organization.drive_items.active
+      source = (lock ? items.lock : items).find(segment.drive_item_id)
       raise Unavailable unless source.file_hash == analysis.source_sha256
 
       source
