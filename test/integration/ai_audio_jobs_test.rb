@@ -40,6 +40,42 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal wav, audio.absolute_storage_path.binread
   end
 
+  test "音声整理は組織の設定を使い、分割完了時にクラウド文字起こしを予約する" do
+    audio = create_audio!(organization: @organization)
+    parent = @organization.drive_items.create!(name: "source folder", owner_user: @actor, item_type: :directory)
+    audio.update!(parent: parent)
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    %w[audio_material_management audio_transcription audio_cloud_transcription audio_ai_summary].each do |key|
+      flag = FeatureFlag.find_or_create_by!(key: key)
+      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
+    end
+    body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
+    post @path, params: body, as: :json
+    assert_response :forbidden
+    @organization.create_ai_material_tenant_setting!(processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
+    post @path, params: body, as: :json
+    assert_response :accepted
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
+      mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+      mp3.rewind
+      worker.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [ [ 0, 1000 ] ], files: [ { tempfile: mp3 } ])
+    end
+    job = AiAudioJob.find(lease[:id])
+    segment = job.ai_audio_segments.first
+    @saved_paths << segment.drive_item.absolute_storage_path
+    assert_equal parent, job.output_folder.parent
+    assert_equal parent, audio.reload.parent
+    analysis = segment.ai_audio_analysis
+    assert_equal "queued", analysis.transcription_state
+    assert analysis.correction_requested
+    assert_equal "reserved", analysis.ai_audio_analysis_usages.sole.state
+    get "/api/v1/organizations/#{@organization.id}/drive_items/#{segment.drive_item_id}/ai_analysis"
+    assert_response :ok
+    assert_equal "queued", response.parsed_body.dig("data", "transcription_state")
+  end
+
   test "別組織のIDや偽の音声が混ざる場合は一件も登録しない" do
     own = create_audio!(organization: @organization)
     foreign = create_audio!(organization: organizations(:two))

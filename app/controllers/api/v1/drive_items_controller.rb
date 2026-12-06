@@ -9,7 +9,7 @@ class Api::V1::DriveItemsController < ApplicationController
 
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
-  before_action :set_active_drive_item, only: %i[show update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -263,6 +263,18 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def show
     render json: drive_item_json(@drive_item, include_breadcrumbs: true)
+  end
+
+  def ai_analysis
+    response.headers["Cache-Control"] = "private, no-store"
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    unless policy.allowed?(:view)
+      return render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
+    end
+
+    segment = AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: current_organization.id })
+      .find_by(drive_item: @drive_item)
+    render json: { data: segment&.ai_audio_analysis&.result_json }
   end
 
   def update

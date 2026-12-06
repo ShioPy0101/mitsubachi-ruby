@@ -36,6 +36,21 @@ module AiMaterials
       raise
     end
 
+    def enqueue_organized_cloud!(segment, job)
+      with_analysis(segment) do |analysis|
+        unless AnalysisAccess.allowed?(job.organization_membership, "transcription")
+          analysis.update!(transcription_state: "failed", error_code: "source_unavailable")
+          next
+        end
+        begin
+          enqueue_locked!(analysis, "transcription", transcription_method: "cloud", correction_requested: job.processing_options.fetch("gemini"))
+        rescue UsageBudget::Limit
+          analysis.update!(transcription_state: "failed", error_code: "analysis_limit")
+          AnalysisLog.record(analysis, "usage_rejected", "transcription")
+        end
+      end
+    end
+
     def save_browser(segment, payload)
       text = payload["transcription"]
       language = payload["language"]
@@ -69,7 +84,7 @@ module AiMaterials
 
         analysis.update!(
           transcription_state: "succeeded", transcription_method: "browser",
-          transcription: text, transcription_model: BROWSER_MODEL, language: language, transcription_segments: segments,
+          transcription: text, transcription_model: BROWSER_MODEL, language: language, transcription_segments: segments, transcribed_at: Time.current,
           summary_state: "idle", summary: nil, summary_model: nil, error_code: nil,
           correction_requested: payload["correct_transcription"] == true
         )
@@ -88,6 +103,7 @@ module AiMaterials
       analysis.update!(correction_requested: false)
       membership = analysis.ai_audio_segment.ai_audio_job.organization_membership
       return unless AnalysisAccess.allowed?(membership, "summary") && analysis.transcription.present?
+      return unless ProcessingOptions.permits?(analysis.ai_audio_segment.ai_audio_job, "summary")
       return if analysis.invalid_browser_transcript? || analysis.correction_complete?
 
       enqueue_locked!(analysis, "summary")

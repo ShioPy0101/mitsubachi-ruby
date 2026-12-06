@@ -24,7 +24,8 @@ module AiMaterials
           job.update!(state: "running", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
           {
             id: job.id, organization_id: job.organization_id, source_path: source_path,
-            lease_token: job.lease_token, browser_vad: job.browser_vad
+            lease_token: job.lease_token, browser_vad: job.browser_vad,
+            split_options: job.processing_options&.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")&.merge("browser_transcription" => job.processing_options["transcription"] == "browser")
           }
         end
         return if result == :empty
@@ -51,7 +52,8 @@ module AiMaterials
         end
         intervals.zip(files).each_with_index do |((start_ms, end_ms), file), index|
           segment = publish_segment!(job, folder, file, index + 1, published)
-          job.ai_audio_segments.create!(drive_item: segment, position: index + 1, start_ms: start_ms, end_ms: end_ms)
+          saved = job.ai_audio_segments.create!(drive_item: segment, position: index + 1, start_ms: start_ms, end_ms: end_ms)
+          SegmentAnalyses.new.enqueue_organized_cloud!(saved, job) if job.processing_options&.fetch("transcription") == "cloud"
         end
         job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
         AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
@@ -85,6 +87,9 @@ module AiMaterials
       membership = job.organization_membership
       unless membership.active? && membership.organization_id == job.organization_id &&
           AccessPolicy.new(user: membership.user, organization: job.organization).allowed?(:split)
+        raise NotAuthorized
+      end
+      if job.processing_options && !ProcessingOptions.available?(job.organization, job.processing_options)
         raise NotAuthorized
       end
       scope = job.organization.drive_items.active

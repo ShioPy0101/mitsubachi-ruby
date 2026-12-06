@@ -29,7 +29,7 @@ class AiAudioAnalysis < ApplicationRecord
       transcription_model: transcription_model, transcription: invalid ? nil : transcription, language: language,
       transcription_invalid: invalid, summary_state: summary_state, summary: invalid ? nil : summary,
       corrected_transcription: invalid ? nil : summary&.fetch("corrected_transcription", nil),
-      summary_model: summary_model, error_code: error_code
+      summary_model: summary_model, error_code: error_code, transcribed_at: transcribed_at, summarized_at: summarized_at
     }
   end
 end
