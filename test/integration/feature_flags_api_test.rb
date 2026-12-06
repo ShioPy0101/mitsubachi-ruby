@@ -31,6 +31,16 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
     assert_equal 5, response.parsed_body.dig("data", "limits", "summary_daily_requests")
+
+    patch path, params: { limits: { summary_daily_requests: 120, cloud_audio_daily_ms: 7_200_000 } }, as: :json
+    assert_response :ok
+    assert_equal 120, response.parsed_body.dig("data", "limits", "summary_daily_requests")
+    assert_equal 7_200_000, response.parsed_body.dig("data", "limits", "cloud_audio_daily_ms")
+
+    [ -1, 1.5, 2**31 ].each do |invalid|
+      patch path, params: { limits: { summary_daily_requests: invalid } }, as: :json
+      assert_response :unprocessable_content
+    end
     assert_not FeatureFlags::Evaluator.new(organization: @organization).enabled?("ai_material_management")
   end
 
@@ -144,5 +154,10 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal true, response.parsed_body.dig("data", "permissions", "can_upload")
     assert_equal false, response.parsed_body.dig("data", "available", "can_analyze")
+    assert_not response.parsed_body.fetch("data").key?("limits")
+
+    patch path, params: { limits: { summary_daily_requests: 0 }, can_upload: false }, as: :json
+    assert_response :bad_request
+    assert @membership.reload.ai_material_membership_setting.can_upload?
   end
 end

@@ -2279,7 +2279,7 @@ paths:
       - { name: user_id, in: path, required: true, schema: { type: integer } }
     get:
       operationId: getOrganizationAiMaterialMembershipSettings
-      summary: Return the user's AI material permissions and available features in the organization.
+      summary: Return the user's AI material permissions, available features, and recorded usage.
       responses:
         "200":
           description: Permissions and availability.
@@ -2289,7 +2289,7 @@ paths:
           $ref: "#/components/responses/NotFound"
     patch:
       operationId: updateOrganizationAiMaterialMembershipSettings
-      summary: Change user permissions within the features provided to the organization.
+      summary: Change user permissions within the features provided to the organization. Usage limits are configured per organization.
       requestBody:
         content:
           application/json:
