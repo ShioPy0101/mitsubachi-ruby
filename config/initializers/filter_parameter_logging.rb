@@ -10,4 +10,4 @@ Rails.application.config.filter_parameters += [
 ]
 
 # Inference content is user data. Keep it out of HTTP and SQL logs.
-Rails.application.config.filter_parameters += [ /\A(?:transcription|summary)\z/ ]
+Rails.application.config.filter_parameters += [ /\A(?:transcription|corrected_transcription|transcription_segments|summary)\z/ ]

@@ -20,7 +20,7 @@ module AiMaterials
               segment = analysis.ai_audio_segment
               { source_path: AudioSource.path!(item), duration_ms: segment.end_ms - segment.start_ms }
             else
-              { transcription: analysis.transcription }
+              { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
           rescue InvalidTranscript
             finish_failure!(analysis, operation, "invalid_transcript", "released")
@@ -52,9 +52,9 @@ module AiMaterials
         item = authorized_source!(analysis, operation, lock: operation == "summary")
         usage = reserved_usage(analysis, operation) || raise(InvalidLease)
         fields = if operation == "transcription"
-          validate_transcription!(result, usage)
+          validate_transcription!(result, usage, analysis.ai_audio_segment)
         else
-          validate_summary!(result)
+          validate_summary!(result, usage)
         end
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
@@ -63,6 +63,7 @@ module AiMaterials
         AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
           filename_changed: renamed)
+        SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
       end
     end
 
@@ -80,7 +81,7 @@ module AiMaterials
       ids.first(200).select { |id| id.is_a?(String) && id.match?(/\A[0-9a-f-]{36}\z/i) }
     end
 
-    def validate_transcription!(result, usage)
+    def validate_transcription!(result, usage, segment)
       text, language, model, duration, requests = result.values_at("transcription", "language", "model", "audio_ms", "request_count")
       unless text.is_a?(String) && text.length <= SegmentAnalyses::MAX_TEXT &&
           (language.nil? || (language.is_a?(String) && language.length <= 32)) &&
@@ -91,19 +92,30 @@ module AiMaterials
       end
       usage.update!(audio_ms: duration, request_count: requests,
         estimated_neurons: UsageBudget.neurons(duration), estimated_cost_micro_usd: UsageBudget.cloud_cost(duration) + requests)
-      { transcription: text, transcription_model: model, language: language, summary_state: "idle", summary: nil, summary_model: nil }
+      segments = TranscriptionSegments.validate!(result["segments"], segment.end_ms - segment.start_ms)
+      { transcription: text, transcription_model: model, language: language, transcription_segments: segments,
+        summary_state: "idle", summary: nil, summary_model: nil }
+    rescue TranscriptionSegments::Invalid
+      raise InvalidResult
     end
 
-    def validate_summary!(result)
+    def validate_summary!(result, usage)
       text, category, keywords, entities, model = result.values_at("summary", "category", "keywords", "entities", "model")
+      correction, status, version, cost = result.values_at("corrected_transcription", "correction_status", "railway_data_version", "estimated_cost_micro_usd")
       unless text.is_a?(String) && text.length.between?(1, 4_000) &&
           category.is_a?(String) && category.length <= 120 &&
           [ keywords, entities ].all? { |items| items.is_a?(Array) && items.length <= 30 && items.all? { |item| item.is_a?(String) && item.length <= 120 } } &&
-          [ UsageBudget::SUMMARY_MODEL, "mock" ].include?(model)
+          [ UsageBudget::SUMMARY_MODEL, "mock" ].include?(model) &&
+          [ nil, "applied", "not_applied", "non_transit" ].include?(status) &&
+          (status == "applied" ? correction.is_a?(String) && correction.present? && correction.length <= 18_000 : correction.nil?) &&
+          (version.nil? || version.is_a?(String) && version.match?(/\A[0-9a-f]{64}\z/)) &&
+          (cost.nil? || cost.is_a?(Integer) && cost.between?(0, usage.estimated_cost_micro_usd))
         raise InvalidResult
       end
+      usage.update!(estimated_cost_micro_usd: cost) unless cost.nil?
       { summary: { summary: text, category: category, keywords: keywords, entities: entities,
-        filename_title: SegmentFilename.clean(result["filename_title"]) }, summary_model: model }
+        filename_title: SegmentFilename.clean(result["filename_title"]), corrected_transcription: correction,
+        correction_status: status, railway_data_version: version }, summary_model: model }
     end
 
     def with_lease(id, token)

@@ -5,6 +5,9 @@ module AiMaterials
     SUMMARY_MODEL = "gemini-3.1-flash-lite"
     CLOUD_CHUNK_MS = 55_000
     MAX_MONTHLY_COST = 6_000_000 # Micro-USD
+    # Gateway precharges each attempt. At most six Agent requests use up to
+    # 173,304 micro-USD each. The worker settles the reservation after success.
+    SUMMARY_RESERVATION_MICRO_USD = 1_040_000
     LIMIT_DEFAULTS = {
       membership: { cloud_audio_daily_ms: 20.minutes.in_milliseconds, cloud_audio_monthly_ms: 2.hours.in_milliseconds,
                     summary_daily_requests: 20, summary_monthly_requests: 200 },
@@ -106,8 +109,7 @@ module AiMaterials
           estimated_cost_micro_usd: self.class.cloud_cost(predicted) + requests
         }
       else
-        input_bytes = analysis.transcription.bytesize
-        { model: SUMMARY_MODEL, audio_ms: 0, request_count: 1, estimated_cost_micro_usd: (input_bytes + 3) / 4 + 2_536 }
+        { model: SUMMARY_MODEL, audio_ms: 0, request_count: 1, estimated_cost_micro_usd: SUMMARY_RESERVATION_MICRO_USD }
       end
     end
   end

@@ -32,7 +32,7 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
     analysis = if operation == "browser_transcription"
       service.save_browser(segment, request.request_parameters)
     else
-      service.enqueue(segment, operation)
+      service.enqueue(segment, operation, correct_transcription: request.request_parameters["correct_transcription"] == true)
     end
     render json: { data: analysis.result_json }, status: analysis.active? ? :accepted : :ok
   end
