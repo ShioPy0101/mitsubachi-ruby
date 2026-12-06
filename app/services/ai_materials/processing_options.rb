@@ -5,10 +5,6 @@ module AiMaterials
       "gemini" => false, "bitrate_kbps" => 96, "minimum_silence_ms" => 500,
       "noise_db" => -35, "padding_ms" => 150
     }.freeze
-    FLAGS = {
-      "browser_vad" => "audio_browser_vad", "browser" => "audio_browser_transcription",
-      "cloud" => "audio_cloud_transcription", "gemini" => "audio_ai_summary"
-    }.freeze
     MODELS = { "browser" => SegmentAnalyses::BROWSER_MODEL, "cloud" => UsageBudget::TRANSCRIPTION_MODEL }.freeze
 
     class Invalid < StandardError; end
@@ -32,21 +28,13 @@ module AiMaterials
       options
     end
 
-    def self.available?(organization, options)
-      return false unless self.for(organization)["enabled"] && options["enabled"]
-
-      mode = options.fetch("transcription")
-      keys = %w[ai_material_management audio_material_management audio_auto_split]
-      keys << FLAGS.fetch("browser_vad") if options["detection"] == "browser_vad"
-      keys.concat([ "audio_transcription", FLAGS.fetch(mode) ]) if mode != "none"
-      keys << FLAGS.fetch("gemini") if options["gemini"]
-      FeatureFlags::Evaluator.new(organization: organization).enabled?(*keys)
-    end
-
     def self.permits?(job, operation)
+      current = self.for(job.organization)
+      return false unless current.fetch("enabled")
+
+      # 既存の手動解析ジョブには方式のスナップショットがない。保存済み素材の操作は維持する。
       options = job.processing_options
       return true unless options
-      return false unless available?(job.organization, options)
 
       case operation
       when "transcription" then options["transcription"] == "cloud"

@@ -61,16 +61,31 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     assert_equal false, response.parsed_body.dig("data", "flags", "sample_feature")
   end
 
+  test "通常の音声限定アップロードはAI有効化とは独立し、拡張子の偽装を拒否する" do
+    sign_in_with_magic_link(@member)
+    @organization.update!(audio_only_uploads: true)
+    Tempfile.create([ "fake", ".mp3" ]) do |file|
+      file.write("this is not audio")
+      file.flush
+      upload = Rack::Test::UploadedFile.new(file.path, "audio/mpeg")
+      assert_no_difference "DriveItem.count" do
+        post "#{@base_path}/drive_items", params: { file: upload, name: "fake", item_type: "file" }
+        assert_response :unsupported_media_type
+      end
+    end
+    get "#{@base_path}/audio_preferences"
+    assert_response :ok
+    assert_equal true, response.parsed_body.dig("data", "audio_only_uploads")
+    assert_equal false, response.parsed_body.dig("data", "enabled")
+  end
+
   test "AIアップロードを権限と実ファイルの種類で検査する" do
     sign_in_with_magic_link(@member)
     post "#{@base_path}/ai_audio_uploads"
     assert_response :forbidden
 
     @membership.create_ai_material_membership_setting!(enabled: true, can_upload: true)
-    %w[ai_material_management audio_material_upload].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.create!(feature_flag: flag, enabled: true)
-    end
+    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
     Tempfile.create([ "fake-audio", ".mp3" ]) do |file|
       file.write("this file is not audio")
       file.flush
@@ -120,10 +135,7 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     patch path, params: { enabled: true }, as: :json
     assert_response :forbidden
 
-    %w[ai_material_management audio_material_upload].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.create!(feature_flag: flag, enabled: true)
-    end
+    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
     patch path, params: { enabled: true, can_analyze: true }, as: :json
     assert_response :forbidden
     assert_nil @membership.reload.ai_material_membership_setting

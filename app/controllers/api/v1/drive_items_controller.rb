@@ -119,7 +119,14 @@ class Api::V1::DriveItemsController < ApplicationController
 
     if item_type == "file"
       uploaded_file = params[:file]
-      if upload_too_large?(uploaded_file)
+      ai_intake = params[:organize_after_upload] == "true"
+      if ai_intake
+        policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+        unless policy.allowed?(:upload) && policy.organizing?
+          return render_api_error(:forbidden, "AI素材アップロードの利用権限がありません", status: :forbidden)
+        end
+      end
+      if upload_too_large?(uploaded_file) || (ai_intake && uploaded_file.size > AiMaterials::AudioSource::MAX_BYTES)
         render_api_error(:payload_too_large, "ファイルサイズが上限を超えています", status: :content_too_large)
         return
       end
@@ -149,6 +156,12 @@ class Api::V1::DriveItemsController < ApplicationController
 
       upload_hash = stored_file.sha256
       upload_attempt.transition!(:start_validation)
+      if (ai_intake || current_organization.audio_only_uploads?) &&
+          !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(Marcel::MimeType.for(stored_file.temporary_path))
+        upload_attempt.transition!(:validation_failed)
+        stored_file.cleanup_temporary!
+        return render_api_error(:unsupported_audio, "MP3・WAV・FLACの音声ファイルを指定してください", status: :unsupported_media_type)
+      end
       replace_target = nil
       if replace_trashed_drive_item_id.present?
         replace_target = replace_target_for_upload(upload_hash)

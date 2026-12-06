@@ -1,11 +1,4 @@
 class Api::V1::AiAudioUploadsController < Api::V1::DriveItemsController
-  MAX_AUDIO_BYTES = 100.megabytes
-  AUDIO_TYPES = {
-    "mp3" => %w[audio/mpeg],
-    "wav" => %w[audio/x-wav audio/wav],
-    "flac" => %w[audio/flac audio/x-flac]
-  }.freeze
-
   before_action :authorize_audio_upload!
 
   def create
@@ -13,14 +6,14 @@ class Api::V1::AiAudioUploadsController < Api::V1::DriveItemsController
     unless file.is_a?(ActionDispatch::Http::UploadedFile)
       return render_api_error(:invalid_file, "音声ファイルを指定してください", status: :unprocessable_content)
     end
-    if file.size > [ MAX_AUDIO_BYTES, Rails.configuration.x.max_upload_size_bytes ].min
+    if file.size > [ AiMaterials::AudioSource::MAX_BYTES, Rails.configuration.x.max_upload_size_bytes ].min
       return render_api_error(:payload_too_large, "音声ファイルが上限を超えています", status: :content_too_large)
     end
 
     extension = get_extension_from_filename(file.original_filename)
     actual_type = Marcel::MimeType.for(file.tempfile)
     file.tempfile.rewind
-    unless AUDIO_TYPES.fetch(extension, []).include?(actual_type)
+    unless AiMaterials::AudioSource::TYPES.fetch(extension, []).include?(actual_type)
       return render_api_error(:unsupported_audio, "MP3、WAV、FLACの音声ファイルを指定してください", status: :unsupported_media_type)
     end
 

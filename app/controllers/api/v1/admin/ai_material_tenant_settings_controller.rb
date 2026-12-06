@@ -41,7 +41,7 @@ class Api::V1::Admin::AiMaterialTenantSettingsController < Api::V1::Admin::BaseC
   end
 
   def require_provision!
-    return if FeatureFlags::Evaluator.new(organization: current_organization).enabled?("ai_material_management")
+    return if AiMaterials::ProcessingOptions.for(current_organization).fetch("enabled")
 
     render_api_error(:forbidden, "組織にAI素材管理が提供されていません", status: :forbidden)
   end

@@ -1,6 +1,5 @@
 module AiMaterials
   module BrowserVad
-    KEY = "audio_browser_vad"
     FIELDS = %w[schema_version method model duration_ms speech_ms segment_count segments source_sha256].sort.freeze
     MAX_DURATION_MS = 2.hours.in_milliseconds.to_i
     MAX_SEGMENTS = 100

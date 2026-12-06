@@ -4,10 +4,14 @@ class Api::V1::SystemAdmin::FeatureFlagsController < Api::V1::SystemAdmin::BaseC
   rescue_from ActionController::BadRequest, with: -> { render_api_error(:bad_request, "設定値が無効です", status: :bad_request) }
 
   def index
-    render json: { data: FeatureFlag.order(:key).map { |flag| serialize(flag) } }
+    render json: { data: managed_flags.order(:key).map { |flag| serialize(flag) } }
   end
 
   def create
+    if AiAuditEvent::FEATURES.include?(params[:key])
+      return render_api_error(:retired_feature, "音声素材の設定は組織設定から管理してください", status: :unprocessable_content)
+    end
+
     flag = FeatureFlag.new(key: params[:key], **definition_attributes)
     FeatureFlag.transaction do
       flag.save!
@@ -30,7 +34,7 @@ class Api::V1::SystemAdmin::FeatureFlagsController < Api::V1::SystemAdmin::BaseC
     organization = find_organization
     overrides = organization.organization_feature_flags.pluck(:feature_flag_id, :enabled).to_h
     render json: {
-      data: FeatureFlag.order(:key).map { |flag| serialize(flag).merge(override: overrides[flag.id]) }
+      data: managed_flags.order(:key).map { |flag| serialize(flag).merge(override: overrides[flag.id]) }
     }
   end
 
@@ -69,7 +73,11 @@ class Api::V1::SystemAdmin::FeatureFlagsController < Api::V1::SystemAdmin::BaseC
   end
 
   def find_flag
-    FeatureFlag.find_by!(key: params[:key])
+    managed_flags.find_by!(key: params[:key])
+  end
+
+  def managed_flags
+    FeatureFlag.where.not(key: AiAuditEvent::FEATURES)
   end
 
   def find_organization
@@ -81,12 +89,6 @@ class Api::V1::SystemAdmin::FeatureFlagsController < Api::V1::SystemAdmin::BaseC
   end
 
   def audit!(flag, operation, changes, organization: nil)
-    if AiAuditEvent::FEATURES.include?(flag.key)
-      return AiAuditEvent.create!(organization: organization, actor_user: current_user,
-        event: operation.delete_prefix("feature_flag."), operation: "feature_flag",
-        details: { feature_key: flag.key, changes: changes })
-    end
-
     log = record_operation!(
       operation_type: operation, target: flag, organization: organization,
       changes: changes, metadata: { feature_key: flag.key }

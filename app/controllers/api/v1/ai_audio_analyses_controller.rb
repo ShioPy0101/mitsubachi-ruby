@@ -12,7 +12,7 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
 
   def index
     response.headers["Cache-Control"] = "private, no-store"
-    options = AiMaterials::AnalysisAccess::FLAGS.keys.index_with do |operation|
+    options = AiMaterials::AnalysisAccess::OPERATIONS.index_with do |operation|
       AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
     end
     records = available_segments.order(:position).includes(:drive_item, :ai_audio_analysis)
@@ -23,7 +23,7 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
   def create
     response.headers["Cache-Control"] = "private, no-store"
     operation = params[:operation]
-    unless AiMaterials::AnalysisAccess::FLAGS.key?(operation) && AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
+    unless AiMaterials::AnalysisAccess::OPERATIONS.include?(operation) && AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
       return render_api_error(:forbidden, "この音声解析を実行できません", status: :forbidden)
     end
 

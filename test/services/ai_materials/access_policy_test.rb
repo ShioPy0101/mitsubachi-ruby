@@ -6,11 +6,7 @@ module AiMaterials
       @user = users(:one)
       @organization = organizations(:one)
       @membership = @user.active_membership_for(@organization)
-      @tenant_settings = @organization.create_ai_material_tenant_setting!
-      %w[ai_material_management audio_material_upload audio_auto_split audio_transcription].each do |key|
-        flag = FeatureFlag.find_or_create_by!(key: key)
-        @organization.organization_feature_flags.create!(feature_flag: flag, enabled: true)
-      end
+      @tenant_settings = @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
       @member_settings = @membership.create_ai_material_membership_setting!(
         enabled: true, can_upload: true, can_split: true, can_analyze: true
       )
@@ -18,9 +14,7 @@ module AiMaterials
 
     test "別組織の所属に設定が引き継がれない" do
       other = organizations(:two)
-      %w[ai_material_management audio_material_upload].each do |key|
-        other.organization_feature_flags.create!(feature_flag: FeatureFlag.find_by!(key: key), enabled: true)
-      end
+      other.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
       @user.organization_memberships.create!(organization: other, status: :active, role: :member)
 
       assert policy(@organization).allowed?(:upload)
@@ -36,11 +30,10 @@ module AiMaterials
     end
 
     test "無効な設定や停止中の所属では操作を拒否する" do
-      flag = FeatureFlag.find_by!(key: "ai_material_management")
-      flag.update!(emergency_disabled: true)
+      @tenant_settings.update!(processing_options: { "enabled" => false })
       assert_not policy(@organization.reload).allowed?(:view)
 
-      flag.update!(emergency_disabled: false)
+      @tenant_settings.update!(processing_options: { "enabled" => true })
       @member_settings.update!(can_upload: false)
       assert_not policy(@organization.reload).allowed?(:upload)
       assert policy(@organization).allowed?(:view)

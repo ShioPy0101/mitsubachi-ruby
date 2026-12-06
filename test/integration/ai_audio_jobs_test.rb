@@ -7,10 +7,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @path = "/api/v1/organizations/#{@organization.id}/ai_audio_jobs"
     @membership = @actor.active_membership_for(@organization)
     @membership.create_ai_material_membership_setting!(enabled: true, can_split: true)
-    %w[ai_material_management audio_auto_split].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.create!(feature_flag: flag, enabled: true)
-    end
+    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
     @saved_paths = []
     sign_in_with_magic_link(@actor)
   end
@@ -50,9 +47,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
     end
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
+    @organization.ai_material_tenant_setting.update!(processing_options: {})
     post @path, params: body, as: :json
     assert_response :forbidden
-    @organization.create_ai_material_tenant_setting!(processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
+    @organization.ai_material_tenant_setting.update!(processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
     post @path, params: body, as: :json
     assert_response :accepted
     worker = AiMaterials::WorkerJobs.new
@@ -74,6 +72,17 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     get "/api/v1/organizations/#{@organization.id}/drive_items/#{segment.drive_item_id}/ai_analysis"
     assert_response :ok
     assert_equal "queued", response.parsed_body.dig("data", "transcription_state")
+  end
+
+  test "処理中の同じ音声は再登録できる別の音声とは区別する" do
+    first = create_audio!(organization: @organization)
+    second = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ first.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+    post @path, params: { source_ids: [ first.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :conflict
+    post @path, params: { source_ids: [ second.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
   end
 
   test "別組織のIDや偽の音声が混ざる場合は一件も登録しない" do
