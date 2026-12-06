@@ -10,7 +10,7 @@ class AiAudioJob < ApplicationRecord
 
   def status_json
     {
-      id: id, source_id: source_id, destination_id: destination_id,
+      id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code
     }
   end

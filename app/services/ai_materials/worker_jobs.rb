@@ -54,6 +54,8 @@ module AiMaterials
           job.ai_audio_segments.create!(drive_item: segment, position: index + 1, start_ms: start_ms, end_ms: end_ms)
         end
         job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
+        AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
+          audio_job_id: job.id, event: "completed", operation: "split", details: { segment_count: intervals.length })
       end
       committed = true
     ensure
@@ -65,6 +67,8 @@ module AiMaterials
       job.with_lock do
         verify_lease!(job, token)
         job.update!(state: "failed", error_code: "split_failed", lease_token: nil, lease_expires_at: nil)
+        AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
+          audio_job_id: job.id, event: "failed", operation: "split", details: { reason: "split_failed" })
       end
     end
 

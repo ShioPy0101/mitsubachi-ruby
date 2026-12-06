@@ -46,7 +46,12 @@ class Api::V1::AiAudioJobsController < ApplicationController
       next :limited if scope.where(state: %w[queued running]).count + sources.size > MAX_SOURCES
 
       sources.map do |source|
-        scope.create!(source: source, destination: destination, organization: current_organization, submission_id: submission, browser_vad: results[source.id])
+        job = scope.create!(source: source, destination: destination, organization: current_organization, submission_id: submission, browser_vad: results[source.id])
+        vad = job.browser_vad
+        AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
+          audio_job_id: job.id, event: "queued", operation: "split",
+          details: { method: vad ? "browser_vad" : "ffmpeg", source_id: source.id, segment_count: vad&.fetch("segment_count") })
+        job
       end
     end
     if jobs == :limited
@@ -64,12 +69,14 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def index
     submission = params[:submission_id]
-    unless submission.is_a?(String) && UUID.match?(submission)
+    if submission.present? && !(submission.is_a?(String) && UUID.match?(submission))
       return render_api_error(:bad_request, "送信IDを指定してください", status: :bad_request)
     end
 
     response.headers["Cache-Control"] = "private, no-store"
-    render json: { data: jobs_for_membership.where(submission_id: submission).order(:id).map(&:status_json) }
+    jobs = jobs_for_membership
+    jobs = submission.present? ? jobs.where(submission_id: submission).order(:id) : jobs.order(id: :desc).limit(MAX_SOURCES)
+    render json: { data: jobs.includes(:source).map(&:status_json) }
   end
 
   private
@@ -84,7 +91,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def authorize_jobs!
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    return if current_membership && policy.allowed?(:split)
+    return if current_membership && (policy.allowed?(:split) || (action_name != "create" && policy.allowed?(:analyze)))
 
     render_api_error(:forbidden, "音声素材の分割を実行できません", status: :forbidden)
   end

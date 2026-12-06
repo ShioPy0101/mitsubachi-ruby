@@ -5,6 +5,10 @@ class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::B
   }.freeze
   before_action :require_ai_provision!
 
+  rescue_from AiMaterials::UsageBudget::InvalidLimit, with: -> {
+    render_api_error(:invalid_limit, "使用量上限はシステム上限以内で指定してください", status: :unprocessable_content)
+  }
+
   def show
     settings = membership.ai_material_membership_setting
     render json: { data: serialize(settings) }
@@ -19,13 +23,14 @@ class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::B
       return render_api_error(:forbidden, "組織に提供されていない機能は許可できません", status: :forbidden)
     end
 
+    limits = AiMaterials::UsageBudget.settings_input(params[:limits], :membership)
     result = membership.with_lock do
       settings = membership.ai_material_membership_setting || membership.build_ai_material_membership_setting
-      settings.update!(values)
-      changes = settings.previous_changes.slice(*FIELD_FLAGS.keys.map(&:to_s))
+      settings.update!(values.merge(limits.symbolize_keys))
+      changes = settings.previous_changes.slice(*FIELD_FLAGS.keys.map(&:to_s), *limits.keys)
       if changes.any?
-        log = record_operation!(operation_type: "ai_materials.membership_settings_updated", target: membership, changes: changes)
-        raise "AI material permissions audit log could not be saved" unless log
+        AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
+          event: "settings_updated", operation: "membership_settings", details: { target_id: membership.id, changes: changes })
       end
       serialize(settings)
     end
@@ -48,7 +53,10 @@ class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::B
   def serialize(settings)
     {
       permissions: FIELD_FLAGS.keys.index_with { |field| settings&.public_send(field) || false },
-      available: FIELD_FLAGS.transform_values { |flag| @flags.fetch(flag, false) }
+      available: FIELD_FLAGS.transform_values { |flag| @flags.fetch(flag, false) },
+      limits: AiMaterials::UsageBudget.limits(:membership, settings),
+      maximums: AiMaterials::UsageBudget.limits(:membership, nil),
+      usage: AiMaterials::UsageBudget.snapshot(organization: current_organization, membership: membership)
     }
   end
 end

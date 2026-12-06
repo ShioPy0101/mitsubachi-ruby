@@ -81,6 +81,12 @@ class Api::V1::SystemAdmin::FeatureFlagsController < Api::V1::SystemAdmin::BaseC
   end
 
   def audit!(flag, operation, changes, organization: nil)
+    if AiAuditEvent::FEATURES.include?(flag.key)
+      return AiAuditEvent.create!(organization: organization, actor_user: current_user,
+        event: operation.delete_prefix("feature_flag."), operation: "feature_flag",
+        details: { feature_key: flag.key, changes: changes })
+    end
+
     log = record_operation!(
       operation_type: operation, target: flag, organization: organization,
       changes: changes, metadata: { feature_key: flag.key }

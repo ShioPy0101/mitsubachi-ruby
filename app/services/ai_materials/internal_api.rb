@@ -11,7 +11,9 @@ module AiMaterials
       respond(404, error: "not_found")
     rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
       respond(409, error: "job_unavailable")
-    rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput
+    rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable
+      respond(409, error: "analysis_unavailable")
+    rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput, AnalysisWorker::InvalidResult
       respond(422, error: "invalid_output")
     end
 
@@ -23,6 +25,10 @@ module AiMaterials
         return respond(200, data: flags)
       end
       return respond(404, error: "not_found") unless request.post?
+
+      if request.path_info.start_with?("/internal/ai/v1/analyses/")
+        return dispatch_analysis(request)
+      end
 
       worker = WorkerJobs.new
       if request.path_info == "/internal/ai/v1/audio_jobs/claim"
@@ -41,6 +47,32 @@ module AiMaterials
 
         form = request.POST
         worker.complete(job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []))
+      end
+      respond(200, data: nil)
+    end
+
+    def dispatch_analysis(request)
+      worker = AnalysisWorker.new
+      return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/analyses/claim"
+
+      path = %r{\A/internal/ai/v1/analyses/([1-9][0-9]*)/(permit|complete|fail)\z}.match(request.path_info)
+      return respond(404, error: "not_found") unless path
+
+      token = request.get_header("HTTP_X_AI_LEASE")
+      if path[2] == "permit"
+        worker.permit(id: path[1], token: token)
+      else
+        length = Integer(request.content_length, exception: false)
+        return respond(413, error: "invalid_content_length") unless length&.between?(1, 128.kilobytes)
+
+        body = JSON.parse(request.body.read(128.kilobytes + 1))
+        raise AnalysisWorker::InvalidResult unless body.is_a?(Hash)
+
+        if path[2] == "complete"
+          worker.complete(id: path[1], token: token, result: body)
+        else
+          worker.fail(id: path[1], token: token, dispatched: body["dispatched"])
+        end
       end
       respond(200, data: nil)
     end

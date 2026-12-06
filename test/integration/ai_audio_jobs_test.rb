@@ -95,7 +95,75 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_nil audio.parent_id
   end
 
+  test "ブラウザの結果を保存し、要約を重複予約せず専用監査に記録する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    %w[audio_material_management audio_browser_transcription audio_cloud_transcription audio_transcription audio_ai_summary].each do |key|
+      flag = FeatureFlag.find_or_create_by!(key: key)
+      @organization.organization_feature_flags.find_or_create_by!(feature_flag: flag).update!(enabled: true)
+    end
+    segment = create_analysis_segment!
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    post endpoint, params: { operation: "browser_transcription", segment_id: segment.id,
+      schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東京です",
+      duration_ms: 1000, source_sha256: segment.drive_item.file_hash }, as: :json
+    assert_response :ok
+    assert_equal "browser", response.parsed_body.dig("data", "transcription_method")
+    assert_no_difference "AiAudioAnalysisUsage.count" do
+      post endpoint, params: { operation: "browser_transcription", segment_id: segment.id,
+        schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東京です",
+        duration_ms: 1000, source_sha256: "a" * 64 }, as: :json
+      assert_response :unprocessable_content
+    end
+    assert_difference "AiAudioAnalysisUsage.count", 1 do
+      2.times do
+        post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+        assert_response :accepted
+      end
+    end
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    assert_equal "summary", job[:operation]
+    assert_equal "次は東京です", job[:transcription]
+    worker.permit(id: job[:id], token: job[:lease_token])
+    worker.complete(id: job[:id], token: job[:lease_token], result: {
+      "summary" => "東京への案内", "model" => "mock", "category" => "鉄道",
+      "keywords" => [ "東京" ], "entities" => [ "東京" ]
+    })
+    get endpoint
+    assert_response :ok
+    assert_equal "東京への案内", response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal "consumed", segment.ai_audio_analysis.ai_audio_analysis_usages.sole.state
+    events = AiAuditEvent.where(analysis_id: job[:id]).pluck(:event)
+    assert_includes events, "saved"
+    assert_includes events, "completed"
+    refute AiAuditEvent.where(analysis_id: job[:id]).any? { |event| event.details.to_json.include?("東京") }
+  end
+
+  test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true, cloud_audio_daily_ms: 0)
+    %w[audio_material_management audio_cloud_transcription audio_transcription].each do |key|
+      flag = FeatureFlag.find_or_create_by!(key: key)
+      @organization.organization_feature_flags.find_or_create_by!(feature_flag: flag).update!(enabled: true)
+    end
+    segment = create_analysis_segment!
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    assert_no_difference "AiAudioAnalysisUsage.count" do
+      post endpoint, params: { operation: "transcription", segment_id: segment.id }, as: :json
+      assert_response :too_many_requests
+    end
+    assert_includes AiAuditEvent.where(audio_job_id: segment.ai_audio_job_id).pluck(:event), "usage_rejected"
+  end
+
   private
+
+  def create_analysis_segment!
+    original = create_audio!(organization: @organization)
+    item = @organization.drive_items.create!(name: "segment_001", owner_user: @actor, item_type: :file,
+      extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", content_type: "audio/mpeg", file_hash: "b" * 64)
+    job = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+      source: original, submission_id: SecureRandom.uuid, state: "completed")
+    job.ai_audio_segments.create!(drive_item: item, position: 1, start_ms: 0, end_ms: 1000)
+  end
 
   def create_audio!(organization:, content: wav)
     file = organization.drive_items.create!(name: SecureRandom.hex(8), owner_user: @actor, item_type: :file,
