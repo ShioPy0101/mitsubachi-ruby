@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_003300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_003400) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -343,6 +343,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003300) do
   end
 
   create_table "organizations", force: :cascade do |t|
+    t.boolean "audio_only_uploads", default: false, null: false
     t.datetime "created_at", null: false
     t.text "description"
     t.string "name"
