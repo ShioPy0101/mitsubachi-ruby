@@ -9,7 +9,7 @@ module AiMaterials
       end
     rescue ActiveRecord::RecordNotFound
       respond(404, error: "not_found")
-    rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge
+    rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
       respond(409, error: "job_unavailable")
     rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput
       respond(422, error: "invalid_output")
