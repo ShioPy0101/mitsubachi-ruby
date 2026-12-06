@@ -24,6 +24,8 @@ class CreateAiMaterialAccessSettings < ActiveRecord::Migration[8.1]
       direction.up do
         flag = Class.new(ActiveRecord::Base) { self.table_name = "feature_flags" }
         flag.insert_all(INITIAL_KEYS.map { |key| { key: key } }, unique_by: :key)
+        # A definition may already exist on the independently released generic management screen.
+        flag.where(key: "ai_material_management", default_enabled: true).update_all(default_enabled: false)
       end
     end
   end
