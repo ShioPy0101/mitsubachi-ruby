@@ -14,11 +14,17 @@ class AiAudioAnalysis < ApplicationRecord
     operation == "transcription" ? :transcription_state : :summary_state
   end
 
+  def invalid_browser_transcript?
+    transcription_method == "browser" && AiMaterials::BrowserTranscriptQuality.invalid?(transcription)
+  end
+
   def result_json
+    invalid = invalid_browser_transcript?
     {
       transcription_state: transcription_state, transcription_method: transcription_method,
-      transcription_model: transcription_model, transcription: transcription, language: language,
-      summary_state: summary_state, summary: summary, summary_model: summary_model, error_code: error_code
+      transcription_model: transcription_model, transcription: invalid ? nil : transcription, language: language,
+      transcription_invalid: invalid, summary_state: summary_state, summary: invalid ? nil : summary,
+      summary_model: summary_model, error_code: error_code
     }
   end
 end

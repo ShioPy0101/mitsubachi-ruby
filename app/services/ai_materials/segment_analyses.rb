@@ -9,6 +9,9 @@ module AiMaterials
 
     def enqueue(segment, operation)
       with_analysis(segment) do |analysis|
+        if operation == "summary" && analysis.invalid_browser_transcript?
+          raise Rejected, "端末の文字起こしに異常があるため、文字起こしをやり直してください"
+        end
         next analysis if analysis.active?
 
         column = analysis.state_column(operation)
@@ -39,24 +42,31 @@ module AiMaterials
 
     def save_browser(segment, payload)
       text = payload["transcription"]
+      language = payload["language"]
       duration_ms = payload["duration_ms"]
       expected_duration = segment.end_ms - segment.start_ms
       unless payload["schema_version"].eql?(1) && payload["model"] == BROWSER_MODEL &&
           text.is_a?(String) && text.length <= MAX_TEXT &&
+          [ nil, "ja", "en" ].include?(language) &&
           duration_ms.is_a?(Integer) && duration_ms.positive? && duration_ms <= 300_000 &&
           (duration_ms - expected_duration).abs <= 500 &&
           payload["source_sha256"] == segment.drive_item.file_hash
         raise Rejected, "端末の解析結果と元音声が一致しません"
       end
 
+      if BrowserTranscriptQuality.invalid?(text)
+        raise Rejected, "端末の文字起こしに異常があるため、文字起こしをやり直してください"
+      end
+
       with_analysis(segment) do |analysis|
         raise Rejected, "別の解析を処理中です" if analysis.active?
 
-        next analysis if analysis.transcription_state == "succeeded" && analysis.transcription_method == "browser" && analysis.transcription == text
+        next analysis if analysis.transcription_state == "succeeded" && analysis.transcription_method == "browser" &&
+          analysis.transcription == text && analysis.language == language
 
         analysis.update!(
           transcription_state: "succeeded", transcription_method: "browser",
-          transcription: text, transcription_model: BROWSER_MODEL, language: nil,
+          transcription: text, transcription_model: BROWSER_MODEL, language: language,
           summary_state: "idle", summary: nil, summary_model: nil, error_code: nil
         )
         AnalysisLog.record(analysis, "saved", "browser_transcription", model: BROWSER_MODEL, audio_ms: duration_ms)

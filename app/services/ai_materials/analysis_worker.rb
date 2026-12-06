@@ -3,6 +3,7 @@ module AiMaterials
     class InvalidLease < StandardError; end
     class InvalidResult < StandardError; end
     class Unavailable < StandardError; end
+    class InvalidTranscript < Unavailable; end
 
     def claim
       expire_stale!
@@ -21,6 +22,9 @@ module AiMaterials
             else
               { transcription: analysis.transcription }
             end
+          rescue InvalidTranscript
+            finish_failure!(analysis, operation, "invalid_transcript", "released")
+            next
           rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
             finish_failure!(analysis, operation, "source_unavailable", "released")
             next
@@ -117,6 +121,8 @@ module AiMaterials
     end
 
     def authorized_source!(analysis, operation, lock: false)
+      raise InvalidTranscript if operation == "summary" && analysis.invalid_browser_transcript?
+
       segment = analysis.ai_audio_segment
       job = segment.ai_audio_job
       membership = job.organization_membership
