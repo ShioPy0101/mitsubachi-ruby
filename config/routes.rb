@@ -59,6 +59,8 @@ Rails.application.routes.draw do
       end
 
       resources :organizations, only: [] do
+        resources :feature_flags, only: :index, controller: :organization_feature_flags
+        resources :ai_audio_uploads, only: :create
         resource :group, only: %i[show update], controller: :groups
         resources :external_shares, only: %i[index show create update destroy] do
           member do
@@ -69,6 +71,8 @@ Rails.application.routes.draw do
         namespace :admin do
           resource :dashboard, only: :show
           resources :organization_invites, only: :create
+          get "users/:user_id/ai_material_settings", to: "ai_material_membership_settings#show"
+          patch "users/:user_id/ai_material_settings", to: "ai_material_membership_settings#update"
           resources :users, only: %i[index show update] do
             member do
               patch :suspend
@@ -116,6 +120,10 @@ Rails.application.routes.draw do
       end
 
       namespace :system_admin do
+        resources :feature_flags, only: %i[index create]
+        patch "feature_flags/:key", to: "feature_flags#update"
+        get "organizations/:organization_id/feature_flags", to: "feature_flags#organization_index"
+        patch "organizations/:organization_id/feature_flags/:key", to: "feature_flags#organization_update"
         resources :system_events, only: %i[index show]
         get "upload_metrics/summary", to: "upload_metrics#summary"
         get "upload_metrics/timeseries", to: "upload_metrics#timeseries"

@@ -2260,6 +2260,159 @@ paths:
           description: ZIP file.
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/feature_flags:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getOrganizationFeatureFlags
+      summary: Return effective feature flags and the caller's AI material capabilities.
+      responses:
+        "200":
+          description: Effective boolean flags and AI capabilities in data.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/users/{user_id}/ai_material_settings:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: user_id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getOrganizationAiMaterialMembershipSettings
+      summary: Return the user's AI material permissions and available features in the organization.
+      responses:
+        "200":
+          description: Permissions and availability.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateOrganizationAiMaterialMembershipSettings
+      summary: Change user permissions within the features provided to the organization.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                can_upload: { type: boolean }
+                can_split: { type: boolean }
+                can_analyze: { type: boolean }
+      responses:
+        "200":
+          description: Updated permissions and availability.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/ai_audio_uploads:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: createOrganizationAiAudioUpload
+      summary: Register an MP3, WAV, or FLAC original in the organization's Drive.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, name]
+              properties:
+                file: { type: string, format: binary }
+                name: { type: string }
+                parent_id: { type: integer }
+      responses:
+        "201":
+          description: Original DriveItem.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Audio exceeds the upload size limit.
+        "415":
+          description: Unsupported audio file.
+  /api/v1/system_admin/feature_flags:
+    get:
+      operationId: listFeatureFlagDefinitions
+      summary: List global definitions as a system administrator.
+      responses:
+        "200":
+          description: Feature flag definitions.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createFeatureFlagDefinition
+      summary: Create a global flag definition as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key: { type: string }
+                default_enabled: { type: boolean }
+                emergency_disabled: { type: boolean }
+      responses:
+        "201":
+          description: Created definition.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/system_admin/feature_flags/{key}:
+    parameters:
+      - { name: key, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateFeatureFlagDefinition
+      summary: Update the flag default or emergency stop as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                default_enabled: { type: boolean }
+                emergency_disabled: { type: boolean }
+      responses:
+        "200":
+          description: Updated definition.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/system_admin/organizations/{organization_id}/feature_flags:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: listOrganizationFeatureFlagOverrides
+      summary: List the organization's overrides as a system administrator.
+      responses:
+        "200":
+          description: Definitions with nullable organization overrides.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/system_admin/organizations/{organization_id}/feature_flags/{key}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: key, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateOrganizationFeatureFlagOverride
+      summary: Set or clear an organization override as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean, nullable: true }
+      responses:
+        "200":
+          description: Definition with its updated organization override.
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/organizations/{organization_id}/group:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
