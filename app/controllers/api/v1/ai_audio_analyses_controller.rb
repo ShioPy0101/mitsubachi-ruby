@@ -13,7 +13,7 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
   def index
     response.headers["Cache-Control"] = "private, no-store"
     options = AiMaterials::AnalysisAccess::FLAGS.keys.index_with do |operation|
-      AiMaterials::AnalysisAccess.allowed?(current_membership, operation)
+      AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
     end
     records = available_segments.order(:position).includes(:drive_item, :ai_audio_analysis)
     render json: { data: records.map { |segment| segment_json(segment) }, available: options,
@@ -23,16 +23,18 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
   def create
     response.headers["Cache-Control"] = "private, no-store"
     operation = params[:operation]
-    unless AiMaterials::AnalysisAccess::FLAGS.key?(operation) && AiMaterials::AnalysisAccess.allowed?(current_membership, operation)
+    unless AiMaterials::AnalysisAccess::FLAGS.key?(operation) && AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
       return render_api_error(:forbidden, "この音声解析を実行できません", status: :forbidden)
     end
 
     segment = available_segments.find(params[:segment_id])
     service = AiMaterials::SegmentAnalyses.new
+    payload = request.request_parameters
+    correction = @job.processing_options ? @job.processing_options.fetch("gemini") : payload["correct_transcription"] == true
     analysis = if operation == "browser_transcription"
-      service.save_browser(segment, request.request_parameters)
+      service.save_browser(segment, payload.merge("correct_transcription" => correction))
     else
-      service.enqueue(segment, operation, correct_transcription: request.request_parameters["correct_transcription"] == true)
+      service.enqueue(segment, operation, correct_transcription: correction)
     end
     render json: { data: analysis.result_json }, status: analysis.active? ? :accepted : :ok
   end

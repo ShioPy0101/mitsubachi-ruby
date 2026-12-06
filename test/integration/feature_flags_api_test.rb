@@ -18,6 +18,22 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "音声整理の処理方式と組織上限の変更はシステム管理者に限定される" do
+    path = "/api/v1/system_admin/organizations/#{@organization.id}/ai_audio_settings"
+    @membership.update!(role: :organization_admin)
+    sign_in_with_magic_link(@member)
+    patch path, params: { processing_options: { enabled: true } }, as: :json
+    assert_response :forbidden
+    admin = users(:two)
+    admin.update!(role: :system_admin)
+    sign_in_with_magic_link(admin)
+    patch path, params: { processing_options: { enabled: true, detection: "silence", transcription: "cloud", gemini: true }, limits: { summary_daily_requests: 5 } }, as: :json
+    assert_response :ok
+    assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
+    assert_equal 5, response.parsed_body.dig("data", "limits", "summary_daily_requests")
+    assert_not FeatureFlags::Evaluator.new(organization: @organization).enabled?("ai_material_management")
+  end
+
   test "既定値を上書きでき、緊急停止は上書きより優先される" do
     admin = users(:two)
     admin.update!(role: :system_admin)

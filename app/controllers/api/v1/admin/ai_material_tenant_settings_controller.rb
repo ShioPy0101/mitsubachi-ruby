@@ -1,5 +1,6 @@
 class Api::V1::Admin::AiMaterialTenantSettingsController < Api::V1::Admin::BaseController
   before_action :require_provision!
+  before_action :require_system_admin_for_limits!, only: :update
 
   rescue_from AiMaterials::UsageBudget::InvalidLimit, with: -> {
     render_api_error(:invalid_limit, "使用量上限はシステム上限以内で指定してください", status: :unprocessable_content)
@@ -32,6 +33,12 @@ class Api::V1::Admin::AiMaterialTenantSettingsController < Api::V1::Admin::BaseC
   end
 
   private
+
+  def require_system_admin_for_limits!
+    return if current_user.system_admin? || (params[:limits].nil? && !params.key?(:analysis_paused))
+
+    render_api_error(:forbidden, "組織のAI設定を変更できるのはシステム管理者のみです", status: :forbidden)
+  end
 
   def require_provision!
     return if FeatureFlags::Evaluator.new(organization: current_organization).enabled?("ai_material_management")

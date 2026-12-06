@@ -58,7 +58,7 @@ module AiMaterials
         end
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
-          lease_token: nil, lease_expires_at: nil))
+          lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))
         usage.update!(state: "consumed")
         AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
@@ -137,6 +137,7 @@ module AiMaterials
 
       segment = analysis.ai_audio_segment
       job = segment.ai_audio_job
+      raise Unavailable unless ProcessingOptions.permits?(job, operation)
       membership = job.organization_membership
       unless membership.organization_id == job.organization_id && AnalysisAccess.allowed?(membership, operation)
         raise Unavailable

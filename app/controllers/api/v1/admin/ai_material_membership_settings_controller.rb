@@ -24,6 +24,9 @@ class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::B
     end
 
     limits = AiMaterials::UsageBudget.settings_input(params[:limits], :membership)
+    if limits.any? { |key, value| value && value > membership_maximums.fetch(key) }
+      raise AiMaterials::UsageBudget::InvalidLimit
+    end
     result = membership.with_lock do
       settings = membership.ai_material_membership_setting || membership.build_ai_material_membership_setting
       settings.update!(values.merge(limits.symbolize_keys))
@@ -50,12 +53,17 @@ class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::B
     @membership ||= current_organization.organization_memberships.active.find_by!(user_id: params[:user_id])
   end
 
+  def membership_maximums
+    tenant = AiMaterials::UsageBudget.limits(:organization, current_organization.ai_material_tenant_setting)
+    AiMaterials::UsageBudget.limits(:membership, nil).to_h { |key, limit| [ key, [ limit, tenant.fetch(key) ].min ] }
+  end
+
   def serialize(settings)
     {
       permissions: FIELD_FLAGS.keys.index_with { |field| settings&.public_send(field) || false },
       available: FIELD_FLAGS.transform_values { |flag| @flags.fetch(flag, false) },
       limits: AiMaterials::UsageBudget.limits(:membership, settings),
-      maximums: AiMaterials::UsageBudget.limits(:membership, nil),
+      maximums: membership_maximums,
       usage: AiMaterials::UsageBudget.snapshot(organization: current_organization, membership: membership)
     }
   end

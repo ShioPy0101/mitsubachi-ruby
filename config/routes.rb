@@ -62,6 +62,7 @@ Rails.application.routes.draw do
         resources :feature_flags, only: :index, controller: :organization_feature_flags
         resources :ai_audio_uploads, only: :create
         resources :ai_audio_jobs, only: %i[index create show] do
+          post :retry_split, on: :member
           resources :analyses, only: %i[index create], controller: :ai_audio_analyses
         end
         resource :group, only: %i[show update], controller: :groups
@@ -116,6 +117,7 @@ Rails.application.routes.draw do
             get :thumbnail
             get :download
             get :stream
+            get :ai_analysis
             patch :move
             post :restore_preview
             post :restore
@@ -128,6 +130,8 @@ Rails.application.routes.draw do
         resources :ai_audit_events, only: :index, controller: "/api/v1/admin/ai_audit_events"
         resources :feature_flags, only: %i[index create]
         patch "feature_flags/:key", to: "feature_flags#update"
+        get "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#show"
+        patch "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#update"
         get "organizations/:organization_id/feature_flags", to: "feature_flags#organization_index"
         patch "organizations/:organization_id/feature_flags/:key", to: "feature_flags#organization_update"
         resources :system_events, only: %i[index show]
@@ -193,6 +197,7 @@ Rails.application.routes.draw do
             get :thumbnail
             get :download
             get :stream
+            get :ai_analysis
             patch :move
             post :restore_preview
             post :restore
