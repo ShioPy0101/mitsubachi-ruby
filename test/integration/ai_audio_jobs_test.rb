@@ -155,6 +155,45 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "segment_001.mp3", item.reload.filename
   end
 
+  test "異常なブラウザ文字起こしを保存せず、保存済みの異常結果もGeminiに送らない" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    %w[audio_material_management audio_browser_transcription audio_transcription audio_ai_summary].each do |key|
+      flag = FeatureFlag.find_or_create_by!(key: key)
+      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
+    end
+    segment = create_analysis_segment!
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    broken = "Washreu의 fest Bom safer par españ。" * 5
+    payload = { operation: "browser_transcription", segment_id: segment.id,
+      schema_version: 1, model: "onnx-community/whisper-base", transcription: broken,
+      duration_ms: 1000, source_sha256: segment.drive_item.file_hash }
+
+    assert_no_difference "AiAudioAnalysis.count" do
+      post endpoint, params: payload, as: :json
+      assert_response :unprocessable_content
+    end
+
+    post endpoint, params: payload.merge(transcription: "次は東京です。", language: "ja"), as: :json
+    assert_response :ok
+    assert_equal "ja", response.parsed_body.dig("data", "language")
+    post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    analysis = segment.ai_audio_analysis
+    analysis.update!(transcription: broken)
+
+    get endpoint
+    assert_equal true, response.parsed_body.dig("data", 0, "analysis", "transcription_invalid")
+    assert_nil response.parsed_body.dig("data", 0, "analysis", "transcription")
+    assert_no_difference "AiAudioAnalysisUsage.count" do
+      post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+      assert_response :unprocessable_content
+    end
+    assert_nil AiMaterials::AnalysisWorker.new.claim
+    assert_equal "released", analysis.ai_audio_analysis_usages.sole.state
+    assert_equal "invalid_transcript", analysis.reload.error_code
+    assert_equal "segment_001.mp3", segment.drive_item.reload.filename
+  end
+
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
     @membership.ai_material_membership_setting.update!(can_analyze: true, cloud_audio_daily_ms: 0)
     %w[audio_material_management audio_cloud_transcription audio_transcription].each do |key|
