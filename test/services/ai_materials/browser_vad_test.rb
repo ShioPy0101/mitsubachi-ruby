@@ -1,6 +1,17 @@
 require "test_helper"
 
 class AiMaterials::BrowserVadTest < ActiveSupport::TestCase
+  test "accepts speech near the end of a 45-minute recording" do
+    duration = 45.minutes.in_milliseconds.to_i
+    data = {
+      "schema_version" => 1, "method" => "browser", "model" => "silero-vad-legacy",
+      "duration_ms" => duration, "speech_ms" => 500, "segment_count" => 1,
+      "segments" => [ [ duration - 500, duration ] ], "source_sha256" => "a" * 64
+    }
+
+    assert_equal data, AiMaterials::BrowserVad.validate!(data, Struct.new(:file_hash).new("a" * 64))
+  end
+
   test "validates speech against the same source version" do
     data = {
       "schema_version" => 1, "method" => "browser", "model" => "silero-vad-legacy",
