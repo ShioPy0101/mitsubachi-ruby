@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_002000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_002500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -27,6 +27,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_002000) do
     t.string "state", default: "queued", null: false
     t.uuid "submission_id", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "browser_vad"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
