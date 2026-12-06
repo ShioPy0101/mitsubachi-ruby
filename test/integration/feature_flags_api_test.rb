@@ -44,5 +44,4 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal false, response.parsed_body.dig("data", "flags", "sample_feature")
   end
-
 end
