@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_003000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -93,6 +93,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003000) do
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
     t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
     t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
+  end
+
+  create_table "ai_audit_events", force: :cascade do |t|
+    t.bigint "organization_id"
+    t.bigint "actor_user_id"
+    t.bigint "audio_job_id"
+    t.bigint "analysis_id"
+    t.string "event", null: false
+    t.string "operation", null: false
+    t.jsonb "details", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index [ "analysis_id" ], name: "index_ai_audit_events_on_analysis_id"
+    t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
+    t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
   end
 
   create_table "ai_material_membership_settings", force: :cascade do |t|
@@ -482,6 +496,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003000) do
   add_foreign_key "ai_audio_jobs", "organizations"
   add_foreign_key "ai_audio_segments", "ai_audio_jobs"
   add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audit_events", "organizations"
+  add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
   add_foreign_key "ai_material_membership_settings", "organization_memberships"
   add_foreign_key "ai_material_tenant_settings", "organizations"
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
