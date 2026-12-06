@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_20_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_001000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -129,6 +129,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_20_090000) do
     t.check_constraint "folder_share_mode::text = ANY (ARRAY['snapshot'::character varying::text, 'dynamic'::character varying::text])", name: "external_shares_folder_share_mode_check"
   end
 
+  create_table "feature_flags", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.boolean "default_enabled", default: false, null: false
+    t.boolean "emergency_disabled", default: false, null: false
+    t.string "key", limit: 64, null: false
+    t.datetime "updated_at", null: false
+    t.index [ "key" ], name: "index_feature_flags_on_key", unique: true
+  end
+
   create_table "operation_logs", force: :cascade do |t|
     t.bigint "actor_external_share_id"
     t.string "actor_kind", default: "anonymous", null: false
@@ -156,6 +165,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_20_090000) do
     t.index [ "organization_id" ], name: "index_operation_logs_on_organization_id"
     t.index [ "target_type", "target_id" ], name: "index_operation_logs_on_target_type_and_target_id"
     t.check_constraint "actor_kind::text = 'user'::text AND actor_user_id IS NOT NULL AND actor_external_share_id IS NULL OR actor_kind::text = 'external_share'::text AND actor_user_id IS NULL AND actor_external_share_id IS NOT NULL OR actor_kind::text = 'anonymous'::text AND actor_user_id IS NULL AND actor_external_share_id IS NULL", name: "operation_logs_actor_consistency"
+  end
+
+  create_table "organization_feature_flags", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.boolean "enabled", null: false
+    t.bigint "feature_flag_id", null: false
+    t.bigint "organization_id", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "feature_flag_id" ], name: "index_organization_feature_flags_on_feature_flag_id"
+    t.index [ "organization_id", "feature_flag_id" ], name: "idx_org_feature_flags_unique", unique: true
+    t.index [ "organization_id" ], name: "index_organization_feature_flags_on_organization_id"
   end
 
   create_table "organization_invites", force: :cascade do |t|
@@ -361,6 +381,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_20_090000) do
   add_foreign_key "operation_logs", "external_shares", column: "actor_external_share_id", on_delete: :nullify
   add_foreign_key "operation_logs", "organizations"
   add_foreign_key "operation_logs", "users", column: "actor_user_id"
+  add_foreign_key "organization_feature_flags", "feature_flags"
+  add_foreign_key "organization_feature_flags", "organizations"
   add_foreign_key "organization_invites", "organizations"
   add_foreign_key "organization_invites", "users", column: "invited_by_user_id"
   add_foreign_key "organization_invites", "users", column: "stand_by_user_id"
