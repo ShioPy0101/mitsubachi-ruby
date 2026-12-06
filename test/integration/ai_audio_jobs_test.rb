@@ -291,6 +291,48 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_includes AiAuditEvent.where(audio_job_id: segment.ai_audio_job_id).pluck(:event), "usage_rejected"
   end
 
+  test "システムの月額上限はWorkers AIだけに適用し、Geminiは別の回数上限を使う" do
+    key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
+    previous = ENV[key]
+    ENV[key] = "0"
+    settings = @membership.ai_material_membership_setting
+    settings.update!(can_analyze: true, summary_daily_requests: 0)
+    segment = create_analysis_segment!
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+
+    post endpoint, params: { operation: "transcription", segment_id: segment.id }, as: :json
+    assert_response :too_many_requests
+    post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :too_many_requests
+
+    settings.update!(summary_daily_requests: 1)
+    post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    assert_equal "summary", segment.ai_audio_analysis.ai_audio_analysis_usages.sole.operation
+  ensure
+    ENV[key] = previous
+  end
+
+  test "既存のGeminiの見積額はWorkers AIの月額使用量に加算しない" do
+    key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
+    previous = ENV[key]
+    ENV[key] = "1000"
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash)
+    analysis.ai_audio_analysis_usages.create!(organization: @organization, organization_membership: @membership,
+      operation: "summary", state: "unknown", model: AiMaterials::UsageBudget::SUMMARY_MODEL,
+      request_count: 1, estimated_cost_micro_usd: AiMaterials::UsageBudget::SUMMARY_RESERVATION_MICRO_USD)
+
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "transcription", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    assert analysis.ai_audio_analysis_usages.exists?(operation: "transcription", state: "reserved")
+  ensure
+    ENV[key] = previous
+  end
+
   private
 
   def create_analysis_segment!
