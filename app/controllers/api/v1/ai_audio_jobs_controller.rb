@@ -13,6 +13,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
     render_api_error(:payload_too_large, "音声ファイルが上限を超えています", status: :content_too_large)
   }
 
+  rescue_from AiMaterials::BrowserVad::Invalid, with: -> {
+    render_api_error(:invalid_browser_vad, "発話区間または元音声の版を確認できません", status: :unprocessable_content)
+  }
+
   def create
     ids = params[:source_ids]
     raw_destination = params[:destination_id]
@@ -26,18 +30,23 @@ class Api::V1::AiAudioJobsController < ApplicationController
     end
     sources = current_organization.drive_items.active.find(ids.uniq)
     sources.each { |source| AiMaterials::AudioSource.path!(source) }
+    vad = request.request_parameters["browser_vad"]
+    if vad && !FeatureFlags::Evaluator.new(organization: current_organization).enabled?(AiMaterials::BrowserVad::KEY)
+      return render_api_error(:forbidden, "ブラウザでの発話区間検出は利用できません", status: :forbidden)
+    end
+    results = vad.nil? ? {} : validate_browser_vad!(vad, sources)
     jobs = current_membership.with_lock do
       scope = jobs_for_membership
       existing = scope.where(submission_id: submission).order(:source_id).to_a
       if existing.any?
-        next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job| job.destination_id == destination&.id }
+        next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job| job.destination_id == destination&.id && job.browser_vad == results[job.source_id] }
         next nil
       end
       # 分割は推論枠を消費しないが、同じメンバーの保留ジョブで滞留しないよう上限を設ける。
       next :limited if scope.where(state: %w[queued running]).count + sources.size > MAX_SOURCES
 
       sources.map do |source|
-        scope.create!(source: source, destination: destination, organization: current_organization, submission_id: submission)
+        scope.create!(source: source, destination: destination, organization: current_organization, submission_id: submission, browser_vad: results[source.id])
       end
     end
     if jobs == :limited
@@ -64,6 +73,14 @@ class Api::V1::AiAudioJobsController < ApplicationController
   end
 
   private
+
+  def validate_browser_vad!(payload, sources)
+    raise AiMaterials::BrowserVad::Invalid unless payload.is_a?(Hash) && payload.keys.sort == sources.map { |item| item.id.to_s }.sort
+
+    sources.to_h do |source|
+      [ source.id, AiMaterials::BrowserVad.validate!(payload.fetch(source.id.to_s), source) ]
+    end
+  end
 
   def authorize_jobs!
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
