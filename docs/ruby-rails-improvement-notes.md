@@ -99,3 +99,10 @@ Ruby 言語、Rails、Rails 周辺ツールに起因して実装・保守・検�
 - 困った点: Homebrew の `ld` が選択され、システムの `libcrypt.so.1` を見つけられなかったが、mkmf は「開発ツールを導入する必要がある」と表示した。また PATH から mise を外すと reshim hook が終了時に失敗した。
 - 改善されるとよい点: mkmf が検査失敗の根拠となるリンクエラーを要約し、Ruby 管理ツールの hook 失敗と Gem 導入の成否を分けて示すこと。
 - 今回の回避策: Gem 導入時は Ubuntu 標準リンカーを選ぶ PATH を指定し、hook 失敗後に `bundle check` で依存 Gem の充足を確認した。既存 Ruby での `bin/ai-check` と `bin/check` は成功したが、3.4.12 での検証の代替とはしない。
+
+## 2026-12-06 CIとローカルの依存監査データの差
+
+- 状況は、同じ `Gemfile.lock` に対してローカル監査が成功し、GitHub Actions の監査が既知の脆弱性を検出した。
+- ローカルに既存の advisory DB がある場合、通常の監査出力では、そのDBの更新状況が分かりにくかった。
+- 監査結果に advisory DB のコミットを常に表示すると、CIとの差を調べやすくなる。
+- 今回は一時ディレクトリに最新の advisory DB を取得し、更新した lockfile を再監査した。`image_processing` 2系で推移依存から外れた `ruby-vips` は明示的に指定し、既存の遅延ロードを保った。

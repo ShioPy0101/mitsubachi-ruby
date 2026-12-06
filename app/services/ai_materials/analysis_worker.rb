@@ -1,0 +1,160 @@
+module AiMaterials
+  class AnalysisWorker
+    class InvalidLease < StandardError; end
+    class InvalidResult < StandardError; end
+    class Unavailable < StandardError; end
+
+    def claim
+      expire_stale!
+      10.times do
+        result = AiAudioAnalysis.transaction do
+          analysis = AiAudioAnalysis.where(transcription_state: "queued").or(AiAudioAnalysis.where(summary_state: "queued"))
+            .order(:id).lock("FOR UPDATE SKIP LOCKED").first
+          next :empty unless analysis
+
+          operation = analysis.operation
+          begin
+            item = authorized_source!(analysis, operation)
+            attributes = if operation == "transcription"
+              segment = analysis.ai_audio_segment
+              { source_path: AudioSource.path!(item), duration_ms: segment.end_ms - segment.start_ms }
+            else
+              { transcription: analysis.transcription }
+            end
+          rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
+            finish_failure!(analysis, operation, "source_unavailable", "released")
+            next
+          end
+          analysis.update!(analysis.state_column(operation) => "running", lease_token: SecureRandom.uuid,
+            lease_expires_at: SegmentAnalyses::LEASE.from_now)
+          AnalysisLog.record(analysis, "claimed", operation)
+          { id: analysis.id, operation: operation, lease_token: analysis.lease_token, **attributes }
+        end
+        return if result == :empty
+        return result if result
+      end
+      nil
+    end
+
+    def permit(id:, token:)
+      with_lease(id, token) do |analysis, operation|
+        authorized_source!(analysis, operation)
+        raise Unavailable unless reserved_usage(analysis, operation)
+      end
+    end
+
+    def complete(id:, token:, result:)
+      with_lease(id, token) do |analysis, operation|
+        authorized_source!(analysis, operation)
+        usage = reserved_usage(analysis, operation) || raise(InvalidLease)
+        fields = if operation == "transcription"
+          validate_transcription!(result, usage)
+        else
+          validate_summary!(result)
+        end
+        analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
+          lease_token: nil, lease_expires_at: nil))
+        usage.update!(state: "consumed")
+        AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
+          audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result))
+      end
+    end
+
+    def fail(id:, token:, dispatched:)
+      with_lease(id, token) do |analysis, operation|
+        finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown")
+      end
+    end
+
+    private
+
+    def gateway_request_ids(result)
+      ids = result["gateway_request_ids"]
+      ids = [ result["gateway_request_id"] ] unless ids.is_a?(Array)
+      ids.first(200).select { |id| id.is_a?(String) && id.match?(/\A[0-9a-f-]{36}\z/i) }
+    end
+
+    def validate_transcription!(result, usage)
+      text, language, model, duration, requests = result.values_at("transcription", "language", "model", "audio_ms", "request_count")
+      unless text.is_a?(String) && text.length <= SegmentAnalyses::MAX_TEXT &&
+          (language.nil? || (language.is_a?(String) && language.length <= 32)) &&
+          [ UsageBudget::TRANSCRIPTION_MODEL, "mock" ].include?(model) &&
+          duration.is_a?(Integer) && duration.between?(1, usage.audio_ms) &&
+          requests.is_a?(Integer) && requests.between?(1, usage.request_count)
+        raise InvalidResult
+      end
+      usage.update!(audio_ms: duration, request_count: requests,
+        estimated_neurons: UsageBudget.neurons(duration), estimated_cost_micro_usd: UsageBudget.cloud_cost(duration) + requests)
+      { transcription: text, transcription_model: model, language: language, summary_state: "idle", summary: nil, summary_model: nil }
+    end
+
+    def validate_summary!(result)
+      text, category, keywords, entities, model = result.values_at("summary", "category", "keywords", "entities", "model")
+      unless text.is_a?(String) && text.length.between?(1, 4_000) &&
+          category.is_a?(String) && category.length <= 120 &&
+          [ keywords, entities ].all? { |items| items.is_a?(Array) && items.length <= 30 && items.all? { |item| item.is_a?(String) && item.length <= 120 } } &&
+          [ UsageBudget::SUMMARY_MODEL, "mock" ].include?(model)
+        raise InvalidResult
+      end
+      { summary: { summary: text, category: category, keywords: keywords, entities: entities }, summary_model: model }
+    end
+
+    def with_lease(id, token)
+      analysis = AiAudioAnalysis.find(id)
+      analysis.with_lock do
+        operation = analysis.operation
+        unless analysis.public_send(analysis.state_column(operation)) == "running" &&
+            analysis.lease_expires_at&.future? && analysis.lease_token.present? &&
+            ActiveSupport::SecurityUtils.secure_compare(analysis.lease_token, token.to_s)
+          raise InvalidLease
+        end
+
+        yield analysis, operation
+      end
+    end
+
+    def authorized_source!(analysis, operation)
+      segment = analysis.ai_audio_segment
+      job = segment.ai_audio_job
+      membership = job.organization_membership
+      unless membership.organization_id == job.organization_id && AnalysisAccess.allowed?(membership, operation)
+        raise Unavailable
+      end
+      source = job.organization.drive_items.active.find(segment.drive_item_id)
+      raise Unavailable unless source.file_hash == analysis.source_sha256
+
+      source
+    end
+
+    def expire_stale!
+      now = Time.current
+      AiAudioAnalysis.where(lease_expires_at: ...now).limit(50).each do |analysis|
+        analysis.with_lock do
+          next unless analysis.lease_expires_at && analysis.lease_expires_at <= now
+
+          finish_failure!(analysis, analysis.operation, "analysis_timeout", "unknown")
+        end
+      end
+      waiting = AiAudioAnalysis.where(transcription_state: "queued").or(AiAudioAnalysis.where(summary_state: "queued"))
+      waiting.where(updated_at: ...30.minutes.ago).limit(50).each do |analysis|
+        analysis.with_lock do
+          operation = analysis.operation
+          next unless analysis.public_send(analysis.state_column(operation)) == "queued" && analysis.updated_at < 30.minutes.ago
+
+          finish_failure!(analysis, operation, "queue_timeout", "released")
+        end
+      end
+    end
+
+    def reserved_usage(analysis, operation)
+      analysis.ai_audio_analysis_usages.find_by(operation: operation, state: "reserved")
+    end
+
+    def finish_failure!(analysis, operation, error_code, usage_state)
+      reserved_usage(analysis, operation)&.update!(state: usage_state)
+      analysis.update!(analysis.state_column(operation) => "failed", error_code: error_code,
+        lease_token: nil, lease_expires_at: nil)
+      AnalysisLog.record(analysis, "failed", operation, reason: error_code, usage_state: usage_state)
+    end
+  end
+end

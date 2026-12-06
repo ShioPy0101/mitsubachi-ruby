@@ -61,7 +61,9 @@ Rails.application.routes.draw do
       resources :organizations, only: [] do
         resources :feature_flags, only: :index, controller: :organization_feature_flags
         resources :ai_audio_uploads, only: :create
-        resources :ai_audio_jobs, only: %i[index create show]
+        resources :ai_audio_jobs, only: %i[index create show] do
+          resources :analyses, only: %i[index create], controller: :ai_audio_analyses
+        end
         resource :group, only: %i[show update], controller: :groups
         resources :external_shares, only: %i[index show create update destroy] do
           member do
@@ -72,6 +74,8 @@ Rails.application.routes.draw do
         namespace :admin do
           resource :dashboard, only: :show
           resources :organization_invites, only: :create
+          resources :ai_audit_events, only: :index
+          resource :ai_material_tenant_settings, only: %i[show update], controller: :ai_material_tenant_settings
           get "users/:user_id/ai_material_settings", to: "ai_material_membership_settings#show"
           patch "users/:user_id/ai_material_settings", to: "ai_material_membership_settings#update"
           resources :users, only: %i[index show update] do
@@ -121,6 +125,7 @@ Rails.application.routes.draw do
       end
 
       namespace :system_admin do
+        resources :ai_audit_events, only: :index, controller: "/api/v1/admin/ai_audit_events"
         resources :feature_flags, only: %i[index create]
         patch "feature_flags/:key", to: "feature_flags#update"
         get "organizations/:organization_id/feature_flags", to: "feature_flags#organization_index"

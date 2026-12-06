@@ -2314,7 +2314,7 @@ paths:
       operationId: listSubmittedOrganizationAudioJobs
       summary: Read the current user's audio jobs in a submission.
       parameters:
-        - { name: submission_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: submission_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         "200":
           description: Jobs and their output directories.
@@ -2386,6 +2386,70 @@ paths:
           description: Job state and output directory.
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{ai_audio_job_id}/analyses:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: ai_audio_job_id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getDriveAudioAnalyses
+      summary: Read owned split audio results, available methods, and usage.
+      responses:
+        "200":
+          description: Segments with persisted analysis and usage.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createDriveAudioAnalysis
+      summary: Save browser transcription or queue cloud transcription or Gemini summarization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [segment_id, operation]
+              properties:
+                segment_id: { type: integer }
+                operation: { type: string, enum: [transcription, browser_transcription, summary] }
+                schema_version: { type: integer }
+                model: { type: string }
+                transcription: { type: string, maxLength: 12000 }
+                duration_ms: { type: integer }
+                source_sha256: { type: string }
+      responses:
+        "200":
+          description: Recorded result.
+        "202":
+          description: Cloud operation queued.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: Invalid analysis input.
+        "429":
+          description: An AI usage limit was reached.
+  /api/v1/organizations/{organization_id}/admin/ai_material_tenant_settings:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getOrganizationAiMaterialLimits
+      summary: Read organization limits and usage.
+      responses:
+        "200":
+          description: Current limits, caps, and usage.
+    patch:
+      operationId: updateOrganizationAiMaterialLimits
+      summary: Update AI usage limits or pause analysis for the organization.
+      responses:
+        "200":
+          description: Current limits, caps, and usage.
+    put:
+      operationId: replaceOrganizationAiMaterialLimits
+      summary: Update AI usage limits or pause analysis for the organization.
+      responses:
+        "200":
+          description: Current limits, caps, and usage.
   /api/v1/organizations/{organization_id}/ai_audio_uploads:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2412,6 +2476,22 @@ paths:
           description: Audio exceeds the upload size limit.
         "415":
           description: Unsupported audio file.
+  /api/v1/organizations/{organization_id}/admin/ai_audit_events:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: listOrganizationAiAuditEvents
+      summary: Read AI audit entries for the selected organization.
+      responses:
+        "200":
+          description: Paginated AI audit events.
+  /api/v1/system_admin/ai_audit_events:
+    get:
+      operationId: listSystemAiAuditEvents
+      summary: Read AI audit entries across organizations and system settings.
+      responses:
+        "200":
+          description: Paginated AI audit events.
   /api/v1/system_admin/feature_flags:
     get:
       operationId: listFeatureFlagDefinitions
