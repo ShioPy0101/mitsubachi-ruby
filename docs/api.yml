@@ -2416,6 +2416,17 @@ paths:
                 schema_version: { type: integer }
                 model: { type: string }
                 transcription: { type: string, maxLength: 12000 }
+                correct_transcription: { type: boolean, description: Queue Agent railway correction following successful transcription. }
+                transcription_segments:
+                  type: array
+                  maxItems: 256
+                  items:
+                    type: object
+                    required: [start, end, text]
+                    properties:
+                      start: { type: number, minimum: 0 }
+                      end: { type: number, minimum: 0 }
+                      text: { type: string }
                 duration_ms: { type: integer }
                 source_sha256: { type: string }
       responses:

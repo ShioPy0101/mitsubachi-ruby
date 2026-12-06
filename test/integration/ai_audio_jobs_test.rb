@@ -106,10 +106,12 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     item.parent.children.create!(organization: @organization, owner_user: @actor, item_type: :file,
       name: "001_東京行き の案内", extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
-    post endpoint, params: { operation: "browser_transcription", segment_id: segment.id,
-      schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東京です",
-      duration_ms: 1000, source_sha256: segment.drive_item.file_hash }, as: :json
-    assert_response :ok
+    segments = [ { "start" => 0.1, "end" => 0.9, "text" => "次は東経です" } ]
+    post endpoint, params: { operation: "browser_transcription", segment_id: segment.id, correct_transcription: true,
+      schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東経です",
+      transcription_segments: segments, duration_ms: 1000, source_sha256: segment.drive_item.file_hash }, as: :json
+    assert_response :accepted
+    assert_equal "queued", response.parsed_body.dig("data", "summary_state")
     assert_equal "browser", response.parsed_body.dig("data", "transcription_method")
     assert_no_difference "AiAudioAnalysisUsage.count" do
       post endpoint, params: { operation: "browser_transcription", segment_id: segment.id,
@@ -117,7 +119,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
         duration_ms: 1000, source_sha256: "a" * 64 }, as: :json
       assert_response :unprocessable_content
     end
-    assert_difference "AiAudioAnalysisUsage.count", 1 do
+    assert_no_difference "AiAudioAnalysisUsage.count" do
       2.times do
         post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
         assert_response :accepted
@@ -126,22 +128,57 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     worker = AiMaterials::AnalysisWorker.new
     job = worker.claim
     assert_equal "summary", job[:operation]
-    assert_equal "次は東京です", job[:transcription]
+    assert_equal "次は東経です", job[:transcription]
+    assert_equal segments, job[:segments]
     worker.permit(id: job[:id], token: job[:lease_token])
     worker.complete(id: job[:id], token: job[:lease_token], result: {
       "summary" => "東京への案内", "model" => "mock", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
-      "keywords" => [ "東京" ], "entities" => [ "東京" ]
+      "keywords" => [ "東京" ], "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
+      "correction_status" => "applied", "estimated_cost_micro_usd" => 200_000
     })
     get endpoint
     assert_response :ok
     assert_equal "東京への案内", response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal "次は東京です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
+    assert_equal "次は東経です", response.parsed_body.dig("data", 0, "analysis", "transcription")
     assert_equal item.id, response.parsed_body.dig("data", 0, "drive_item_id")
     assert_equal "001_東京行き の案内 (2).mp3", item.reload.filename
     assert_equal "consumed", segment.ai_audio_analysis.ai_audio_analysis_usages.sole.state
+    assert_equal 200_000, segment.ai_audio_analysis.ai_audio_analysis_usages.sole.estimated_cost_micro_usd
     events = AiAuditEvent.where(analysis_id: job[:id]).pluck(:event)
     assert_includes events, "saved"
     assert_includes events, "completed"
     refute AiAuditEvent.where(analysis_id: job[:id]).any? { |event| event.details.to_json.include?("東京") }
+  end
+
+  test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    %w[audio_material_management audio_cloud_transcription audio_transcription audio_ai_summary].each do |key|
+      flag = FeatureFlag.find_or_create_by!(key: key)
+      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
+    end
+    segment = create_analysis_segment!
+    path = segment.drive_item.absolute_storage_path
+    FileUtils.mkdir_p(path.dirname)
+    path.binwrite("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+    @saved_paths << path
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: {
+      operation: "transcription", segment_id: segment.id, correct_transcription: true
+    }, as: :json
+    assert_response :accepted
+    worker = AiMaterials::AnalysisWorker.new
+    transcription_job = worker.claim
+    assert_equal "transcription", transcription_job[:operation]
+    segments = [ { "start" => 0, "end" => 0.8, "text" => "新宿行きです。" } ]
+    worker.complete(id: transcription_job[:id], token: transcription_job[:lease_token], result: {
+      "transcription" => "新宿行きです。", "model" => "mock", "audio_ms" => 1000, "request_count" => 1,
+      "segments" => segments
+    })
+
+    summary_job = worker.claim
+    assert_equal "summary", summary_job[:operation]
+    assert_equal "新宿行きです。", summary_job[:transcription]
+    assert_equal segments, summary_job[:segments]
   end
 
   test "AIの命名前に手動で変更された素材名を保持する" do
