@@ -60,6 +60,7 @@ Rails.application.routes.draw do
 
       resources :organizations, only: [] do
         resources :feature_flags, only: :index, controller: :organization_feature_flags
+        resource :audio_preferences, only: :show, controller: :organization_audio_preferences
         resources :ai_audio_uploads, only: :create
         resources :ai_audio_jobs, only: %i[index create show] do
           post :retry_split, on: :member

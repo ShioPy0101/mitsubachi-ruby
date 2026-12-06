@@ -35,12 +35,15 @@ module AiMaterials
         return respond(200, data: worker.claim)
       end
 
-      path = %r{\A/internal/ai/v1/audio_jobs/([1-9][0-9]*)/(complete|fail)\z}.match(request.path_info)
+      path = %r{\A/internal/ai/v1/audio_jobs/([1-9][0-9]*)/(complete|fail|generating)\z}.match(request.path_info)
       return respond(404, error: "not_found") unless path
 
       token = request.get_header("HTTP_X_AI_LEASE")
-      if path[2] == "fail"
+      case path[2]
+      when "fail"
         worker.fail(job_id: path[1], token: token)
+      when "generating"
+        worker.mark_generating(job_id: path[1], token: token)
       else
         length = Integer(request.content_length, exception: false)
         return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_OUTPUT_BYTES)

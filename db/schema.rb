@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_003300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_003410) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -76,6 +76,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003300) do
     t.datetime "updated_at", null: false
     t.jsonb "browser_vad"
     t.jsonb "processing_options"
+    t.string "split_stage"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -343,6 +344,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003300) do
   end
 
   create_table "organizations", force: :cascade do |t|
+    t.boolean "audio_only_uploads", default: false, null: false
     t.datetime "created_at", null: false
     t.text "description"
     t.string "name"

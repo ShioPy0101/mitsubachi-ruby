@@ -25,37 +25,38 @@ class Api::V1::AiAudioJobsController < ApplicationController
         (raw_destination.nil? || valid_id?(raw_destination)) && submission.is_a?(String) && UUID.match?(submission)
       return render_api_error(:bad_request, "素材と保存先を指定してください", status: :bad_request)
     end
-    destination = if raw_destination
-      current_organization.drive_items.active.directory.find(raw_destination)
-    end
+    organize = request.request_parameters["organize"] == true
+    destination = current_organization.drive_items.active.directory.find(raw_destination) if raw_destination && !organize
     sources = current_organization.drive_items.active.find(ids.uniq)
     sources.each { |source| AiMaterials::AudioSource.path!(source) }
-    organizing = request.request_parameters["organize"] == true
-    options = AiMaterials::ProcessingOptions.for(current_organization) if organizing
-    if options && (!AiMaterials::ProcessingOptions.available?(current_organization, options) ||
-        (options["transcription"] != "none" && !AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).allowed?(:analyze)))
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    options = policy.options
+    unless policy.organizing?
       return render_api_error(:forbidden, "この組織でAI素材整理を実行できません", status: :forbidden)
     end
     vad = request.request_parameters["browser_vad"]
-    if options && ((options["detection"] == "browser_vad") != !vad.nil?)
+    if (options["detection"] == "browser_vad") != !vad.nil?
       return render_api_error(:invalid_browser_vad, "組織の発話検出設定と処理結果が一致しません", status: :unprocessable_content)
-    end
-    if vad && !FeatureFlags::Evaluator.new(organization: current_organization).enabled?(AiMaterials::BrowserVad::KEY)
-      return render_api_error(:forbidden, "ブラウザでの発話区間検出は利用できません", status: :forbidden)
     end
     results = vad.nil? ? {} : validate_browser_vad!(vad, sources)
     jobs = current_membership.with_lock do
       scope = jobs_for_membership
       existing = scope.where(submission_id: submission).order(:source_id).to_a
       if existing.any?
-        next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job| !!job.processing_options == organizing && (organizing || job.destination_id == destination&.id) && job.browser_vad == results[job.source_id] }
+        next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job| job.processing_options && (organize || job.destination_id == destination&.id) && job.browser_vad == results[job.source_id] }
         next nil
       end
       # 分割は推論枠を消費しないが、同じメンバーの保留ジョブで滞留しないよう上限を設ける。
       next :limited if scope.where(state: %w[queued running]).count + sources.size > MAX_SOURCES
 
+      # 同じユーザーの並行リクエストはこのロックで直列化し、処理中の同一素材を再登録しない。
+      sources.sort_by(&:id).each(&:lock!)
+      running = AiAudioJob.where(organization: current_organization, source_id: sources.map(&:id))
+        .includes(ai_audio_segments: :ai_audio_analysis).to_a
+      next :duplicate if running.any?(&:organizing_in_progress?)
+
       sources.map do |source|
-        job = scope.create!(source: source, destination_id: organizing ? source.parent_id : destination&.id,
+        job = scope.create!(source: source, destination_id: organize ? source.parent_id : destination&.id,
           organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: options)
         vad = job.browser_vad
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
@@ -67,6 +68,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
     if jobs == :limited
       return render_api_error(:too_many_audio_jobs, "処理待ちの音声素材が上限に達しました", status: :too_many_requests)
     end
+    return render_api_error(:already_organizing, "選択した音声には処理中の素材が含まれています", status: :conflict) if jobs == :duplicate
     return render_api_error(:conflict, "送信IDが別の操作で使用されています", status: :conflict) unless jobs
 
     render json: { data: jobs.map(&:status_json) }, status: :accepted
@@ -91,7 +93,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def retry_split
     job = jobs_for_membership.find(params[:id])
-    unless job.processing_options && AiMaterials::ProcessingOptions.available?(current_organization, job.processing_options) &&
+    unless job.processing_options &&
         AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).allowed?(:split)
       return render_api_error(:forbidden, "音声素材の分割を再試行できません", status: :forbidden)
     end

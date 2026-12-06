@@ -2307,6 +2307,15 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/audio_preferences:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationAudioPreferences
+      summary: Read upload format restrictions, AI member permissions, and organization processing preferences.
+      responses:
+        "200": { description: Organization preferences and member capabilities. }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/system_admin/organizations/{organization_id}/ai_audio_settings:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2325,8 +2334,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [processing_options]
               properties:
+                audio_only_uploads: { type: boolean, description: Restrict ordinary uploads to MP3, WAV, and FLAC. }
                 processing_options:
                   type: object
                   properties:

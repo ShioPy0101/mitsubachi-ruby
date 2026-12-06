@@ -11,11 +11,21 @@ class AiAudioJob < ApplicationRecord
   def status_json
     {
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
-      output_folder_id: output_folder_id, state: state, error_code: error_code,
-      processing_options: processing_options&.slice("transcription", "gemini"),
+      output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
+      processing_options: processing_options&.slice("detection", "transcription", "gemini"),
       **(processing_options ? analysis_progress : {})
     }
   end
+  def organizing_in_progress?
+    return false unless processing_options
+    return true if state_queued? || state_running?
+    return false unless state_completed?
+
+    progress = analysis_progress
+    progress.fetch(:analysis_running) ||
+      (processing_options["transcription"] == "browser" && progress.fetch(:transcribed_count) < progress.fetch(:generated_count))
+  end
+
   private
 
   def analysis_progress
@@ -31,6 +41,8 @@ class AiAudioJob < ApplicationRecord
     end
     {
       generated_count: segments.size, analyzed_count: finished, failed_count: failed,
+      transcribed_count: analyses.count { |row| row.transcription_state == "succeeded" },
+      naming_count: analyses.count { |row| row.summary_state == "succeeded" },
       analysis_running: analyses.any?(&:active?)
     }
   end

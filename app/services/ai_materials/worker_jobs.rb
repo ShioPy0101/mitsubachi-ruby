@@ -21,7 +21,7 @@ module AiMaterials
             job.update!(state: "failed", error_code: "source_unavailable")
             next
           end
-          job.update!(state: "running", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
+          job.update!(state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
           {
             id: job.id, organization_id: job.organization_id, source_path: source_path,
             lease_token: job.lease_token, browser_vad: job.browser_vad,
@@ -32,6 +32,15 @@ module AiMaterials
         return result if result
       end
       nil
+    end
+
+    def mark_generating(job_id:, token:)
+      job = AiAudioJob.find(job_id)
+      job.with_lock do
+        verify_lease!(job, token)
+        authorized_items!(job)
+        job.update!(split_stage: "generating")
+      end
     end
 
     def complete(job_id:, token:, intervals:, files:)
@@ -89,15 +98,10 @@ module AiMaterials
           AccessPolicy.new(user: membership.user, organization: job.organization).allowed?(:split)
         raise NotAuthorized
       end
-      if job.processing_options && !ProcessingOptions.available?(job.organization, job.processing_options)
-        raise NotAuthorized
-      end
       scope = job.organization.drive_items.active
       scope = scope.lock if lock
       source = scope.find(job.source_id)
       if job.browser_vad
-        raise NotAuthorized unless FeatureFlags::Evaluator.new(organization: job.organization).enabled?(BrowserVad::KEY)
-
         BrowserVad.verify_source!(job.browser_vad, source)
       end
       destination = scope.directory.find(job.destination_id) if job.destination_id
