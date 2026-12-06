@@ -2338,6 +2338,31 @@ paths:
                   items: { type: integer, minimum: 1 }
                 destination_id: { type: integer, nullable: true }
                 submission_id: { type: string, format: uuid }
+                browser_vad:
+                  type: object
+                  description: Optional speech detection result keyed by source DriveItem ID. When supplied, an entry is required for every source.
+                  maxProperties: 20
+                  additionalProperties:
+                    type: object
+                    additionalProperties: false
+                    required: [schema_version, method, model, duration_ms, speech_ms, segment_count, segments, source_sha256]
+                    properties:
+                      schema_version: { type: integer, enum: [1] }
+                      method: { type: string, enum: [browser] }
+                      model: { type: string, enum: [silero-vad-legacy] }
+                      duration_ms: { type: integer, minimum: 1, maximum: 300000 }
+                      speech_ms: { type: integer, minimum: 0 }
+                      segment_count: { type: integer, minimum: 0, maximum: 100 }
+                      source_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+                      segments:
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: array
+                          description: Start and end milliseconds on the original source timeline.
+                          minItems: 2
+                          maxItems: 2
+                          items: { type: integer, minimum: 0 }
       responses:
         "202":
           description: Queued jobs. Repeating the same submission returns the existing jobs.
@@ -2347,6 +2372,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "415":
           description: At least one source is not supported audio.
+        "422":
+          description: Browser VAD metadata is invalid or the source file version changed.
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
