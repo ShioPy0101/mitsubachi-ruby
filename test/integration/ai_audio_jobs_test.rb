@@ -102,6 +102,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
     end
     segment = create_analysis_segment!
+    item = segment.drive_item
+    item.parent.children.create!(organization: @organization, owner_user: @actor, item_type: :file,
+      name: "001_東京行き の案内", extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     post endpoint, params: { operation: "browser_transcription", segment_id: segment.id,
       schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東京です",
@@ -126,17 +129,30 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "次は東京です", job[:transcription]
     worker.permit(id: job[:id], token: job[:lease_token])
     worker.complete(id: job[:id], token: job[:lease_token], result: {
-      "summary" => "東京への案内", "model" => "mock", "category" => "鉄道",
+      "summary" => "東京への案内", "model" => "mock", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
       "keywords" => [ "東京" ], "entities" => [ "東京" ]
     })
     get endpoint
     assert_response :ok
     assert_equal "東京への案内", response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal item.id, response.parsed_body.dig("data", 0, "drive_item_id")
+    assert_equal "001_東京行き の案内 (2).mp3", item.reload.filename
     assert_equal "consumed", segment.ai_audio_analysis.ai_audio_analysis_usages.sole.state
     events = AiAuditEvent.where(analysis_id: job[:id]).pluck(:event)
     assert_includes events, "saved"
     assert_includes events, "completed"
     refute AiAuditEvent.where(analysis_id: job[:id]).any? { |event| event.details.to_json.include?("東京") }
+  end
+
+  test "AIの命名前に手動で変更された素材名を保持する" do
+    segment = create_analysis_segment!
+    item = segment.drive_item
+    travel 1.second do
+      item.update!(name: "手動で指定した名前")
+      item.update!(name: "segment_001")
+    end
+    item.with_lock { refute AiMaterials::SegmentFilename.apply(item, segment, "行先の案内") }
+    assert_equal "segment_001.mp3", item.reload.filename
   end
 
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
@@ -158,10 +174,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   def create_analysis_segment!
     original = create_audio!(organization: @organization)
+    folder = @organization.drive_items.create!(name: "分割済み", owner_user: @actor, item_type: :directory)
     item = @organization.drive_items.create!(name: "segment_001", owner_user: @actor, item_type: :file,
-      extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", content_type: "audio/mpeg", file_hash: "b" * 64)
+      parent: folder, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", content_type: "audio/mpeg", file_hash: "b" * 64)
     job = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
-      source: original, submission_id: SecureRandom.uuid, state: "completed")
+      source: original, output_folder: folder, submission_id: SecureRandom.uuid, state: "completed")
     job.ai_audio_segments.create!(drive_item: item, position: 1, start_ms: 0, end_ms: 1000)
   end
 

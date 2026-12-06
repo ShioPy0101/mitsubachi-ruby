@@ -125,7 +125,7 @@ module AiMaterials
     def publish_segment!(job, folder, file, position, published)
       storage_key = "#{SecureRandom.uuid}.mp3"
       path = DriveItem.storage_root.join(DriveItem.storage_relative_path_for(storage_key))
-      name = format("segment_%03d", position)
+      name = AiAudioSegment.provisional_name(position)
       upload = ActionDispatch::Http::UploadedFile.new(tempfile: file.fetch(:tempfile), filename: "#{name}.mp3", type: "audio/mpeg")
       staged = DriveItems::StoredFileInspector.copy_upload!(uploaded_file: upload, storage_path: path, filename: upload.original_filename, storage_key: storage_key)
       segment = job.organization.drive_items.create!(

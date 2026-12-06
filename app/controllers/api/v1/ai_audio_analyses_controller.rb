@@ -55,7 +55,7 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
 
   def segment_json(segment)
     {
-      id: segment.id, drive_item_id: segment.drive_item_id, name: segment.drive_item.name,
+      id: segment.id, drive_item_id: segment.drive_item_id, name: segment.drive_item.filename,
       start_ms: segment.start_ms, end_ms: segment.end_ms, analysis: segment.ai_audio_analysis&.result_json
     }
   end

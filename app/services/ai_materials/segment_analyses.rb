@@ -12,8 +12,8 @@ module AiMaterials
         next analysis if analysis.active?
 
         column = analysis.state_column(operation)
-        if analysis.public_send(column) == "succeeded" &&
-            (operation == "summary" || analysis.transcription_method == "cloud")
+        processed = operation == "summary" ? analysis.summary&.key?("filename_title") : analysis.transcription_method == "cloud"
+        if analysis.public_send(column) == "succeeded" && processed
           next analysis
         end
 
