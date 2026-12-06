@@ -52,7 +52,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
     t.datetime "updated_at", null: false
     t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
     t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
-    t.index [ "organization_id", "created_at" ], name: "index_ai_audio_analysis_usages_on_organization_id_and_created_at"
+    t.index [ "organization_id", "created_at" ], name: "idx_audio_analysis_usage_org_time"
     t.index [ "organization_membership_id", "created_at" ], name: "idx_audio_analysis_usage_membership_time"
     t.check_constraint "state::text = ANY (ARRAY['reserved'::character varying, 'consumed'::character varying, 'released'::character varying, 'unknown'::character varying]::text[])", name: "ai_audio_analysis_usages_state"
   end

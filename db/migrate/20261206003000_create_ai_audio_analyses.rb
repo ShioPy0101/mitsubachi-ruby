@@ -35,7 +35,7 @@ class CreateAiAudioAnalyses < ActiveRecord::Migration[8.1]
       t.bigint :estimated_neurons
       t.bigint :estimated_cost_micro_usd, null: false
       t.timestamps
-      t.index %i[organization_id created_at]
+      t.index %i[organization_id created_at], name: "idx_audio_analysis_usage_org_time"
       t.index %i[organization_membership_id created_at], name: "idx_audio_analysis_usage_membership_time"
       t.index :created_at
       t.check_constraint "state IN ('reserved', 'consumed', 'released', 'unknown')", name: "ai_audio_analysis_usages_state"
