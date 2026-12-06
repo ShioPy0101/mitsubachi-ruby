@@ -7,3 +7,7 @@
 #   ["Action", "Comedy", "Drama", "Horror"].each do |genre_name|
 #     MovieGenre.find_or_create_by!(name: genre_name)
 #   end
+FeatureFlag.insert_all(
+  %w[ai_material_management audio_material_upload audio_auto_split audio_transcription audio_search].map { |key| { key: key } },
+  unique_by: :key
+)

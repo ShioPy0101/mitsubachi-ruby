@@ -1,4 +1,5 @@
 class Organization < ApplicationRecord
+  has_one :ai_material_tenant_setting, dependent: :destroy
   has_many :organization_feature_flags, dependent: :destroy
   has_many :upload_metrics, dependent: :restrict_with_error
     has_many :organization_memberships,

@@ -60,6 +60,8 @@ Rails.application.routes.draw do
 
       resources :organizations, only: [] do
         resources :feature_flags, only: :index, controller: :organization_feature_flags
+        resources :ai_audio_uploads, only: :create
+        resources :ai_audio_jobs, only: %i[index create show]
         resource :group, only: %i[show update], controller: :groups
         resources :external_shares, only: %i[index show create update destroy] do
           member do
@@ -70,6 +72,8 @@ Rails.application.routes.draw do
         namespace :admin do
           resource :dashboard, only: :show
           resources :organization_invites, only: :create
+          get "users/:user_id/ai_material_settings", to: "ai_material_membership_settings#show"
+          patch "users/:user_id/ai_material_settings", to: "ai_material_membership_settings#update"
           resources :users, only: %i[index show update] do
             member do
               patch :suspend

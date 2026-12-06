@@ -1,0 +1,134 @@
+module AiMaterials
+  class WorkerJobs
+    LEASE = 15.minutes
+    MAX_SEGMENTS = 100
+    class InvalidLease < StandardError; end
+    class InvalidOutput < StandardError; end
+    class NotAuthorized < StandardError; end
+
+    def claim
+      AiAudioJob.where(state: "running", lease_expires_at: ...Time.current)
+        .update_all(state: "failed", error_code: "worker_timeout", lease_token: nil, lease_expires_at: nil, updated_at: Time.current)
+      10.times do
+        result = AiAudioJob.transaction do
+          job = AiAudioJob.where(state: "queued").order(:id).lock("FOR UPDATE SKIP LOCKED").first
+          next :empty unless job
+
+          begin
+            source, = authorized_items!(job)
+            source_path = AudioSource.path!(source)
+          rescue ActiveRecord::RecordNotFound, AudioSource::Unsupported, AudioSource::TooLarge, NotAuthorized
+            job.update!(state: "failed", error_code: "source_unavailable")
+            next
+          end
+          job.update!(state: "running", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
+          {
+            id: job.id, organization_id: job.organization_id, source_path: source_path,
+            lease_token: job.lease_token
+          }
+        end
+        return if result == :empty
+        return result if result
+      end
+      nil
+    end
+
+    def complete(job_id:, token:, intervals:, files:)
+      validate_outputs!(intervals, files)
+      published = []
+      committed = false
+      job = AiAudioJob.find(job_id)
+      job.with_lock do
+        verify_lease!(job, token)
+        source, destination = authorized_items!(job, lock: true)
+        AudioSource.path!(source)
+        folder = nil
+        if intervals.any?
+          folder = job.organization.drive_items.create!(
+            parent: destination, owner_user: job.organization_membership.user,
+            name: "#{source.name}_MP3_#{job.id}", item_type: :directory
+          )
+        end
+        intervals.zip(files).each_with_index do |((start_ms, end_ms), file), index|
+          segment = publish_segment!(job, folder, file, index + 1, published)
+          job.ai_audio_segments.create!(drive_item: segment, position: index + 1, start_ms: start_ms, end_ms: end_ms)
+        end
+        job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
+      end
+      committed = true
+    ensure
+      published&.each { |path| FileUtils.rm_f(path) } unless committed
+    end
+
+    def fail(job_id:, token:)
+      job = AiAudioJob.find(job_id)
+      job.with_lock do
+        verify_lease!(job, token)
+        job.update!(state: "failed", error_code: "split_failed", lease_token: nil, lease_expires_at: nil)
+      end
+    end
+
+    private
+
+    def verify_lease!(job, token)
+      unless job.state_running? && job.lease_expires_at&.future? && job.lease_token.present? &&
+          ActiveSupport::SecurityUtils.secure_compare(job.lease_token, token.to_s)
+        raise InvalidLease
+      end
+    end
+
+    def authorized_items!(job, lock: false)
+      membership = job.organization_membership
+      unless membership.active? && membership.organization_id == job.organization_id &&
+          AccessPolicy.new(user: membership.user, organization: job.organization).allowed?(:split)
+        raise NotAuthorized
+      end
+      scope = job.organization.drive_items.active
+      scope = scope.lock if lock
+      source = scope.find(job.source_id)
+      destination = scope.directory.find(job.destination_id) if job.destination_id
+      [ source, destination ]
+    end
+
+    def validate_outputs!(intervals, files)
+      unless intervals.is_a?(Array) && files.is_a?(Array) && intervals.length == files.length && intervals.length <= MAX_SEGMENTS
+        raise InvalidOutput
+      end
+
+      cursor = 0
+      intervals.zip(files).each do |interval, file|
+        unless interval.is_a?(Array) && interval.length == 2 &&
+            file.is_a?(Hash) && file[:tempfile].is_a?(Tempfile) &&
+            AudioSource::TYPES.fetch("mp3").include?(Marcel::MimeType.for(file[:tempfile]))
+          raise InvalidOutput
+        end
+
+        start_ms, end_ms = interval
+        unless start_ms.is_a?(Integer) && end_ms.is_a?(Integer) &&
+            start_ms >= cursor && end_ms > start_ms && end_ms <= 2.hours.to_i * 1000
+          raise InvalidOutput
+        end
+
+        cursor = end_ms
+      end
+    end
+
+    def publish_segment!(job, folder, file, position, published)
+      storage_key = "#{SecureRandom.uuid}.mp3"
+      path = DriveItem.storage_root.join(DriveItem.storage_relative_path_for(storage_key))
+      name = format("segment_%03d", position)
+      upload = ActionDispatch::Http::UploadedFile.new(tempfile: file.fetch(:tempfile), filename: "#{name}.mp3", type: "audio/mpeg")
+      staged = DriveItems::StoredFileInspector.copy_upload!(uploaded_file: upload, storage_path: path, filename: upload.original_filename, storage_key: storage_key)
+      segment = job.organization.drive_items.create!(
+        parent: folder, owner_user: job.organization_membership.user, name: name, item_type: :file,
+        extension: "mp3", storage_key: storage_key, file_size: staged.byte_size,
+        file_hash: staged.sha256, content_type: staged.content_type
+      )
+      staged.publish!
+      published << path
+      segment
+    ensure
+      staged&.cleanup_temporary!
+    end
+  end
+end

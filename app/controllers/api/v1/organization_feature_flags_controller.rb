@@ -4,6 +4,10 @@ class Api::V1::OrganizationFeatureFlagsController < ApplicationController
 
   def index
     response.headers["Cache-Control"] = "private, no-store"
-    render json: { data: { flags: FeatureFlags::Evaluator.new(organization: current_organization).snapshot } }
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    render json: { data: {
+      flags: FeatureFlags::Evaluator.new(organization: current_organization).snapshot,
+      ai_materials: policy.capabilities
+    } }
   end
 end
