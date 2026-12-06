@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_003210) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_003300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -32,6 +32,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003210) do
     t.datetime "updated_at", null: false
     t.boolean "correction_requested", default: false, null: false
     t.jsonb "transcription_segments"
+    t.datetime "transcribed_at"
+    t.datetime "summarized_at"
     t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
     t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
     t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
@@ -73,6 +75,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003210) do
     t.uuid "submission_id", null: false
     t.datetime "updated_at", null: false
     t.jsonb "browser_vad"
+    t.jsonb "processing_options"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -128,6 +131,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003210) do
 
   create_table "ai_material_tenant_settings", force: :cascade do |t|
     t.boolean "analysis_paused", default: false, null: false
+    t.jsonb "processing_options", default: {}, null: false
     t.datetime "created_at", null: false
     t.bigint "organization_id", null: false
     t.datetime "updated_at", null: false
