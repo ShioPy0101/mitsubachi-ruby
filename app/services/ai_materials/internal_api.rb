@@ -74,7 +74,7 @@ module AiMaterials
         if path[2] == "complete"
           worker.complete(id: path[1], token: token, result: body)
         else
-          worker.fail(id: path[1], token: token, dispatched: body["dispatched"])
+          worker.fail(id: path[1], token: token, dispatched: body["dispatched"], failure: body["failure"])
         end
       end
       respond(200, data: nil)

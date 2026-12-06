@@ -3,7 +3,7 @@ class Api::V1::Admin::AiMaterialTenantSettingsController < Api::V1::Admin::BaseC
   before_action :require_system_admin_for_limits!, only: :update
 
   rescue_from AiMaterials::UsageBudget::InvalidLimit, with: -> {
-    render_api_error(:invalid_limit, "使用量上限はシステム上限以内で指定してください", status: :unprocessable_content)
+    render_api_error(:invalid_limit, "使用量上限は有効な範囲の0以上の整数で指定してください", status: :unprocessable_content)
   }
 
   def show
@@ -11,7 +11,7 @@ class Api::V1::Admin::AiMaterialTenantSettingsController < Api::V1::Admin::BaseC
   end
 
   def update
-    values = AiMaterials::UsageBudget.settings_input(params[:limits], :organization)
+    values = AiMaterials::UsageBudget.settings_input(params[:limits])
     if params.key?(:analysis_paused)
       unless [ true, false ].include?(params[:analysis_paused])
         return render_api_error(:bad_request, "解析の一時停止には真偽値を指定してください", status: :bad_request)
@@ -49,8 +49,8 @@ class Api::V1::Admin::AiMaterialTenantSettingsController < Api::V1::Admin::BaseC
   def serialize(settings)
     {
       analysis_paused: settings&.analysis_paused? || false,
-      limits: AiMaterials::UsageBudget.limits(:organization, settings),
-      maximums: AiMaterials::UsageBudget.limits(:organization, nil),
+      limits: AiMaterials::UsageBudget.limits(settings),
+      maximums: AiMaterials::UsageBudget::MAXIMUMS,
       usage: AiMaterials::UsageBudget.snapshot(organization: current_organization, membership: current_membership)
     }
   end

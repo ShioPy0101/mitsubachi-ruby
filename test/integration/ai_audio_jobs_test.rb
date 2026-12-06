@@ -226,6 +226,27 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal segments, summary_job[:segments]
   end
 
+  test "提供元の制限を組織の使用量制限と区別して監査に記録する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "gemini", "failure_code" => "provider_limit", "provider_status" => 429,
+      "gateway_status" => 502, "error_body" => "private provider response"
+    })
+    event = AiAuditEvent.find_by!(analysis_id: job[:id], event: "usage_rejected")
+    assert_equal "gemini", event.details.fetch("failure_source")
+    assert_equal 429, event.details.fetch("provider_status")
+    assert_not event.details.key?("limit_scope")
+    assert_not event.details.key?("error_body")
+  end
+
   test "AIの命名前に手動で変更された素材名を保持する" do
     segment = create_analysis_segment!
     item = segment.drive_item
@@ -277,7 +298,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true, cloud_audio_daily_ms: 0)
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
     %w[audio_material_management audio_cloud_transcription audio_transcription].each do |key|
       flag = FeatureFlag.find_or_create_by!(key: key)
       @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
@@ -295,8 +317,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
     previous = ENV[key]
     ENV[key] = "0"
-    settings = @membership.ai_material_membership_setting
-    settings.update!(can_analyze: true, summary_daily_requests: 0)
+    @membership.ai_material_membership_setting.update!(can_analyze: true, summary_daily_requests: 0)
+    settings = @organization.ai_material_tenant_setting
+    settings.update!(summary_daily_requests: 0)
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
@@ -306,6 +329,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :too_many_requests
     post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
     assert_response :too_many_requests
+
+    rejections = AiAuditEvent.where(audio_job_id: segment.ai_audio_job_id, event: "usage_rejected")
+    assert_equal({ "limit_scope" => "system", "limit_period" => "monthly", "limit_unit" => "estimated_cost_micro_usd" },
+      rejections.find_by!(operation: "transcription").details.slice("limit_scope", "limit_period", "limit_unit"))
+    assert_equal({ "limit_scope" => "organization", "limit_period" => "daily", "limit_unit" => "request_count", "limit_maximum" => 0, "limit_used" => 0, "limit_requested" => 1 },
+      rejections.find_by!(operation: "summary").details.except("reason"))
+
+    @membership.update!(role: :organization_admin)
+    get "/api/v1/organizations/#{@organization.id}/admin/ai_audit_events", params: { event: "usage_rejected", audio_job_id: segment.ai_audio_job_id }
+    assert_response :ok
+    events = response.parsed_body.fetch("data").index_by { |event| event.fetch("operation") }
+    assert_not events.fetch("transcription").fetch("details").key?("limit_used")
+    assert_equal 0, events.fetch("summary").fetch("details").fetch("limit_used")
 
     settings.update!(summary_daily_requests: 1)
     post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json

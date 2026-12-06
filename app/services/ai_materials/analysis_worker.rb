@@ -5,6 +5,19 @@ module AiMaterials
     class Unavailable < StandardError; end
     class InvalidTranscript < Unavailable; end
 
+    USAGE_REJECTIONS = %w[
+      usage_limit development_limit provider_limit gateway_monthly_cost gateway_daily_gemini_calls
+      gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
+    ].freeze
+
+    FAILURE_CODES = {
+      "mitsubachi" => %w[prepare_failed save_failed],
+      "gateway" => %w[usage_limit development_limit gateway_http_error connection_failed invalid_response
+                      gateway_monthly_cost gateway_daily_gemini_calls gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio],
+      "gemini" => %w[provider_limit provider_error provider_safety_block provider_timeout],
+      "workers_ai" => %w[provider_limit provider_error]
+    }.freeze
+
     def claim
       expire_stale!
       10.times do
@@ -67,13 +80,29 @@ module AiMaterials
       end
     end
 
-    def fail(id:, token:, dispatched:)
+    def fail(id:, token:, dispatched:, failure: nil)
       with_lease(id, token) do |analysis, operation|
-        finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown")
+        finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown", **failure_metadata(failure))
       end
     end
 
     private
+
+    def failure_metadata(failure)
+      return {} unless failure.is_a?(Hash)
+
+      source, code = failure.values_at("failure_source", "failure_code")
+      return {} unless FAILURE_CODES.fetch(source, []).include?(code)
+
+      details = { failure_source: source, failure_code: code }
+      %w[provider_status gateway_status].each do |key|
+        value = failure[key]
+        details[key.to_sym] = value if value.is_a?(Integer) && value.between?(300, 599)
+      end
+      id = failure["gateway_request_id"]
+      details[:gateway_request_id] = id if id.is_a?(String) && id.match?(/\A[0-9a-f-]{36}\z/i)
+      details
+    end
 
     def gateway_request_ids(result)
       ids = result["gateway_request_ids"]
@@ -173,11 +202,12 @@ module AiMaterials
       analysis.ai_audio_analysis_usages.find_by(operation: operation, state: "reserved")
     end
 
-    def finish_failure!(analysis, operation, error_code, usage_state)
+    def finish_failure!(analysis, operation, error_code, usage_state, **metadata)
       reserved_usage(analysis, operation)&.update!(state: usage_state)
       analysis.update!(analysis.state_column(operation) => "failed", error_code: error_code,
         lease_token: nil, lease_expires_at: nil)
-      AnalysisLog.record(analysis, "failed", operation, reason: error_code, usage_state: usage_state)
+      event = USAGE_REJECTIONS.include?(metadata[:failure_code]) ? "usage_rejected" : "failed"
+      AnalysisLog.record(analysis, event, operation, reason: error_code, usage_state: usage_state, **metadata)
     end
   end
 end

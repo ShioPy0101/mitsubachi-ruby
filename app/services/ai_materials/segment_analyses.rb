@@ -31,8 +31,8 @@ module AiMaterials
         enqueue_locked!(analysis, operation, changes)
         analysis
       end
-    rescue UsageBudget::Limit
-      AnalysisLog.record(segment.ai_audio_analysis.reload, "usage_rejected", operation)
+    rescue UsageBudget::Limit => error
+      record_usage_rejection(segment.ai_audio_analysis.reload, operation, error)
       raise
     end
 
@@ -44,9 +44,9 @@ module AiMaterials
         end
         begin
           enqueue_locked!(analysis, "transcription", transcription_method: "cloud", correction_requested: job.processing_options.fetch("gemini"))
-        rescue UsageBudget::Limit
+        rescue UsageBudget::Limit => error
           analysis.update!(transcription_state: "failed", error_code: "analysis_limit")
-          AnalysisLog.record(analysis, "usage_rejected", "transcription")
+          record_usage_rejection(analysis, "transcription", error)
         end
       end
     end
@@ -107,13 +107,19 @@ module AiMaterials
       return if analysis.invalid_browser_transcript? || analysis.correction_complete?
 
       enqueue_locked!(analysis, "summary")
-    rescue UsageBudget::Limit, Rejected => error
-      reason = error.is_a?(UsageBudget::Limit) ? "analysis_limit" : "retry_limit"
-      analysis.update!(summary_state: "failed", error_code: reason)
-      AnalysisLog.record(analysis, "failed", "summary", reason: reason)
+    rescue UsageBudget::Limit => error
+      analysis.update!(summary_state: "failed", error_code: "analysis_limit")
+      record_usage_rejection(analysis, "summary", error)
+    rescue Rejected
+      analysis.update!(summary_state: "failed", error_code: "retry_limit")
+      AnalysisLog.record(analysis, "failed", "summary", reason: "retry_limit")
     end
 
     private
+
+    def record_usage_rejection(analysis, operation, error)
+      AnalysisLog.record(analysis, "usage_rejected", operation, reason: "analysis_limit", **error.details)
+    end
 
     def enqueue_locked!(analysis, operation, changes = {})
       if analysis.ai_audio_analysis_usages.where(operation: operation).where.not(state: "released").count >= MAX_ATTEMPTS

@@ -14,7 +14,7 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
     options = AiMaterials::ProcessingOptions.validate!(body["processing_options"]) if body.key?("processing_options")
     audio_only = body["audio_only_uploads"]
     raise AiMaterials::ProcessingOptions::Invalid if body.key?("audio_only_uploads") && ![ true, false ].include?(audio_only)
-    limits = AiMaterials::UsageBudget.settings_input(params[:limits], :organization)
+    limits = AiMaterials::UsageBudget.settings_input(params[:limits])
     current_organization.with_lock do
       changes = {}
       if options || limits.any?
@@ -41,8 +41,8 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
       audio_only_uploads: current_organization.audio_only_uploads?,
       processing_options: AiMaterials::ProcessingOptions.for(current_organization),
       models: AiMaterials::ProcessingOptions::MODELS,
-      limits: AiMaterials::UsageBudget.limits(:organization, current_organization.ai_material_tenant_setting),
-      maximums: AiMaterials::UsageBudget.limits(:organization, nil)
+      limits: AiMaterials::UsageBudget.limits(current_organization.ai_material_tenant_setting),
+      maximums: AiMaterials::UsageBudget::MAXIMUMS
     }
   end
 end
