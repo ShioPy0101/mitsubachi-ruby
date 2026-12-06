@@ -2307,6 +2307,58 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/ai_audio_jobs:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: listSubmittedOrganizationAudioJobs
+      summary: Read the current user's audio jobs in a submission.
+      parameters:
+        - { name: submission_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Jobs and their output directories.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: submitOrganizationAudioJobs
+      summary: Queue MP3 splitting for up to twenty existing audio DriveItems.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_ids, submission_id]
+              properties:
+                source_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items: { type: integer, minimum: 1 }
+                destination_id: { type: integer, nullable: true }
+                submission_id: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Queued jobs. Repeating the same submission returns the existing jobs.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          description: At least one source is not supported audio.
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getSubmittedOrganizationAudioJob
+      summary: Read an audio job owned by the current membership.
+      responses:
+        "200":
+          description: Job state and output directory.
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/organizations/{organization_id}/ai_audio_uploads:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"

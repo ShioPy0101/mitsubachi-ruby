@@ -61,6 +61,7 @@ Rails.application.routes.draw do
       resources :organizations, only: [] do
         resources :feature_flags, only: :index, controller: :organization_feature_flags
         resources :ai_audio_uploads, only: :create
+        resources :ai_audio_jobs, only: %i[index create show]
         resource :group, only: %i[show update], controller: :groups
         resources :external_shares, only: %i[index show create update destroy] do
           member do
