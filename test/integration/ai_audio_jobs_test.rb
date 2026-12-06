@@ -99,7 +99,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @membership.ai_material_membership_setting.update!(can_analyze: true)
     %w[audio_material_management audio_browser_transcription audio_cloud_transcription audio_transcription audio_ai_summary].each do |key|
       flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.find_or_create_by!(feature_flag: flag).update!(enabled: true)
+      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
     end
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
@@ -143,7 +143,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @membership.ai_material_membership_setting.update!(can_analyze: true, cloud_audio_daily_ms: 0)
     %w[audio_material_management audio_cloud_transcription audio_transcription].each do |key|
       flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.find_or_create_by!(feature_flag: flag).update!(enabled: true)
+      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
     end
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
