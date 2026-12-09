@@ -11,6 +11,16 @@ module AiMaterials
       connection.select_one("SELECT state, error_code FROM #{TABLE} WHERE audio_job_id = #{Integer(job_id)}")
     end
 
+    def self.pending_drive_item_ids(organization_id, file_ids)
+      return Set.new if file_ids.empty? || !available?
+
+      AiAudioSegment.joins(:ai_audio_job)
+        .joins("INNER JOIN #{TABLE} ON #{TABLE}.audio_job_id = ai_audio_jobs.id")
+        .where(drive_item_id: file_ids, ai_audio_jobs: { organization_id: organization_id })
+        .where(TABLE => { state: %w[waiting running applying failed] })
+        .pluck(:drive_item_id).to_set
+    end
+
     def self.final_texts(job_id)
       return {} unless job_id && available?
 

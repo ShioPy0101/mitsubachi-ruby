@@ -393,6 +393,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       source_sha256: segment.drive_item.file_hash, transcription: "新徳到着です。",
       summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内", entities: [ "新得" ] })
     AiMaterials::CollectionReview.enqueue(job)
+    ordinary = @organization.drive_items.create!(name: "別の音声", parent: job.output_folder,
+      owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
+    drive_path = "/api/v1/organizations/#{@organization.id}/drive_items"
+    get drive_path, params: { parent_id: original_folder_id }
+    assert_response :ok
+    listings = response.parsed_body.index_by { |row| row.fetch("id") }
+    assert_equal true, listings.fetch(segment.drive_item_id)["ai_collection_pending"]
+    assert_nil listings.fetch(ordinary.id)["ai_collection_pending"]
     token = "a" * 64
     connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
     review = AiMaterials::CollectionReview.new
@@ -427,6 +435,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal wav, original_path.binread
     assert_equal "新得 到着案内", job.output_folder.reload.name
     assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
+    get drive_path, params: { parent_id: original_folder_id }
+    assert_response :ok
+    listings = response.parsed_body.index_by { |row| row.fetch("id") }
+    assert_nil listings.fetch(segment.drive_item_id)["ai_collection_pending"]
     get "#{@path}/#{job.id}/analyses"
     assert_response :ok
     assert_equal "まもなく新得に到着します。", response.parsed_body.dig("data", 0, "analysis", "collection_transcription")

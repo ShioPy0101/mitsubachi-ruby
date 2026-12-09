@@ -18,7 +18,7 @@ class Api::V1::DriveItemsController < ApplicationController
     @drive_items =
       drive_item_query.list(parent_id: params[:parent_id])
 
-    render json: @drive_items.map { |drive_item| drive_item_json(drive_item) }
+    render json: active_drive_items_json(@drive_items)
   end
 
   def search
@@ -35,7 +35,7 @@ class Api::V1::DriveItemsController < ApplicationController
     drive_items = items.order(item_type: :desc, name: :asc).offset((page - 1) * per_page).limit(per_page)
 
     render json: {
-      data: drive_items.map { |drive_item| drive_item_json(drive_item) },
+      data: active_drive_items_json(drive_items),
       meta: {
         current_page: page,
         per_page: per_page,
@@ -805,6 +805,18 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def drive_item_query
     @drive_item_query ||= DriveItems::Query.new(organization: current_organization)
+  end
+
+  def active_drive_items_json(items)
+    records = items.to_a
+    pending = AiMaterials::CollectionReview.pending_drive_item_ids(
+      current_organization.id, records.select(&:file?).map(&:id)
+    )
+    records.map do |item|
+      data = drive_item_json(item)
+      data[:ai_collection_pending] = true if pending.include?(item.id)
+      data
+    end
   end
 
   def drive_item_json(drive_item, include_breadcrumbs: false)
