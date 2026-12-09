@@ -13,6 +13,7 @@ class AiAudioJob < ApplicationRecord
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
       processing_options: processing_options&.slice("detection", "transcription", "gemini"),
+      collection_review: AiMaterials::CollectionReview.status(id),
       **(processing_options ? analysis_progress : {})
     }
   end
@@ -23,6 +24,7 @@ class AiAudioJob < ApplicationRecord
 
     progress = analysis_progress
     progress.fetch(:analysis_running) ||
+      %w[waiting running applying].include?(AiMaterials::CollectionReview.status(id)&.fetch("state")) ||
       (processing_options["transcription"] == "browser" && progress.fetch(:transcribed_count) < progress.fetch(:generated_count))
   end
 

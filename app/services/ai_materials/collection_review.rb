@@ -1,0 +1,158 @@
+module AiMaterials
+  class CollectionReview
+    class Unavailable < StandardError; end
+    class InvalidOutput < StandardError; end
+
+    TABLE = "ai_audio_collection_reviews"
+
+    def self.status(job_id)
+      return unless available?
+
+      connection.select_one("SELECT state, error_code FROM #{TABLE} WHERE audio_job_id = #{Integer(job_id)}")
+    end
+
+    def self.final_texts(job_id)
+      return {} unless job_id && available?
+
+      result = connection.select_value("SELECT result::text FROM #{TABLE} WHERE audio_job_id = #{Integer(job_id)} AND state = 'succeeded'")
+      return {} unless result
+
+      JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
+    end
+
+    def self.enqueue(job)
+      return unless available?
+
+      connection.select_value("SELECT enqueue_ai_audio_collection_review(#{Integer(job.id)})")
+    end
+
+    def self.retry(job)
+      available? && connection.select_value("SELECT retry_ai_audio_collection_review(#{Integer(job.id)})") == true
+    end
+
+    def self.available?
+      connection.data_source_exists?(TABLE)
+    end
+
+    def self.connection
+      ApplicationRecord.connection
+    end
+
+    def input(id, token)
+      with_review(id, token, "running") do |job, _review|
+        snapshot(job).fetch(:input)
+      end
+    end
+
+    def apply(id, token)
+      with_review(id, token, "applying") do |job, review|
+        data = snapshot(job)
+        saved = JSON.parse(review.fetch("input"))
+        raise Unavailable unless saved.fetch("snapshot") == data.dig(:input, :snapshot)
+
+        plan = JSON.parse(review.fetch("result"))
+        edits = plan.fetch("items").index_by { |edit| edit.fetch("id") }
+        raise InvalidOutput unless edits.size == data[:segments].size && plan["items"].size == edits.size
+
+        data[:segments].each do |segment, item|
+          edit = edits.fetch(segment.id) { raise InvalidOutput }
+          title = edit.fetch("title")
+          title ||= item.name.sub(/\A\d{3}[-_](?=.)/, "")
+          item.update!(name: numbered_name(segment.position, title))
+        end
+
+        source = data.fetch(:source)
+        output = data.fetch(:folder)
+        source.update!(parent: output, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
+        folder_title = plan.fetch("folder_title")
+        if folder_title
+          name = valid_name!(folder_title)
+          siblings = job.organization.drive_items.active.directory.where(parent_id: output.parent_id).where.not(id: output.id)
+          output.update!(name: name) unless siblings.exists?(name: name)
+        end
+        finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
+        raise Unavailable unless finished == true
+      end
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, KeyError, TypeError
+      raise InvalidOutput
+    end
+
+    private
+
+    def with_review(id, token, state)
+      raise Unavailable unless self.class.available? && token.is_a?(String) && token.match?(/\A[0-9a-f]{64}\z/)
+
+      job = AiAudioJob.find(id)
+      job.with_lock(requires_new: true) do
+        connection = self.class.connection
+        review = connection.select_one(<<~SQL)
+          SELECT input::text AS input, result::text AS result
+          FROM #{TABLE}
+          WHERE audio_job_id = #{job.id} AND state = #{connection.quote(state)}
+            AND lease_token = #{connection.quote(token)} AND lease_expires_at > CURRENT_TIMESTAMP
+          FOR UPDATE
+        SQL
+        membership = job.organization_membership
+        policy = AccessPolicy.new(user: membership.user, organization: job.organization)
+        unless review && job.state_completed? && job.processing_options&.fetch("gemini") &&
+            membership.active? && membership.organization_id == job.organization_id &&
+            policy.allowed?(:split) && policy.allowed?(:analyze)
+          raise Unavailable
+        end
+
+        yield job, review
+      end
+    end
+
+    def snapshot(job)
+      segments = job.ai_audio_segments.order(:position).to_a
+      analyses = AiAudioAnalysis.where(ai_audio_segment_id: segments.map(&:id)).order(:id).lock.index_by(&:ai_audio_segment_id)
+      ids = [ job.source_id, job.output_folder_id, *segments.map(&:drive_item_id) ]
+      items = job.organization.drive_items.active.where(id: ids).order(:id).lock.index_by(&:id)
+      source = items.fetch(job.source_id) { raise Unavailable }
+      folder = items.fetch(job.output_folder_id) { raise Unavailable }
+      raise Unavailable unless source.file? && folder.directory? && segments.any?
+
+      identity = [ source, folder ].map { |item| item.attributes.slice("id", "parent_id", "name", "extension", "updated_at") }
+      records = segments.map do |segment|
+        item = items.fetch(segment.drive_item_id) { raise Unavailable }
+        analysis = analyses[segment.id]
+        unless item.file? && item.extension == "mp3" && item.parent_id == folder.id &&
+            analysis&.transcription_state == "succeeded" && item.file_hash == analysis.source_sha256 &&
+            !analysis.invalid_browser_transcript? &&
+            (analysis.transcription.blank? || analysis.correction_complete?)
+          raise Unavailable
+        end
+
+        identity << [ item.id, item.name, item.updated_at, analysis.updated_at, item.file_hash ]
+        {
+          id: segment.id, position: segment.position, start_ms: segment.start_ms, end_ms: segment.end_ms,
+          filename: item.filename, raw: analysis.transcription.to_s,
+          corrected: analysis.summary&.fetch("corrected_transcription", nil),
+          formatted: analysis.summary&.fetch("summary", nil),
+          proposed_filename: analysis.summary&.fetch("filename_title", nil),
+          entities: analysis.summary&.fetch("entities", []) || []
+        }
+      end
+      input = {
+        source_filename: source.filename, folder_name: folder.name, items: records,
+        snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
+      }
+      { input: input, source: source, folder: folder, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    def valid_name!(name)
+      unless name.is_a?(String) && name.valid_encoding? && name == name.strip &&
+          name.bytesize.between?(1, 240) && !%w[. ..].include?(name) &&
+          !name.match?(/[<>:"\/\\|?*\p{Cc}\p{Cf}]/)
+        raise InvalidOutput
+      end
+
+      name
+    end
+
+    def numbered_name(position, title)
+      format("%03d-%s", position, valid_name!(title))
+    end
+  end
+end

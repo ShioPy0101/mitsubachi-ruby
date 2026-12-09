@@ -58,6 +58,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize ? source.parent_id : destination&.id,
           organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: options)
+        AiMaterials::CollectionReview.enqueue(job) if organize && options["gemini"]
         vad = job.browser_vad
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
           audio_job_id: job.id, event: "queued", operation: "split",
@@ -105,6 +106,19 @@ class Api::V1::AiAudioJobsController < ApplicationController
           event: "queued", operation: "split", details: { retry: true })
       end
     end
+    render json: { data: job.status_json }, status: :accepted
+  end
+
+  def retry_collection_review
+    job = jobs_for_membership.find(params[:id])
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    unless policy.allowed?(:split) && policy.allowed?(:analyze)
+      return render_api_error(:forbidden, "全体補正を再試行できません", status: :forbidden)
+    end
+    unless AiMaterials::CollectionReview.retry(job)
+      return render_api_error(:conflict, "この全体補正は再試行できません", status: :conflict)
+    end
+
     render json: { data: job.status_json }, status: :accepted
   end
 

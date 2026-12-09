@@ -64,6 +64,7 @@ Rails.application.routes.draw do
         resources :ai_audio_uploads, only: :create
         resources :ai_audio_jobs, only: %i[index create show] do
           post :retry_split, on: :member
+          post :retry_collection_review, on: :member
           resources :analyses, only: %i[index create], controller: :ai_audio_analyses
         end
         resource :group, only: %i[show update], controller: :groups

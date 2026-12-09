@@ -287,7 +287,8 @@ class Api::V1::DriveItemsController < ApplicationController
 
     segment = AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: current_organization.id })
       .find_by(drive_item: @drive_item)
-    render json: { data: segment&.ai_audio_analysis&.result_json }
+    text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
+    render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
   end
 
   def update

@@ -374,6 +374,65 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     ENV[key] = previous
   end
 
+  test "全体補正を音声の再生成なしで反映し、失敗時は既存の名前と文章を保つ" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser" })
+    original_path = job.source.absolute_storage_path
+    original_name = job.source.filename
+    original_folder_id = job.output_folder_id
+    segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "新徳到着です。",
+      summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内", entities: [ "新得" ] })
+    AiMaterials::CollectionReview.enqueue(job)
+    token = "a" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    input = review.input(job.id, token)
+    assert_equal "新徳到着です。", input.fetch(:items).sole.fetch(:raw)
+    assert_equal "新得到着です。", input.fetch(:items).sole.fetch(:corrected)
+    plan = { folder_title: "../outside", items: [ { id: segment.id, title: "新得到着案内", text: "まもなく新得に到着します。" } ] }
+    save_plan = -> {
+      connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
+    }
+    save_plan.call
+    assert_raises(AiMaterials::CollectionReview::InvalidOutput) { review.apply(job.id, token) }
+    assert_equal "segment_001", segment.drive_item.reload.name
+    assert_nil job.source.reload.parent_id
+    assert_equal "新得到着です。", segment.ai_audio_analysis.reload.result_json.fetch(:corrected_transcription)
+
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='failed', lease_token=NULL, lease_expires_at=NULL")
+    post "#{@path}/#{job.id}/retry_collection_review"
+    assert_response :accepted
+    assert_equal "waiting", response.parsed_body.dig("data", "collection_review", "state")
+
+    plan[:folder_title] = "新得 到着案内"
+    save_plan.call
+    assert_no_difference "DriveItem.count" do
+      review.apply(job.id, token)
+      assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
+    end
+    assert_equal "001-新得到着案内.mp3", segment.drive_item.reload.filename
+    assert_equal original_folder_id, job.source.reload.parent_id
+    assert_equal "000-#{original_name}", job.source.filename
+    assert_equal original_path, job.source.absolute_storage_path
+    assert_equal wav, original_path.binread
+    assert_equal "新得 到着案内", job.output_folder.reload.name
+    assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
+    get "#{@path}/#{job.id}/analyses"
+    assert_response :ok
+    assert_equal "まもなく新得に到着します。", response.parsed_body.dig("data", 0, "analysis", "collection_transcription")
+    assert_equal "新得到着です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
+  end
+
   private
 
   def create_analysis_segment!

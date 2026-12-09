@@ -16,7 +16,8 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
       AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
     end
     records = available_segments.order(:position).includes(:drive_item, :ai_audio_analysis)
-    render json: { data: records.map { |segment| segment_json(segment) }, available: options,
+    final_texts = AiMaterials::CollectionReview.final_texts(@job.id)
+    render json: { data: records.map { |segment| segment_json(segment, final_texts[segment.id]) }, available: options,
       usage: AiMaterials::UsageBudget.snapshot(organization: current_organization, membership: current_membership) }
   end
 
@@ -55,10 +56,11 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
     @job.ai_audio_segments.where(drive_item: current_organization.drive_items.active.where(item_type: :file))
   end
 
-  def segment_json(segment)
+  def segment_json(segment, collection_transcription)
     {
       id: segment.id, drive_item_id: segment.drive_item_id, name: segment.drive_item.filename,
-      start_ms: segment.start_ms, end_ms: segment.end_ms, analysis: segment.ai_audio_analysis&.result_json
+      start_ms: segment.start_ms, end_ms: segment.end_ms,
+      analysis: segment.ai_audio_analysis&.result_json(collection_transcription: collection_transcription)
     }
   end
 end
