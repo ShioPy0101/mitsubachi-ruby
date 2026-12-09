@@ -228,7 +228,12 @@ class Api::V1::AiAudioJobsController < ApplicationController
       else
         AiMaterials::BrowserRun.transition(job, action, token)
       end
-      job.update!(processing_options: job.processing_options.merge(options)) if applied && options
+      if applied && action == "resume"
+        job.update!(processing_options: job.processing_options.merge(options)) if options
+        analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id))
+        analyses.where(transcription_state: "queued").or(analyses.where(summary_state: "queued"))
+          .update_all(updated_at: Time.current)
+      end
       applied
     end
     unless changed
