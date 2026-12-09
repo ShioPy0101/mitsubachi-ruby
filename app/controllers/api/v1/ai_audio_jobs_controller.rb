@@ -207,8 +207,9 @@ class Api::V1::AiAudioJobsController < ApplicationController
       if %w[resume heartbeat].include?(action)
         policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
         next false unless policy.allowed?(:split) && (!job.browser_vad_pending? || policy.options["detection"] == "browser_vad")
-        if job.processing_options["transcription"] == "browser"
-          next false unless policy.run_options["transcription"] == "browser" &&
+        transcription = job.processing_options["transcription"]
+        if transcription != "none"
+          next false unless policy.run_options["transcription"] == transcription &&
             (!job.processing_options["gemini"] || policy.run_options["gemini"])
         end
         if body.key?("mode")
