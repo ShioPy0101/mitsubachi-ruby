@@ -152,12 +152,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       name: "001_東京行き の案内", extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     segments = [ { "start" => 0.1, "end" => 0.9, "text" => "次は東経です" } ]
+    turbo_model = "onnx-community/whisper-large-v3-turbo"
     post endpoint, params: { operation: "browser_transcription", segment_id: segment.id, correct_transcription: true,
-      schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東経です",
+      schema_version: 1, model: turbo_model, transcription: "次は東経です",
       transcription_segments: segments, duration_ms: 1000, source_sha256: segment.drive_item.file_hash }, as: :json
     assert_response :accepted
     assert_equal "queued", response.parsed_body.dig("data", "summary_state")
     assert_equal "browser", response.parsed_body.dig("data", "transcription_method")
+    assert_equal turbo_model, segment.ai_audio_analysis.transcription_model
     assert_no_difference "AiAudioAnalysisUsage.count" do
       post endpoint, params: { operation: "browser_transcription", segment_id: segment.id,
         schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東京です",
@@ -194,6 +196,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_includes events, "saved"
     assert_includes events, "completed"
     refute AiAuditEvent.where(analysis_id: job[:id]).any? { |event| event.details.to_json.include?("東京") }
+    assert_equal turbo_model, AiAuditEvent.find_by!(analysis_id: job[:id], event: "saved").details.fetch("model")
   end
 
   test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
@@ -273,6 +276,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     assert_no_difference "AiAudioAnalysis.count" do
       post endpoint, params: payload, as: :json
+      assert_response :unprocessable_content
+      post endpoint, params: payload.merge(model: "unknown", transcription: "次は東京です。"), as: :json
       assert_response :unprocessable_content
     end
 

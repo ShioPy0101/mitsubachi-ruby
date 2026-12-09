@@ -3,6 +3,7 @@ module AiMaterials
     MAX_TEXT = 12_000
     MAX_ATTEMPTS = 4
     BROWSER_MODEL = "onnx-community/whisper-base"
+    BROWSER_MODELS = [ BROWSER_MODEL, "onnx-community/whisper-large-v3-turbo" ].freeze
     LEASE = 15.minutes
 
     class Rejected < StandardError; end
@@ -52,11 +53,12 @@ module AiMaterials
     end
 
     def save_browser(segment, payload)
+      model = payload["model"]
       text = payload["transcription"]
       language = payload["language"]
       duration_ms = payload["duration_ms"]
       expected_duration = segment.end_ms - segment.start_ms
-      unless payload["schema_version"].eql?(1) && payload["model"] == BROWSER_MODEL &&
+      unless payload["schema_version"].eql?(1) && BROWSER_MODELS.include?(model) &&
           text.is_a?(String) && text.length <= MAX_TEXT &&
           [ nil, "ja", "en" ].include?(language) &&
           duration_ms.is_a?(Integer) && duration_ms.positive? && duration_ms <= 300_000 &&
@@ -74,7 +76,8 @@ module AiMaterials
         raise Rejected, "別の解析を処理中です" if analysis.active?
 
         if analysis.transcription_state == "succeeded" && analysis.transcription_method == "browser" &&
-            analysis.transcription == text && analysis.language == language && analysis.transcription_segments == segments
+            analysis.transcription_model == model && analysis.transcription == text &&
+            analysis.language == language && analysis.transcription_segments == segments
           if payload["correct_transcription"] == true && !analysis.correction_complete?
             analysis.update!(correction_requested: true)
             enqueue_requested_summary!(analysis)
@@ -84,11 +87,11 @@ module AiMaterials
 
         analysis.update!(
           transcription_state: "succeeded", transcription_method: "browser",
-          transcription: text, transcription_model: BROWSER_MODEL, language: language, transcription_segments: segments, transcribed_at: Time.current,
+          transcription: text, transcription_model: model, language: language, transcription_segments: segments, transcribed_at: Time.current,
           summary_state: "idle", summary: nil, summary_model: nil, error_code: nil,
           correction_requested: payload["correct_transcription"] == true
         )
-        AnalysisLog.record(analysis, "saved", "browser_transcription", model: BROWSER_MODEL, audio_ms: duration_ms)
+        AnalysisLog.record(analysis, "saved", "browser_transcription", model: model, audio_ms: duration_ms)
         enqueue_requested_summary!(analysis)
         analysis
       end
