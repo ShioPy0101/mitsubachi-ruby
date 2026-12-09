@@ -6,12 +6,18 @@ module AiMaterials
     class InvalidOutput < StandardError; end
     class NotAuthorized < StandardError; end
 
+    def prepare_folder!(job, source)
+      folder = create_output_folder!(job, source, job.destination)
+      source.update!(parent: folder, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
+      job.update!(output_folder: folder)
+    end
+
     def claim
       AiAudioJob.where(state: "running", lease_expires_at: ...Time.current)
         .update_all(state: "failed", error_code: "worker_timeout", lease_token: nil, lease_expires_at: nil, updated_at: Time.current)
       10.times do
         result = AiAudioJob.transaction do
-          job = AiAudioJob.where(state: "queued").order(:id).lock("FOR UPDATE SKIP LOCKED").first
+          job = AiAudioJob.ready_to_split.order(:id).lock("FOR UPDATE SKIP LOCKED").first
           next :empty unless job
 
           begin
@@ -50,15 +56,9 @@ module AiMaterials
       job = AiAudioJob.find(job_id)
       job.with_lock do
         verify_lease!(job, token)
-        source, destination = authorized_items!(job, lock: true)
+        source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.path!(source)
-        folder = nil
-        if intervals.any?
-          folder = job.organization.drive_items.create!(
-            parent: destination, owner_user: job.organization_membership.user,
-            name: "#{source.name}_MP3_#{job.id}", item_type: :directory
-          )
-        end
+        folder ||= create_output_folder!(job, source, destination) if intervals.any?
         intervals.zip(files).each_with_index do |((start_ms, end_ms), file), index|
           segment = publish_segment!(job, folder, file, index + 1, published)
           saved = job.ai_audio_segments.create!(drive_item: segment, position: index + 1, start_ms: start_ms, end_ms: end_ms)
@@ -85,6 +85,13 @@ module AiMaterials
 
     private
 
+    def create_output_folder!(job, source, destination)
+      job.organization.drive_items.create!(
+        parent: destination, owner_user: job.organization_membership.user,
+        name: "#{source.name}_MP3_#{job.id}", item_type: :directory
+      )
+    end
+
     def verify_lease!(job, token)
       unless job.state_running? && job.lease_expires_at&.future? && job.lease_token.present? &&
           ActiveSupport::SecurityUtils.secure_compare(job.lease_token, token.to_s)
@@ -105,7 +112,8 @@ module AiMaterials
         BrowserVad.verify_source!(job.browser_vad, source)
       end
       destination = scope.directory.find(job.destination_id) if job.destination_id
-      [ source, destination ]
+      folder = scope.directory.find(job.output_folder_id) if job.output_folder_id
+      [ source, destination, folder ]
     end
 
     def validate_outputs!(intervals, files)

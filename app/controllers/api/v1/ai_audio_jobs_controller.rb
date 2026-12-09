@@ -35,7 +35,8 @@ class Api::V1::AiAudioJobsController < ApplicationController
       return render_api_error(:forbidden, "この組織でAI素材整理を実行できません", status: :forbidden)
     end
     vad = request.request_parameters["browser_vad"]
-    if (options["detection"] == "browser_vad") != !vad.nil?
+    browser_vad = options["detection"] == "browser_vad"
+    if (!vad.nil? && !browser_vad) || (vad.nil? && browser_vad && !organize)
       return render_api_error(:invalid_browser_vad, "組織の発話検出設定と処理結果が一致しません", status: :unprocessable_content)
     end
     results = vad.nil? ? {} : validate_browser_vad!(vad, sources)
@@ -43,7 +44,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
       scope = jobs_for_membership
       existing = scope.where(submission_id: submission).order(:source_id).to_a
       if existing.any?
-        next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job| job.processing_options && (organize || job.destination_id == destination&.id) && job.browser_vad == results[job.source_id] }
+        next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job|
+          job.processing_options && (organize || job.destination_id == destination&.id) &&
+            ((organize && vad.nil?) || job.browser_vad == results[job.source_id])
+        }
         next nil
       end
       # 分割は推論枠を消費しないが、同じメンバーの保留ジョブで滞留しないよう上限を設ける。
@@ -58,11 +62,12 @@ class Api::V1::AiAudioJobsController < ApplicationController
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize ? source.parent_id : destination&.id,
           organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: options)
+        AiMaterials::WorkerJobs.new.prepare_folder!(job, source) if organize
         AiMaterials::CollectionReview.enqueue(job) if organize && options["gemini"]
-        vad = job.browser_vad
+        saved_vad = job.browser_vad
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
           audio_job_id: job.id, event: "queued", operation: "split",
-          details: { method: vad ? "browser_vad" : "ffmpeg", source_id: source.id, segment_count: vad&.fetch("segment_count") })
+          details: { method: browser_vad ? "browser_vad" : "ffmpeg", source_id: source.id, segment_count: saved_vad&.fetch("segment_count") })
         job
       end
     end
@@ -118,6 +123,41 @@ class Api::V1::AiAudioJobsController < ApplicationController
     unless AiMaterials::CollectionReview.retry(job)
       return render_api_error(:conflict, "この全体補正は再試行できません", status: :conflict)
     end
+
+    render json: { data: job.status_json }, status: :accepted
+  end
+
+  def complete_browser_vad
+    job = jobs_for_membership.find(params[:id])
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    unless policy.allowed?(:split)
+      return render_api_error(:forbidden, "発話検出の結果を保存できません", status: :forbidden)
+    end
+
+    payload = request.request_parameters
+    failed = payload["failed"] == true
+    result = payload["browser_vad"]
+    unless (failed && result.nil?) || (!failed && result.is_a?(Hash))
+      raise AiMaterials::BrowserVad::Invalid
+    end
+
+    saved = job.with_lock do
+      next true if result && result == job.browser_vad
+      next true if failed && job.state_failed? && job.error_code == "browser_vad_failed"
+      next true if failed && job.browser_vad.present?
+      next false unless job.state_queued? && job.browser_vad_pending? && job.output_folder_id
+
+      source = current_organization.drive_items.active.lock.find(job.source_id)
+      next false unless source.parent_id == job.output_folder_id
+
+      if failed
+        job.update!(state: "failed", error_code: "browser_vad_failed")
+      else
+        job.update!(browser_vad: AiMaterials::BrowserVad.validate!(result, source))
+      end
+      true
+    end
+    return render_api_error(:conflict, "このジョブには発話検出の結果を保存できません", status: :conflict) unless saved
 
     render json: { data: job.status_json }, status: :accepted
   end

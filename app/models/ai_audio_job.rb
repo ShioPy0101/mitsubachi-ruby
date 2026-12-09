@@ -7,6 +7,15 @@ class AiAudioJob < ApplicationRecord
   belongs_to :destination, class_name: "DriveItem", optional: true
   belongs_to :output_folder, class_name: "DriveItem", optional: true
   has_many :ai_audio_segments, dependent: :destroy
+  scope :ready_to_split, -> {
+    where(state: "queued").where(
+      "browser_vad IS NOT NULL OR COALESCE(processing_options->>'detection', '') <> 'browser_vad'"
+    )
+  }
+
+  def browser_vad_pending?
+    processing_options&.fetch("detection", nil) == "browser_vad" && browser_vad.nil?
+  end
 
   def status_json
     {
@@ -14,6 +23,7 @@ class AiAudioJob < ApplicationRecord
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
       processing_options: processing_options&.slice("detection", "transcription", "gemini"),
       collection_review: AiMaterials::CollectionReview.status(id),
+      browser_vad_pending: browser_vad_pending?,
       **(processing_options ? analysis_progress : {})
     }
   end

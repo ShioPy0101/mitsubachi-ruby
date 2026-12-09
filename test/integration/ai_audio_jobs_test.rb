@@ -53,6 +53,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @organization.ai_material_tenant_setting.update!(processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
     post @path, params: body, as: :json
     assert_response :accepted
+    prepared_folder_id = response.parsed_body.fetch("data").sole.fetch("output_folder_id")
+    assert_equal prepared_folder_id, audio.reload.parent_id
     worker = AiMaterials::WorkerJobs.new
     lease = worker.claim
     Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
@@ -64,7 +66,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     segment = job.ai_audio_segments.first
     @saved_paths << segment.drive_item.absolute_storage_path
     assert_equal parent, job.output_folder.parent
-    assert_equal parent, audio.reload.parent
+    assert_equal job.output_folder, audio.reload.parent
+    assert_equal prepared_folder_id, job.output_folder_id
     analysis = segment.ai_audio_analysis
     assert_equal "queued", analysis.transcription_state
     assert analysis.correction_requested
@@ -83,6 +86,53 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :conflict
     post @path, params: { source_ids: [ second.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
     assert_response :accepted
+  end
+
+  test "元音声を格納してからブラウザ発話検出結果を待ち、同じフォルダで分割する" do
+    audio = create_audio!(organization: @organization)
+    original_name = audio.filename
+    original_path = audio.absolute_storage_path
+    audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    @organization.ai_material_tenant_setting.update!(
+      processing_options: { "enabled" => true, "detection" => "browser_vad" }
+    )
+    body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
+
+    assert_difference "DriveItem.count", 1 do
+      post @path, params: body, as: :json
+      assert_response :accepted
+    end
+    job = response.parsed_body.fetch("data").sole
+    assert job.fetch("browser_vad_pending")
+    assert_equal job.fetch("output_folder_id"), audio.reload.parent_id
+    assert_equal "000-#{original_name}", audio.filename
+    assert_equal original_path, audio.absolute_storage_path
+    assert_equal wav, original_path.binread
+    worker = AiMaterials::WorkerJobs.new
+    assert_nil worker.claim
+
+    browser_vad_path = "#{@path}/#{job.fetch('id')}/complete_browser_vad"
+    post browser_vad_path, params: { failed: true }, as: :json
+    assert_response :accepted
+    assert_equal "browser_vad_failed", response.parsed_body.dig("data", "error_code")
+    assert_equal job.fetch("output_folder_id"), audio.reload.parent_id
+    post "#{@path}/#{job.fetch('id')}/retry_split"
+    assert_response :accepted
+    assert response.parsed_body.dig("data", "browser_vad_pending")
+    assert_nil worker.claim
+
+    vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy",
+      duration_ms: 10, speech_ms: 0, segment_count: 0, segments: [], source_sha256: audio.file_hash }
+    post browser_vad_path, params: { browser_vad: vad }, as: :json
+    assert_response :accepted
+    refute response.parsed_body.dig("data", "browser_vad_pending")
+    lease = worker.claim
+    assert_equal job.fetch("id"), lease.fetch(:id)
+    assert_equal original_path.to_s, lease.fetch(:source_path)
+    assert_no_difference "DriveItem.count" do
+      worker.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [], files: [])
+    end
+    assert_equal job.fetch("output_folder_id"), AiAudioJob.find(lease[:id]).output_folder_id
   end
 
   test "別組織のIDや偽の音声が混ざる場合は一件も登録しない" do
