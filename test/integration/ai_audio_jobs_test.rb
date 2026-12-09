@@ -511,8 +511,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     connection.execute(File.read(migration))
     @membership.ai_material_membership_setting.update!(can_analyze: true)
     tenant = @organization.ai_material_tenant_setting
-    tenant.update!(processing_options: { "enabled" => true, "transcription" => "browser", "gemini" => true })
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
     audio = create_audio!(organization: @organization)
+    audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
     root = @organization.drive_items.create!(name: "保存先", owner_user: @actor, item_type: :directory)
     token = SecureRandom.uuid
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true,
@@ -528,17 +529,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal folder_id, audio.reload.parent_id
     assert_equal false, job.processing_options["gemini"]
     assert_equal "active", data["browser_run_state"]
+    assert data.fetch("browser_vad_pending")
+    assert_nil AiMaterials::WorkerJobs.new.claim
 
     run_path = "#{@path}/#{job.id}/browser_run"
     post run_path, params: { transition: "pause", browser_lease: token }, as: :json
     assert_response :ok
     assert_equal "interrupted", response.parsed_body.dig("data", "browser_run_state")
     assert_nil AiMaterials::WorkerJobs.new.claim
-    tenant.update!(processing_options: { "enabled" => true, "transcription" => "cloud" })
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
     new_token = SecureRandom.uuid
     post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
     assert_response :conflict
-    tenant.update!(processing_options: { "enabled" => true, "transcription" => "browser" })
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser" })
     assert_no_difference "DriveItem.count" do
       post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
       assert_response :ok
@@ -547,6 +550,15 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal folder_id, job.output_folder_id
     post run_path, params: { transition: "heartbeat", browser_lease: token }, as: :json
     assert_response :conflict
+    vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy",
+      duration_ms: 10, speech_ms: 0, segment_count: 0, segments: [], source_sha256: audio.file_hash }
+    vad_path = "#{@path}/#{job.id}/complete_browser_vad"
+    post vad_path, params: { browser_vad: vad, browser_lease: token }, as: :json
+    assert_response :conflict
+    post vad_path, params: { browser_vad: vad, browser_lease: new_token }, as: :json
+    assert_response :accepted
+    refute response.parsed_body.dig("data", "browser_vad_pending")
+    assert AiAudioJob.ready_to_split.exists?(job.id)
     connection.execute("UPDATE ai_browser_audio_runs SET expires_at=now()-interval '1 second' WHERE audio_job_id=#{job.id}")
     get @path
     assert_equal "interrupted", response.parsed_body.fetch("data").find { |entry| entry["id"] == job.id }["browser_run_state"]
