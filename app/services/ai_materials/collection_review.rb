@@ -75,10 +75,18 @@ module AiMaterials
         output = data.fetch(:folder)
         source.update!(parent: output, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
         folder_title = plan.fetch("folder_title")
-        if folder_title
-          name = valid_name!(folder_title)
-          siblings = job.organization.drive_items.active.directory.where(parent_id: output.parent_id).where.not(id: output.id)
-          output.update!(name: name) unless siblings.exists?(name: name)
+        name = folder_title ? valid_name!(folder_title) : output.name
+        parent = output.parent_id
+        selected = plan["destination_id"]
+        if selected && saved.fetch("destinations", []).any? { |entry| entry["id"] == selected } &&
+            destination_candidates(job, selected: selected).any?
+          parent = selected
+        end
+        siblings = job.organization.drive_items.active.directory.where.not(id: output.id)
+        name = output.name if siblings.exists?(parent_id: parent, name: name)
+        parent = output.parent_id if siblings.exists?(parent_id: parent, name: name)
+        unless siblings.exists?(parent_id: parent, name: name)
+          output.update!(parent_id: parent, name: name)
         end
         finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
         raise Unavailable unless finished == true
@@ -106,7 +114,7 @@ module AiMaterials
         policy = AccessPolicy.new(user: membership.user, organization: job.organization)
         unless review && job.state_completed? && job.processing_options&.fetch("gemini") &&
             membership.active? && membership.organization_id == job.organization_id &&
-            policy.allowed?(:split) && policy.allowed?(:analyze)
+            policy.allowed?(:split) && policy.allowed?(:analyze) && ProcessingOptions.permits?(job, "summary")
           raise Unavailable
         end
 
@@ -148,7 +156,33 @@ module AiMaterials
         source_filename: source.filename, folder_name: folder.name, items: records,
         snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
       }
+      input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
       { input: input, source: source, folder: folder, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    def destination_candidates(job, selected: nil)
+      return [] unless job.processing_options["routing"] && job.destination_id
+
+      target = selected ? "WHERE id = #{Integer(selected)}" : ""
+      self.class.connection.select_all(<<~SQL).to_a
+        WITH RECURSIVE folders(id, path, depth, visited) AS (
+          SELECT id, ''::text, 0, ARRAY[id]
+          FROM drive_items
+          WHERE id = #{job.destination_id} AND organization_id = #{job.organization_id}
+            AND item_type = 1 AND deleted_at IS NULL AND purged_at IS NULL
+          UNION ALL
+          SELECT child.id, LEFT(CONCAT_WS(' / ', NULLIF(folders.path, ''), child.name), 350),
+                 folders.depth + 1, folders.visited || child.id
+          FROM folders JOIN drive_items AS child ON child.parent_id = folders.id
+          WHERE child.organization_id = #{job.organization_id} AND child.item_type = 1
+            AND child.deleted_at IS NULL AND child.purged_at IS NULL
+            AND child.id <> #{job.output_folder_id} AND NOT child.id = ANY(folders.visited)
+            AND folders.depth < 8
+        )
+        SELECT id, path FROM (SELECT id, path FROM folders WHERE depth > 0) AS candidates
+        #{target}
+        ORDER BY path, id LIMIT 100
+      SQL
     end
 
     def valid_name!(name)

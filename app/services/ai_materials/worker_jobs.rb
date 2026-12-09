@@ -65,6 +65,9 @@ module AiMaterials
           SegmentAnalyses.new.enqueue_organized_cloud!(saved, job) if job.processing_options&.fetch("transcription") == "cloud"
         end
         job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
+        if intervals.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
+          BrowserRun.transition(job, "handoff", run.fetch("lease_token"))
+        end
         AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
           audio_job_id: job.id, event: "completed", operation: "split", details: { segment_count: intervals.length })
       end

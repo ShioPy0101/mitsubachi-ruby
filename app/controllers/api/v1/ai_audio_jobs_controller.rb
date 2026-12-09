@@ -17,6 +17,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
     render_api_error(:invalid_browser_vad, "発話区間または元音声の版を確認できません", status: :unprocessable_content)
   }
 
+  rescue_from AiMaterials::ProcessingOptions::Invalid, with: -> {
+    render_api_error(:invalid_audio_settings, "現在の組織で利用できる処理設定を選択してください", status: :unprocessable_content)
+  }
+
   def create
     ids = params[:source_ids]
     raw_destination = params[:destination_id]
@@ -26,14 +30,28 @@ class Api::V1::AiAudioJobsController < ApplicationController
       return render_api_error(:bad_request, "素材と保存先を指定してください", status: :bad_request)
     end
     organize = request.request_parameters["organize"] == true
-    destination = current_organization.drive_items.active.directory.find(raw_destination) if raw_destination && !organize
+    destination = current_organization.drive_items.active.directory.find(raw_destination) if raw_destination
     sources = current_organization.drive_items.active.find(ids.uniq)
     sources.each { |source| AiMaterials::AudioSource.path!(source) }
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    options = policy.options
     unless policy.organizing?
       return render_api_error(:forbidden, "この組織でAI素材整理を実行できません", status: :forbidden)
     end
+    input = request.request_parameters["settings"] if organize
+    options = AiMaterials::ProcessingOptions.for_run(policy, input)
+    if input && options["gemini"] && !AiMaterials::CollectionReview.available?
+      return render_api_error(:review_unavailable, "全体補正の準備ができていません", status: :service_unavailable)
+    end
+    lease = request.request_parameters["browser_lease"] if input
+    if input && (options["transcription"] == "browser" || options["detection"] == "browser_vad")
+      raise AiMaterials::ProcessingOptions::Invalid unless valid_token?(lease)
+      unless AiMaterials::BrowserRun.available?
+        return render_api_error(:browser_unavailable, "ブラウザ処理の準備ができていません", status: :service_unavailable)
+      end
+    else
+      lease = nil
+    end
+    raise AiMaterials::ProcessingOptions::Invalid if options["routing"] && destination.nil?
     vad = request.request_parameters["browser_vad"]
     browser_vad = options["detection"] == "browser_vad"
     if (!vad.nil? && !browser_vad) || (vad.nil? && browser_vad && !organize)
@@ -45,23 +63,32 @@ class Api::V1::AiAudioJobsController < ApplicationController
       existing = scope.where(submission_id: submission).order(:source_id).to_a
       if existing.any?
         next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job|
-          job.processing_options && (organize || job.destination_id == destination&.id) &&
+          job.processing_options && (organize && !input || job.destination_id == destination&.id) &&
+            (!input || job.processing_options == options) &&
             ((organize && vad.nil?) || job.browser_vad == results[job.source_id])
         }
         next nil
       end
       # 分割は推論枠を消費しないが、同じメンバーの保留ジョブで滞留しないよう上限を設ける。
-      next :limited if scope.where(state: %w[queued running]).count + sources.size > MAX_SOURCES
+      next :limited if scope.where(state: %w[queued running]).count { |job| job.browser_run_state != "ended" } + sources.size > MAX_SOURCES
 
       # 同じユーザーの並行リクエストはこのロックで直列化し、処理中の同一素材を再登録しない。
-      sources.sort_by(&:id).each(&:lock!)
+      if destination
+        DriveItems::LockPlan.new(organization: current_organization).lock_active_parent_with_items!(destination.id, sources)
+      else
+        sources.sort_by(&:id).each(&:lock!)
+      end
       running = AiAudioJob.where(organization: current_organization, source_id: sources.map(&:id))
         .includes(ai_audio_segments: :ai_audio_analysis).to_a
       next :duplicate if running.any?(&:organizing_in_progress?)
 
       sources.map do |source|
-        job = scope.create!(source: source, destination_id: organize ? source.parent_id : destination&.id,
+        job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
           organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: options)
+        if lease
+          AiMaterials::BrowserRun.register(job, lease)
+          AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
+        end
         AiMaterials::WorkerJobs.new.prepare_folder!(job, source) if organize
         AiMaterials::CollectionReview.enqueue(job) if organize && options["gemini"]
         saved_vad = job.browser_vad
@@ -93,7 +120,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
     response.headers["Cache-Control"] = "private, no-store"
     jobs = jobs_for_membership
-    jobs = submission.present? ? jobs.where(submission_id: submission).order(:id) : jobs.order(id: :desc).limit(MAX_SOURCES)
+    jobs = submission.present? ? jobs.where(submission_id: submission).order(:id) : recoverable_jobs(jobs)
     render json: { data: jobs.includes(:source, ai_audio_segments: :ai_audio_analysis).map(&:status_json) }
   end
 
@@ -117,7 +144,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
   def retry_collection_review
     job = jobs_for_membership.find(params[:id])
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless policy.allowed?(:split) && policy.allowed?(:analyze)
+    unless policy.allowed?(:split) && policy.allowed?(:analyze) && AiMaterials::ProcessingOptions.permits?(job, "summary")
       return render_api_error(:forbidden, "全体補正を再試行できません", status: :forbidden)
     end
     unless AiMaterials::CollectionReview.retry(job)
@@ -142,10 +169,11 @@ class Api::V1::AiAudioJobsController < ApplicationController
     end
 
     saved = job.with_lock do
+      next false unless AiMaterials::BrowserRun.permitted?(job, payload["browser_lease"])
       next true if result && result == job.browser_vad
       next true if failed && job.state_failed? && job.error_code == "browser_vad_failed"
       next true if failed && job.browser_vad.present?
-      next false unless job.state_queued? && job.browser_vad_pending? && job.output_folder_id
+      next false unless job.state_queued? && job.browser_vad_pending? && job.output_folder_id && policy.options["detection"] == "browser_vad"
 
       source = current_organization.drive_items.active.lock.find(job.source_id)
       next false unless source.parent_id == job.output_folder_id
@@ -154,6 +182,9 @@ class Api::V1::AiAudioJobsController < ApplicationController
         job.update!(state: "failed", error_code: "browser_vad_failed")
       else
         job.update!(browser_vad: AiMaterials::BrowserVad.validate!(result, source))
+        if job.processing_options["transcription"] != "browser" && AiMaterials::BrowserRun.lease(job)
+          AiMaterials::BrowserRun.transition(job, "handoff", payload["browser_lease"])
+        end
       end
       true
     end
@@ -162,7 +193,61 @@ class Api::V1::AiAudioJobsController < ApplicationController
     render json: { data: job.status_json }, status: :accepted
   end
 
+  def browser_run
+    job = jobs_for_membership.find(params[:id])
+    body = request.request_parameters
+    action = body["transition"]
+    token = body["browser_lease"]
+    unless valid_token?(token) && %w[resume pause end heartbeat].include?(action) && AiMaterials::BrowserRun.available?
+      raise AiMaterials::ProcessingOptions::Invalid
+    end
+
+    changed = job.with_lock do
+      next false unless job.browser_work_pending?
+      if %w[resume heartbeat].include?(action)
+        policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+        next false unless policy.allowed?(:split) && (!job.browser_vad_pending? || policy.options["detection"] == "browser_vad")
+        if job.processing_options["transcription"] == "browser"
+          next false unless policy.run_options["transcription"] == "browser" &&
+            (!job.processing_options["gemini"] || policy.run_options["gemini"])
+        end
+        if body.key?("mode")
+          next false unless action == "resume" && job.processing_options["transcription"] == "browser"
+          new_settings = { "scope" => job.processing_options["gemini"] ? "full" : "transcription",
+                           "mode" => body["mode"], "model" => body["model"] }
+          options = AiMaterials::ProcessingOptions.for_run(policy, new_settings).slice("mode", "model")
+        end
+      end
+
+      current = AiMaterials::BrowserRun.lease(job)
+      applied = if current.nil? && %w[resume end].include?(action)
+        AiMaterials::BrowserRun.register(job, token)
+        AiMaterials::BrowserRun.transition(job, "pause", token) if action == "end"
+        action == "resume" || AiMaterials::BrowserRun.transition(job, "end", token)
+      else
+        AiMaterials::BrowserRun.transition(job, action, token)
+      end
+      job.update!(processing_options: job.processing_options.merge(options)) if applied && options
+      applied
+    end
+    unless changed
+      return render_api_error(:conflict, "この処理を変更できません。組織の設定と他のタブの処理状況を確認してください", status: :conflict)
+    end
+
+    render json: { data: job.status_json }
+  end
+
   private
+
+  def recoverable_jobs(jobs)
+    recent = jobs.order(id: :desc).limit(MAX_SOURCES)
+    return recent unless AiMaterials::BrowserRun.available?
+
+    interrupted = jobs.joins("INNER JOIN ai_browser_audio_runs AS run ON run.audio_job_id = ai_audio_jobs.id")
+      .where("run.state = 'interrupted' OR (run.state = 'active' AND run.expires_at <= now())")
+      .includes(ai_audio_segments: :ai_audio_analysis).order(id: :desc).filter(&:browser_work_pending?)
+    jobs.where(id: (interrupted + recent).uniq.map(&:id)).order(id: :desc)
+  end
 
   def validate_browser_vad!(payload, sources)
     raise AiMaterials::BrowserVad::Invalid unless payload.is_a?(Hash) && payload.keys.sort == sources.map { |item| item.id.to_s }.sort
@@ -181,6 +266,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def jobs_for_membership
     AiAudioJob.where(organization: current_organization, organization_membership: current_membership)
+  end
+
+  def valid_token?(token)
+    token.is_a?(String) && UUID.match?(token)
   end
 
   def valid_id?(id)

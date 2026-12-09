@@ -28,6 +28,30 @@ module AiMaterials
       options
     end
 
+    def self.for_run(policy, input)
+      options = policy.run_options
+      return options if input.nil?
+      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing]).empty?
+
+      scope = input.fetch("scope", nil)
+      mode = input.fetch("mode", nil)
+      model = input.fetch("model", nil)
+      routing = input.fetch("routing", false)
+      raise Invalid unless %w[split transcription full].include?(scope) && [ true, false ].include?(routing)
+      raise Invalid if routing && scope != "full"
+      if scope == "split"
+        raise Invalid unless mode.nil? && model.nil?
+        return options.merge("transcription" => "none", "gemini" => false)
+      end
+
+      transcription = { "standard" => "browser", "fast" => "browser", "server" => "cloud" }[mode]
+      models = { "standard" => %w[auto small medium], "fast" => %w[auto small medium large], "server" => %w[auto] }
+      raise Invalid unless transcription && transcription == options["transcription"] && models.fetch(mode).include?(model)
+      raise Invalid if scope == "full" && !options["gemini"]
+
+      options.merge("gemini" => scope == "full", "mode" => mode, "model" => model, "routing" => routing)
+    end
+
     def self.permits?(job, operation)
       current = self.for(job.organization)
       return false unless current.fetch("enabled")
@@ -37,9 +61,9 @@ module AiMaterials
       return true unless options
 
       case operation
-      when "transcription" then options["transcription"] == "cloud"
-      when "browser_transcription" then options["transcription"] == "browser"
-      when "summary" then options["gemini"]
+      when "transcription" then current["transcription"] == "cloud" && options["transcription"] == "cloud"
+      when "browser_transcription" then current["transcription"] == "browser" && options["transcription"] == "browser"
+      when "summary" then current["gemini"] && current["transcription"] == options["transcription"] && options["gemini"]
       else false
       end
     end

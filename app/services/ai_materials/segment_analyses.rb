@@ -3,7 +3,7 @@ module AiMaterials
     MAX_TEXT = 12_000
     MAX_ATTEMPTS = 4
     BROWSER_MODEL = "onnx-community/whisper-base"
-    BROWSER_MODELS = [ BROWSER_MODEL, "onnx-community/whisper-large-v3-turbo" ].freeze
+    BROWSER_MODELS = [ BROWSER_MODEL, "onnx-community/whisper-large-v3-turbo", "onnx-community/whisper-tiny" ].freeze
     LEASE = 15.minutes
 
     class Rejected < StandardError; end

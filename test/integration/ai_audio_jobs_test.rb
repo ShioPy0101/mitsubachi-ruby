@@ -433,9 +433,13 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
     @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
     segment = create_analysis_segment!
     job = segment.ai_audio_job
-    job.update!(processing_options: { "gemini" => true, "transcription" => "browser" })
+    root = @organization.drive_items.create!(name: "放送", owner_user: @actor, item_type: :directory)
+    candidate = @organization.drive_items.create!(name: "到着案内", parent: root, owner_user: @actor, item_type: :directory)
+    job.output_folder.update!(parent: root)
+    job.update!(destination: root, processing_options: { "gemini" => true, "transcription" => "browser", "routing" => true })
     original_path = job.source.absolute_storage_path
     original_name = job.source.filename
     original_folder_id = job.output_folder_id
@@ -455,6 +459,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
     review = AiMaterials::CollectionReview.new
     input = review.input(job.id, token)
+    assert_equal [ { "id" => candidate.id, "path" => candidate.name } ], input.fetch(:destinations)
     assert_equal "新徳到着です。", input.fetch(:items).sole.fetch(:raw)
     assert_equal "新得到着です。", input.fetch(:items).sole.fetch(:corrected)
     plan = { folder_title: "../outside", items: [ { id: segment.id, title: "新得到着案内", text: "まもなく新得に到着します。" } ] }
@@ -473,6 +478,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "waiting", response.parsed_body.dig("data", "collection_review", "state")
 
     plan[:folder_title] = "新得 到着案内"
+    plan[:destination_id] = candidate.id
     save_plan.call
     assert_no_difference "DriveItem.count" do
       review.apply(job.id, token)
@@ -484,6 +490,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal original_path, job.source.absolute_storage_path
     assert_equal wav, original_path.binread
     assert_equal "新得 到着案内", job.output_folder.reload.name
+    assert_equal candidate.id, job.output_folder.parent_id
     assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
     get drive_path, params: { parent_id: original_folder_id }
     assert_response :ok
@@ -493,6 +500,61 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal "まもなく新得に到着します。", response.parsed_body.dig("data", 0, "analysis", "collection_transcription")
     assert_equal "新得到着です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
+  end
+
+  test "指定フォルダと処理範囲を記録し、ブラウザ処理を明示的に再開する" do
+    migrations = Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations")
+    migration = migrations.join("0002_browser_audio_runs.sql")
+    skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    tenant = @organization.ai_material_tenant_setting
+    tenant.update!(processing_options: { "enabled" => true, "transcription" => "browser", "gemini" => true })
+    audio = create_audio!(organization: @organization)
+    root = @organization.drive_items.create!(name: "保存先", owner_user: @actor, item_type: :directory)
+    token = SecureRandom.uuid
+    body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true,
+      destination_id: root.id, browser_lease: token, settings: { scope: "transcription", mode: "fast", model: "large" } }
+    post @path, params: body.deep_merge(settings: { mode: "server", model: "auto" }), as: :json
+    assert_response :unprocessable_content
+    post @path, params: body, as: :json
+    assert_response :accepted
+    data = response.parsed_body.fetch("data").sole
+    job = AiAudioJob.find(data.fetch("id"))
+    folder_id = job.output_folder_id
+    assert_equal root.id, job.output_folder.parent_id
+    assert_equal folder_id, audio.reload.parent_id
+    assert_equal false, job.processing_options["gemini"]
+    assert_equal "active", data["browser_run_state"]
+
+    run_path = "#{@path}/#{job.id}/browser_run"
+    post run_path, params: { transition: "pause", browser_lease: token }, as: :json
+    assert_response :ok
+    assert_equal "interrupted", response.parsed_body.dig("data", "browser_run_state")
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    tenant.update!(processing_options: { "enabled" => true, "transcription" => "cloud" })
+    new_token = SecureRandom.uuid
+    post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
+    assert_response :conflict
+    tenant.update!(processing_options: { "enabled" => true, "transcription" => "browser" })
+    assert_no_difference "DriveItem.count" do
+      post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
+      assert_response :ok
+    end
+    assert_equal "standard", job.reload.processing_options["mode"]
+    assert_equal folder_id, job.output_folder_id
+    post run_path, params: { transition: "heartbeat", browser_lease: token }, as: :json
+    assert_response :conflict
+    connection.execute("UPDATE ai_browser_audio_runs SET expires_at=now()-interval '1 second' WHERE audio_job_id=#{job.id}")
+    get @path
+    assert_equal "interrupted", response.parsed_body.fetch("data").find { |entry| entry["id"] == job.id }["browser_run_state"]
+    post run_path, params: { transition: "end", browser_lease: new_token }, as: :json
+    assert_response :ok
+    assert_equal "ended", response.parsed_body.dig("data", "browser_run_state")
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    assert_equal folder_id, audio.reload.parent_id
   end
 
   private

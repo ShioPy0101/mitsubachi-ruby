@@ -8,7 +8,7 @@ class Api::V1::OrganizationAudioPreferencesController < ApplicationController
     render json: { data: {
       enabled: policy.options.fetch("enabled"), audio_only_uploads: current_organization.audio_only_uploads?,
       ai_materials: policy.capabilities,
-      audio_organizing: policy.organizing? ? policy.options.slice("detection", "transcription", "gemini") : nil
+      audio_organizing: policy.organizing? ? policy.run_options.slice("detection", "transcription", "gemini") : nil
     } }
   end
 end

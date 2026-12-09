@@ -2400,6 +2400,64 @@ paths:
         "202": { description: Job and current state. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/complete_browser_vad:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: completeOrganizationBrowserVad
+      summary: Save speech intervals for the prepared source or report a detection failure.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browser_lease: { type: string, format: uuid }
+                failed: { type: boolean }
+                browser_vad: { type: object }
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job or browser session no longer accepts results. }
+        "422": { description: Invalid speech intervals or source version. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_collection_review:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioCollectionReview
+      summary: Retry the final review without regenerating materials.
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job has no retryable review. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/browser_run:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: transitionOrganizationBrowserAudioRun
+      summary: Pause, resume, end, or renew the browser session for one audio job.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transition, browser_lease]
+              properties:
+                transition: { type: string, enum: [pause, resume, end, heartbeat] }
+                browser_lease: { type: string, format: uuid }
+                mode: { type: string, enum: [standard, fast], description: Optional replacement on resume. }
+                model: { type: string, enum: [auto, small, medium, large] }
+      responses:
+        "200": { description: Updated job and browser session state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The browser session or tenant policy no longer permits the transition. }
+        "422": { description: Invalid browser session or settings. }
   /api/v1/organizations/{organization_id}/ai_audio_jobs:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2431,9 +2489,19 @@ paths:
                   items: { type: integer, minimum: 1 }
                 organize:
                   type: boolean
-                  description: Use organization processing settings and each source file's original parent.
+                  description: Prepare a folder for each source and move its original audio into it.
                 destination_id: { type: integer, nullable: true }
                 submission_id: { type: string, format: uuid }
+                settings:
+                  type: object
+                  required: [scope]
+                  properties:
+                    scope: { type: string, enum: [split, transcription, full] }
+                    mode: { type: string, nullable: true, enum: [standard, fast, server, null] }
+                    model: { type: string, nullable: true, enum: [auto, small, medium, large, null] }
+                    routing: { type: boolean, description: Use destination_id as the root for automatic filing after full review. }
+                browser_lease: { type: string, format: uuid }
+                start_paused: { type: boolean, description: Register browser work in the interrupted state. }
                 browser_vad:
                   type: object
                   description: Optional speech detection result keyed by source DriveItem ID. When supplied, an entry is required for every source.
@@ -2469,7 +2537,7 @@ paths:
         "415":
           description: At least one source is not supported audio.
         "422":
-          description: Browser VAD metadata is invalid or the source file version changed.
+          description: The selected processing settings or browser VAD metadata are invalid.
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2509,6 +2577,7 @@ paths:
               properties:
                 segment_id: { type: integer }
                 operation: { type: string, enum: [transcription, browser_transcription, summary] }
+                browser_lease: { type: string, format: uuid }
                 schema_version: { type: integer }
                 model: { type: string }
                 transcription: { type: string, maxLength: 12000 }

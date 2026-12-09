@@ -33,7 +33,17 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
     payload = request.request_parameters
     correction = @job.processing_options ? @job.processing_options.fetch("gemini") : payload["correct_transcription"] == true
     analysis = if operation == "browser_transcription"
-      service.save_browser(segment, payload.merge("correct_transcription" => correction))
+      @job.with_lock do
+        unless AiMaterials::BrowserRun.permitted?(@job, payload["browser_lease"])
+          raise AiMaterials::SegmentAnalyses::Rejected, "ブラウザ処理の有効期限が切れました"
+        end
+        saved = service.save_browser(segment, payload.merge("correct_transcription" => correction))
+        if payload["browser_lease"] && AiMaterials::BrowserRun.lease(@job) &&
+            !@job.browser_work_pending?
+          AiMaterials::BrowserRun.transition(@job, "handoff", payload["browser_lease"])
+        end
+        saved
+      end
     else
       service.enqueue(segment, operation, correct_transcription: correction)
     end

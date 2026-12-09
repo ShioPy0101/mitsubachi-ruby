@@ -22,7 +22,11 @@ module AiMaterials
     end
 
     def organizing?
-      allowed?(:split) && (options.fetch("transcription") == "none" || settings.can_analyze?)
+      allowed?(:split)
+    end
+
+    def run_options
+      allowed?(:analyze) ? options : options.merge("transcription" => "none", "gemini" => false)
     end
 
     def options
