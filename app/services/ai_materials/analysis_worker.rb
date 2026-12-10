@@ -14,8 +14,8 @@ module AiMaterials
       "mitsubachi" => %w[prepare_failed save_failed],
       "gateway" => %w[usage_limit development_limit gateway_http_error connection_failed invalid_response
                       gateway_monthly_cost gateway_daily_gemini_calls gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio],
-      "gemini" => %w[provider_limit provider_error provider_safety_block provider_timeout],
-      "workers_ai" => %w[provider_limit provider_error]
+      "gemini" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_safety_block provider_timeout],
+      "workers_ai" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response]
     }.freeze
 
     def claim
