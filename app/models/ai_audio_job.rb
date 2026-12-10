@@ -79,7 +79,7 @@ class AiAudioJob < ApplicationRecord
       row.transcription_state == "succeeded" && (!summary || row.summary_state == "succeeded" || row.transcription.blank?)
     end
     failed = analyses.count do |row|
-      row.transcription_state == "failed" || row.summary_state == "failed" || row.summary&.fetch("correction_status", nil) == "not_applied" ||
+      row.transcription_state == "failed" || row.summary_state == "failed" ||
         (summary && row.transcription_state == "succeeded" && row.transcription.present? && row.summary_state == "idle" && !row.correction_requested)
     end
     {

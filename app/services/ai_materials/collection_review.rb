@@ -138,7 +138,7 @@ module AiMaterials
         unless item.file? && item.extension == "mp3" && item.parent_id == folder.id &&
             analysis&.transcription_state == "succeeded" && item.file_hash == analysis.source_sha256 &&
             !analysis.invalid_browser_transcript? &&
-            (analysis.transcription.blank? || analysis.correction_complete?)
+            (analysis.transcription.blank? || analysis.summary_state == "succeeded")
           raise Unavailable
         end
 

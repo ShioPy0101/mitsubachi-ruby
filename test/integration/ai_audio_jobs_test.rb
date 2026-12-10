@@ -502,6 +502,38 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "新得到着です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
   end
 
+  test "個別補正を適用できなかった場合も保存した原文で全体補正へ進める" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマが必要です" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser" })
+    analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "案内の原文。",
+      summary_state: "succeeded", summary: { correction_status: "not_applied", summary: "案内" })
+    AiMaterials::CollectionReview.enqueue(job)
+    token = "b" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+
+    get "#{@path}/#{job.id}"
+    assert_response :ok
+    assert_equal 0, response.parsed_body.dig("data", "failed_count")
+    input = AiMaterials::CollectionReview.new.input(job.id, token).fetch(:items).sole
+    assert_equal "案内の原文。", input.fetch(:raw)
+    assert_nil input.fetch(:corrected)
+
+    analysis.update!(summary_state: "failed")
+    assert_equal 1, job.reload.status_json.fetch(:failed_count)
+    assert_raises(AiMaterials::CollectionReview::Unavailable) { AiMaterials::CollectionReview.new.input(job.id, token) }
+  end
+
   test "指定フォルダと処理範囲を記録し、ブラウザ処理を明示的に再開する" do
     migrations = Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations")
     migration = migrations.join("0002_browser_audio_runs.sql")
