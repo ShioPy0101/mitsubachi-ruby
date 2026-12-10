@@ -565,9 +565,20 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_nil AiMaterials::WorkerJobs.new.claim
 
     run_path = "#{@path}/#{job.id}/browser_run"
-    post run_path, params: { transition: "pause", browser_lease: token }, as: :json
-    assert_response :ok
+    audit = AiAuditEvent.where(audio_job_id: job.id)
+    failure = { stage: "model", code: "no_progress", attempt: "webgpu-turbo", text: "保存しない情報" }
+    assert_no_difference -> { audit.where(event: "failed").count } do
+      post run_path, params: { transition: "pause", browser_lease: SecureRandom.uuid, failure: failure }, as: :json
+      assert_response :conflict
+    end
+    assert_difference -> { audit.where(event: "failed").count } do
+      post run_path, params: { transition: "pause", browser_lease: token, failure: failure }, as: :json
+      assert_response :ok
+    end
     assert_equal "interrupted", response.parsed_body.dig("data", "browser_run_state")
+    assert_equal({ "source_id" => audio.id, "stage" => "model", "reason" => "no_progress",
+      "execution_mode" => "fast", "configured_mode" => "fast", "attempt" => "webgpu-turbo",
+      "model" => "onnx-community/whisper-large-v3-turbo" }, audit.where(event: "failed").sole.details)
     assert_nil AiMaterials::WorkerJobs.new.claim
     tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
     new_token = SecureRandom.uuid
@@ -605,6 +616,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection.execute("UPDATE ai_browser_audio_runs SET expires_at=now()-interval '1 second' WHERE audio_job_id=#{job.id}")
     job.update!(state: "failed", error_code: "split_failed")
+    assert_difference -> { audit.where(event: "interrupted").count } do
+      assert_nil AiMaterials::WorkerJobs.new.claim
+      assert_nil AiMaterials::WorkerJobs.new.claim
+    end
+    interruption = audit.where(event: "interrupted").sole
+    assert_equal "browser_lease_expired", interruption.details.fetch("reason")
+    assert_equal "split", interruption.details.fetch("stage")
+    assert_nil AiMaterials::BrowserRun.lease(job)["lease_token"]
     get @path
     assert_equal "interrupted", response.parsed_body.fetch("data").find { |entry| entry["id"] == job.id }["browser_run_state"]
     assert_equal "failed", job.reload.state

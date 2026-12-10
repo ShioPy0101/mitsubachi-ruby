@@ -13,6 +13,7 @@ module AiMaterials
     end
 
     def claim
+      BrowserRun.expire_stale!
       AiAudioJob.where(state: "running", lease_expires_at: ...Time.current)
         .update_all(state: "failed", error_code: "worker_timeout", lease_token: nil, lease_expires_at: nil, updated_at: Time.current)
       10.times do
