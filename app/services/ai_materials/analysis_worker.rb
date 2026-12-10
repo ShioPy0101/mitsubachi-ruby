@@ -74,14 +74,15 @@ module AiMaterials
         usage.update!(state: "consumed")
         AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
-          filename_changed: renamed)
+          filename_changed: renamed, **provider_post_metadata(result))
         SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
       end
     end
 
     def fail(id:, token:, dispatched:, failure: nil)
       with_lease(id, token) do |analysis, operation|
-        finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown", **failure_metadata(failure))
+        finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
+          **failure_metadata(failure), **provider_post_metadata(failure))
       end
     end
 
@@ -101,6 +102,19 @@ module AiMaterials
       id = failure["gateway_request_id"]
       details[:gateway_request_id] = id if id.is_a?(String) && id.match?(/\A[0-9a-f-]{36}\z/i)
       details
+    end
+
+    def provider_post_metadata(payload)
+      return {} unless payload.is_a?(Hash)
+
+      posts = Array(payload["provider_posts"]).first(8).filter_map do |post|
+        next unless post.is_a?(Hash) && post["destination"].is_a?(String) &&
+          post["destination"].match?(%r{\Ahttps://generativelanguage\.googleapis\.com/v1beta/models/[\w.-]+:generateContent\z}) &&
+          post["body"].is_a?(Hash)
+
+        post.slice("destination", "sent_at", "gateway_request_id", "provider_request_id", "status", "body")
+      end
+      posts.empty? ? {} : { provider_posts: posts }
     end
 
     def gateway_request_ids(result)

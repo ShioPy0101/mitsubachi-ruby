@@ -289,15 +289,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     worker = AiMaterials::AnalysisWorker.new
     job = worker.claim
+    provider_post = { "destination" => "https://generativelanguage.googleapis.com/v1beta/models/test:generateContent",
+      "sent_at" => "2026-12-06T00:00:00Z", "status" => 429, "gateway_request_id" => "request-id",
+      "body" => { "contents" => [ { "parts" => [ { "text" => "テスト用の原文" } ] } ] } }
     worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
       "failure_source" => "gemini", "failure_code" => "provider_limit", "provider_status" => 429,
-      "gateway_status" => 502, "error_body" => "private provider response"
+      "gateway_status" => 502, "error_body" => "private provider response", "provider_posts" => [ provider_post ]
     })
     event = AiAuditEvent.find_by!(analysis_id: job[:id], event: "usage_rejected")
     assert_equal "gemini", event.details.fetch("failure_source")
     assert_equal 429, event.details.fetch("provider_status")
     assert_not event.details.key?("limit_scope")
     assert_not event.details.key?("error_body")
+    assert_equal [ provider_post ], event.provider_posts
   end
 
   test "AIの命名前に手動で変更された素材名を保持する" do
@@ -350,6 +354,35 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "released", analysis.ai_audio_analysis_usages.sole.state
     assert_equal "invalid_transcript", analysis.reload.error_code
     assert_equal "segment_001.mp3", segment.drive_item.reload.filename
+  end
+
+  test "外部POSTの本文は同じ組織の監査詳細でのみ取得できる" do
+    @membership.update!(role: :organization_admin)
+    post_data = { destination: "https://generativelanguage.googleapis.com/v1beta/models/test:generateContent",
+      sent_at: "2026-12-06T00:00:00Z", status: 503, gateway_request_id: "gateway-id",
+      provider_request_id: "provider-id", body: { contents: [ { parts: [ { text: "監査テスト用の原文" } ] } ] } }
+    event = AiAuditEvent.create!(organization: @organization, actor_user: @actor, event: "failed",
+      operation: "summary", details: { provider_posts: [ post_data ] })
+    foreign = Organization.create!(name: "別組織")
+    foreign_event = AiAuditEvent.create!(organization: foreign, event: "failed", operation: "summary",
+      details: { provider_posts: [ post_data ] })
+    path = "/api/v1/organizations/#{@organization.id}/admin/ai_audit_events"
+
+    get path
+    assert_response :ok
+    row = response.parsed_body.fetch("data").find { |entry| entry["id"] == event.id }
+    assert_equal 503, row.dig("provider_posts", 0, "status")
+    refute_includes response.body, "監査テスト用の原文"
+    assert_nil row.dig("details", "provider_posts")
+
+    get "#{path}/#{event.id}"
+    assert_response :ok
+    assert_includes response.headers.fetch("Cache-Control"), "no-store"
+    assert_equal post_data.deep_stringify_keys, response.parsed_body.fetch("data").sole
+
+    get "#{path}/#{foreign_event.id}"
+    assert_response :not_found
+    refute_includes response.body, "監査テスト用の原文"
   end
 
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do

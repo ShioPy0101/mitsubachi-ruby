@@ -1,6 +1,7 @@
 module AiMaterials
   class InternalApi
     MAX_OUTPUT_BYTES = 128.megabytes
+    MAX_ANALYSIS_RESULT_BYTES = 8.megabytes
 
     def call(env)
       request = Rack::Request.new(env)
@@ -76,9 +77,9 @@ module AiMaterials
         worker.permit(id: path[1], token: token)
       else
         length = Integer(request.content_length, exception: false)
-        return respond(413, error: "invalid_content_length") unless length&.between?(1, 128.kilobytes)
+        return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_ANALYSIS_RESULT_BYTES)
 
-        body = JSON.parse(request.body.read(128.kilobytes + 1))
+        body = JSON.parse(request.body.read(MAX_ANALYSIS_RESULT_BYTES + 1))
         raise AnalysisWorker::InvalidResult unless body.is_a?(Hash)
 
         if path[2] == "complete"
