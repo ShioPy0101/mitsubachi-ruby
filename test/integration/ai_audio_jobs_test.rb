@@ -446,6 +446,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
       source_sha256: segment.drive_item.file_hash, transcription: "新徳到着です。",
       summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内", entities: [ "新得" ] })
+    untouched = @organization.drive_items.create!(name: "002_発車案内", parent: job.output_folder,
+      owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", file_hash: "c" * 64)
+    second = job.ai_audio_segments.create!(drive_item: untouched, position: 2, start_ms: 1000, end_ms: 2200)
+    second.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: untouched.file_hash, transcription: "新得から発車します。", summary_state: "succeeded",
+      summary: { correction_status: "applied", corrected_transcription: "新得駅から発車します。", filename_title: "発車案内" })
+    intervals = job.ai_audio_segments.order(:position).pluck(:id, :position, :start_ms, :end_ms)
+    untouched_timestamp = untouched.reload.updated_at
     AiMaterials::CollectionReview.enqueue(job)
     ordinary = @organization.drive_items.create!(name: "別の音声", parent: job.output_folder,
       owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
@@ -460,14 +468,22 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     review = AiMaterials::CollectionReview.new
     input = review.input(job.id, token)
     assert_equal [ { "id" => candidate.id, "path" => candidate.name } ], input.fetch(:destinations)
-    assert_equal "新徳到着です。", input.fetch(:items).sole.fetch(:raw)
-    assert_equal "新得到着です。", input.fetch(:items).sole.fetch(:corrected)
-    plan = { folder_title: "../outside", items: [ { id: segment.id, title: "新得到着案内", text: "まもなく新得に到着します。" } ] }
+    assert_equal [ segment.id, second.id ], input.fetch(:items).pluck(:id)
+    assert_equal [ "新徳到着です。", "新得から発車します。" ], input.fetch(:items).pluck(:raw)
+    assert_equal [ "新得到着です。", "新得駅から発車します。" ], input.fetch(:items).pluck(:corrected)
+    assert_equal "002_発車案内.mp3", input.fetch(:items).last.fetch(:filename)
+    assert_equal "発車案内", input.fetch(:items).last.fetch(:proposed_filename)
+    plan = { folder_title: "../outside", items: [
+      { id: segment.id, title: "新得到着案内", text: "まもなく新得に到着します。" },
+      { id: second.id, title: nil, text: nil }
+    ] }
     save_plan = -> {
       connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
     }
     save_plan.call
-    assert_raises(AiMaterials::CollectionReview::InvalidOutput) { review.apply(job.id, token) }
+    assert_no_difference -> { AiAuditEvent.where(audio_job_id: job.id, operation: "collection_review", event: "completed").count } do
+      assert_raises(AiMaterials::CollectionReview::InvalidOutput) { review.apply(job.id, token) }
+    end
     assert_equal "segment_001", segment.drive_item.reload.name
     assert_nil job.source.reload.parent_id
     assert_equal "新得到着です。", segment.ai_audio_analysis.reload.result_json.fetch(:corrected_transcription)
@@ -485,6 +501,13 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
     end
     assert_equal "001-新得到着案内.mp3", segment.drive_item.reload.filename
+    assert_equal "002_発車案内.mp3", untouched.reload.filename
+    assert_equal untouched_timestamp, untouched.updated_at
+    assert_equal intervals, job.ai_audio_segments.order(:position).pluck(:id, :position, :start_ms, :end_ms)
+    audit = AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole
+    assert_equal @actor.id, audit.actor_user_id
+    assert_equal({ "source_id" => job.source_id, "output_folder_id" => original_folder_id, "segment_count" => 2,
+      "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true }, audit.details)
     assert_equal original_folder_id, job.source.reload.parent_id
     assert_equal "000-#{original_name}", job.source.filename
     assert_equal original_path, job.source.absolute_storage_path
@@ -500,6 +523,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal "まもなく新得に到着します。", response.parsed_body.dig("data", 0, "analysis", "collection_transcription")
     assert_equal "新得到着です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
+    assert_nil response.parsed_body.dig("data", 1, "analysis", "collection_transcription")
+    assert_equal "新得駅から発車します。", response.parsed_body.dig("data", 1, "analysis", "corrected_transcription")
   end
 
   test "個別補正を適用できなかった場合も保存した原文で全体補正へ進める" do

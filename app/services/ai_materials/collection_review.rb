@@ -64,16 +64,20 @@ module AiMaterials
         edits = plan.fetch("items").index_by { |edit| edit.fetch("id") }
         raise InvalidOutput unless edits.size == data[:segments].size && plan["items"].size == edits.size
 
+        renamed_count = 0
         data[:segments].each do |segment, item|
           edit = edits.fetch(segment.id) { raise InvalidOutput }
           title = edit.fetch("title")
-          title ||= item.name.sub(/\A\d{3}[-_](?=.)/, "")
+          next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
+
           item.update!(name: numbered_name(segment.position, title))
+          renamed_count += 1
         end
 
         source = data.fetch(:source)
         output = data.fetch(:folder)
         source.update!(parent: output, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
+        previous_folder = [ output.name, output.parent_id ]
         folder_title = plan.fetch("folder_title")
         name = folder_title ? valid_name!(folder_title) : output.name
         parent = output.parent_id
@@ -90,6 +94,18 @@ module AiMaterials
         end
         finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
         raise Unavailable unless finished == true
+
+        corrected_count = saved.fetch("items").count do |before|
+          revised = edits.fetch(before.fetch("id"))["text"]
+          revised.present? && revised != (before["corrected"].presence || before["raw"])
+        end
+        AiAuditEvent.create!(
+          organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
+          audio_job_id: job.id, event: "completed", operation: "collection_review",
+          details: { source_id: source.id, output_folder_id: output.id, segment_count: edits.size,
+            corrected_count: corrected_count, renamed_count: renamed_count,
+            folder_renamed: output.name != previous_folder[0], folder_moved: output.parent_id != previous_folder[1] }
+        )
       end
     rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, KeyError, TypeError
       raise InvalidOutput
