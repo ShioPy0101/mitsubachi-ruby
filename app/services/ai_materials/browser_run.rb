@@ -93,12 +93,12 @@ module AiMaterials
       end
       AiAuditEvent.create!(
         organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
-        audio_job_id: job.id, event: event, operation: %w[vad split].include?(stage) ? "split" : "transcription",
+        audio_job_id: job.id, event: event, operation: %w[vad split].include?(stage) ? "split" : "browser_transcription",
         details: {
           source_id: job.source_id, segment_id: segment&.id, segment_number: segment&.position,
           drive_item_id: segment&.drive_item_id, stage: stage, reason: reason, execution_mode: mode,
           configured_mode: configured_mode, attempt: attempt,
-          model: ATTEMPT_MODELS[attempt] || job.processing_options&.fetch("model", nil)
+          model: stage == "vad" ? "silero-vad-legacy" : ATTEMPT_MODELS[attempt] || job.processing_options&.fetch("model", nil)
         }.compact
       )
     end
