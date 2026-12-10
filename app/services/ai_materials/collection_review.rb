@@ -76,7 +76,6 @@ module AiMaterials
 
         source = data.fetch(:source)
         output = data.fetch(:folder)
-        source.update!(parent: output, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
         previous_folder = [ output.name, output.parent_id ]
         folder_title = plan.fetch("folder_title")
         name = folder_title ? valid_name!(folder_title) : output.name
@@ -87,11 +86,13 @@ module AiMaterials
           parent = selected
         end
         siblings = job.organization.drive_items.active.directory.where.not(id: output.id)
-        name = output.name if siblings.exists?(parent_id: parent, name: name)
-        parent = output.parent_id if siblings.exists?(parent_id: parent, name: name)
-        unless siblings.exists?(parent_id: parent, name: name)
-          output.update!(parent_id: parent, name: name)
+        if folder_title
+          # The segment titles can omit context only when the proposed folder name is applied.
+          name = available_folder_name(siblings.where(parent_id: parent), name)
+        elsif siblings.exists?(parent_id: parent, name: name)
+          parent = output.parent_id
         end
+        output.update!(parent_id: parent, name: name)
         finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
         raise Unavailable unless finished == true
 
@@ -199,6 +200,17 @@ module AiMaterials
         #{target}
         ORDER BY path, id LIMIT 100
       SQL
+    end
+
+    def available_folder_name(siblings, name)
+      candidate = name
+      index = 1
+      while siblings.exists?(name: candidate)
+        suffix = " (#{index})"
+        candidate = name.truncate_bytes(240 - suffix.bytesize, omission: "").rstrip + suffix
+        index += 1
+      end
+      candidate
     end
 
     def valid_name!(name)

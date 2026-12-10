@@ -438,6 +438,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     job = segment.ai_audio_job
     root = @organization.drive_items.create!(name: "放送", owner_user: @actor, item_type: :directory)
     candidate = @organization.drive_items.create!(name: "到着案内", parent: root, owner_user: @actor, item_type: :directory)
+    conflicting_folder = @organization.drive_items.create!(name: "新得 駅放送", parent: candidate,
+      owner_user: @actor, item_type: :directory)
     job.output_folder.update!(parent: root)
     job.update!(destination: root, processing_options: { "gemini" => true, "transcription" => "browser", "routing" => true })
     original_path = job.source.absolute_storage_path
@@ -467,14 +469,17 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
     review = AiMaterials::CollectionReview.new
     input = review.input(job.id, token)
-    assert_equal [ { "id" => candidate.id, "path" => candidate.name } ], input.fetch(:destinations)
+    assert_equal [
+      { "id" => candidate.id, "path" => candidate.name },
+      { "id" => conflicting_folder.id, "path" => "#{candidate.name} / #{conflicting_folder.name}" }
+    ], input.fetch(:destinations)
     assert_equal [ segment.id, second.id ], input.fetch(:items).pluck(:id)
     assert_equal [ "新徳到着です。", "新得から発車します。" ], input.fetch(:items).pluck(:raw)
     assert_equal [ "新得到着です。", "新得駅から発車します。" ], input.fetch(:items).pluck(:corrected)
     assert_equal "002_発車案内.mp3", input.fetch(:items).last.fetch(:filename)
     assert_equal "発車案内", input.fetch(:items).last.fetch(:proposed_filename)
     plan = { folder_title: "../outside", items: [
-      { id: segment.id, title: "新得到着案内", text: "まもなく新得に到着します。" },
+      { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" },
       { id: second.id, title: nil, text: nil }
     ] }
     save_plan = -> {
@@ -493,14 +498,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     assert_equal "waiting", response.parsed_body.dig("data", "collection_review", "state")
 
-    plan[:folder_title] = "新得 到着案内"
+    plan[:folder_title] = "新得 駅放送"
     plan[:destination_id] = candidate.id
     save_plan.call
     assert_no_difference "DriveItem.count" do
       review.apply(job.id, token)
       assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
     end
-    assert_equal "001-新得到着案内.mp3", segment.drive_item.reload.filename
+    assert_equal "001-まもなく到着.mp3", segment.drive_item.reload.filename
     assert_equal "002_発車案内.mp3", untouched.reload.filename
     assert_equal untouched_timestamp, untouched.updated_at
     assert_equal intervals, job.ai_audio_segments.order(:position).pluck(:id, :position, :start_ms, :end_ms)
@@ -508,11 +513,15 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal @actor.id, audit.actor_user_id
     assert_equal({ "source_id" => job.source_id, "output_folder_id" => original_folder_id, "segment_count" => 2,
       "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true }, audit.details)
-    assert_equal original_folder_id, job.source.reload.parent_id
-    assert_equal "000-#{original_name}", job.source.filename
+    assert_nil job.source.reload.parent_id
+    assert_equal original_name, job.source.filename
+    assert_equal "別の音声.mp3", ordinary.reload.filename
+    assert_equal original_folder_id, ordinary.parent_id
+    assert_equal "新得 駅放送", conflicting_folder.reload.name
+    assert_equal candidate.id, conflicting_folder.parent_id
     assert_equal original_path, job.source.absolute_storage_path
     assert_equal wav, original_path.binread
-    assert_equal "新得 到着案内", job.output_folder.reload.name
+    assert_equal "新得 駅放送 (1)", job.output_folder.reload.name
     assert_equal candidate.id, job.output_folder.parent_id
     assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
     get drive_path, params: { parent_id: original_folder_id }
