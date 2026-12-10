@@ -309,12 +309,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
     end
     settings_schema = Pathname.new(schema).dirname.join("0005_devkit_gateway_settings.sql")
-    skip "Go の Gateway 設定スキーマが必要です" unless File.file?(settings_schema)
+    production_schema = Pathname.new(schema).dirname.join("0006_production_gateway_limits.sql")
+    skip "Go の Gateway 設定スキーマが必要です" unless File.file?(settings_schema) && File.file?(production_schema)
 
     ApplicationRecord.connection.execute(File.read(settings_schema))
+    ApplicationRecord.connection.execute(File.read(production_schema))
     previous = ENV["MITSUBACHI_RUNTIME_ROOT"]
     ENV["MITSUBACHI_RUNTIME_ROOT"] = Rails.root.to_s
-    path = "/api/v1/system_admin/ai_devkit_gateway_settings"
+    path = "/api/v1/system_admin/ai_gateway_settings"
     @membership.update!(role: :organization_admin)
     patch path, params: { request_limit: 35 }, as: :json
     assert_response :forbidden
@@ -326,13 +328,17 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     patch path, params: { request_limit: 0 }, as: :json
     assert_response :ok
     assert_equal 0, response.parsed_body.dig("data", "request_limit")
-    assert_equal [ 20, 0 ], AiAuditEvent.where(operation: "devkit_gateway_settings").sole.details.dig("changes", "request_limit")
+    patch path, params: { monthly_limit_micro_usd: 75_000_000, daily_audio_ms_limit: 3_600_000, requests_per_minute: 24 }, as: :json
+    assert_response :ok
+    assert_equal 75_000_000, response.parsed_body.dig("data", "monthly_limit_micro_usd")
+    latest_change = AiAuditEvent.where(operation: "gateway_settings").order(:id).last.details.dig("changes")
+    assert_equal [ nil, 75_000_000 ], latest_change.dig("monthly_limit_micro_usd")
     get "/api/v1/system_admin/ai_audit_events"
     assert_response :ok
-    assert_equal true, response.parsed_body.dig("meta", "devkit_gateway_settings")
+    assert_equal true, response.parsed_body.dig("meta", "gateway_settings")
     patch path, params: { request_limit: -1 }, as: :json
     assert_response :unprocessable_content
-    assert_equal 0, AiDevkitGatewaySetting.find(1).request_limit
+    assert_equal 0, AiGatewaySetting.find(1).request_limit
   ensure
     ENV["MITSUBACHI_RUNTIME_ROOT"] = previous
   end
