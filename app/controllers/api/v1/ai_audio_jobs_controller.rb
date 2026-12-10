@@ -229,7 +229,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
         AiMaterials::BrowserRun.transition(job, action, token)
       end
       if applied && action == "resume"
-        job.update!(processing_options: job.processing_options.merge(options)) if options
+        changes = {}
+        changes[:processing_options] = job.processing_options.merge(options) if options
+        changes.merge!(state: "queued", error_code: nil) if job.state_failed?
+        job.update!(changes) if changes.any?
         analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id))
         analyses.where(transcription_state: "queued").or(analyses.where(summary_state: "queued"))
           .update_all(updated_at: Time.current)
@@ -249,10 +252,22 @@ class Api::V1::AiAudioJobsController < ApplicationController
     recent = jobs.order(id: :desc).limit(MAX_SOURCES)
     return recent unless AiMaterials::BrowserRun.available?
 
-    interrupted = jobs.joins("INNER JOIN ai_browser_audio_runs AS run ON run.audio_job_id = ai_audio_jobs.id")
-      .where("run.state = 'interrupted' OR (run.state = 'active' AND run.expires_at <= now())")
-      .includes(ai_audio_segments: :ai_audio_analysis).order(id: :desc).filter(&:browser_work_pending?)
-    jobs.where(id: (interrupted + recent).uniq.map(&:id)).order(id: :desc)
+    browser_jobs = jobs.joins("LEFT JOIN ai_browser_audio_runs AS run ON run.audio_job_id = ai_audio_jobs.id")
+      .where(<<~SQL)
+        run.state IN ('active', 'interrupted') OR (
+          run.audio_job_id IS NULL AND (
+            (processing_options->>'detection' = 'browser_vad' AND browser_vad IS NULL) OR
+            (processing_options->>'transcription' = 'browser' AND (ai_audio_jobs.state <> 'completed' OR EXISTS (
+              SELECT 1 FROM ai_audio_segments AS segment
+              LEFT JOIN ai_audio_analyses AS analysis ON analysis.ai_audio_segment_id = segment.id
+              WHERE segment.ai_audio_job_id = ai_audio_jobs.id
+                AND analysis.transcription_state IS DISTINCT FROM 'succeeded'
+            )))
+          )
+        )
+      SQL
+    pending = browser_jobs.includes(ai_audio_segments: :ai_audio_analysis).filter(&:browser_work_pending?)
+    jobs.where(id: (pending + recent).uniq.map(&:id)).order(id: :desc)
   end
 
   def validate_browser_vad!(payload, sources)
