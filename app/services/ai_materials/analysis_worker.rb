@@ -13,7 +13,8 @@ module AiMaterials
     FAILURE_CODES = {
       "mitsubachi" => %w[prepare_failed save_failed],
       "gateway" => %w[usage_limit development_limit gateway_http_error connection_failed invalid_response
-                      gateway_monthly_cost gateway_daily_gemini_calls gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio],
+                      gateway_monthly_cost gateway_daily_gemini_calls gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
+                      development_settings_unavailable invalid_development_signature],
       "gemini" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_safety_block provider_timeout],
       "workers_ai" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response]
     }.freeze
@@ -101,6 +102,13 @@ module AiMaterials
       end
       id = failure["gateway_request_id"]
       details[:gateway_request_id] = id if id.is_a?(String) && id.match?(/\A[0-9a-f-]{36}\z/i)
+      if source == "gateway" && code == "development_limit"
+        maximum, used = failure.values_at("limit_maximum", "limit_used")
+        if maximum.is_a?(Integer) && maximum >= 0 && used.is_a?(Integer) && used >= maximum
+          details.merge!(limit_scope: "system", limit_period: "process", limit_unit: "request_count",
+            limit_maximum: maximum, limit_used: used, limit_requested: 1)
+        end
+      end
       details
     end
 
