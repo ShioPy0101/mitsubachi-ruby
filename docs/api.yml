@@ -2685,6 +2685,34 @@ paths:
           description: Recorded provider POST metadata and JSON bodies.
         "404":
           description: The audit event was not found in the permitted scope.
+  /api/v1/system_admin/ai_devkit_gateway_settings:
+    get:
+      operationId: readDevkitAiGatewaySettings
+      summary: Read the development Gateway request limit as a system administrator.
+      responses:
+        "200":
+          description: Current development Gateway request limit.
+        "404":
+          description: DevKit settings are unavailable.
+    patch:
+      operationId: updateDevkitAiGatewaySettings
+      summary: Update the development Gateway request limit as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_limit]
+              properties:
+                request_limit: { type: integer, minimum: 0, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Updated development Gateway request limit.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: The limit is outside the supported integer range.
   /api/v1/system_admin/ai_audit_events:
     get:
       operationId: listSystemAiAuditEvents
