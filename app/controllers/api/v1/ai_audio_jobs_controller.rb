@@ -220,6 +220,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
         end
       end
 
+      AiMaterials::BrowserRun.expire(job)
       current = AiMaterials::BrowserRun.lease(job)
       applied = if current.nil? && %w[resume end].include?(action)
         AiMaterials::BrowserRun.register(job, token)
@@ -227,6 +228,9 @@ class Api::V1::AiAudioJobsController < ApplicationController
         action == "resume" || AiMaterials::BrowserRun.transition(job, "end", token)
       else
         AiMaterials::BrowserRun.transition(job, action, token)
+      end
+      if applied && action == "pause" && body["failure"].is_a?(Hash)
+        AiMaterials::BrowserRun.record_failure(job, body["failure"])
       end
       if applied && action == "resume"
         changes = {}

@@ -2452,6 +2452,15 @@ paths:
                 browser_lease: { type: string, format: uuid }
                 mode: { type: string, enum: [standard, fast], description: Optional replacement on resume. }
                 model: { type: string, enum: [auto, small, medium, large] }
+                failure:
+                  type: object
+                  description: Browser failure metadata recorded when a pause is accepted.
+                  required: [stage, code]
+                  properties:
+                    stage: { type: string, enum: [worker, adapter, model, inference, vad, audio, segments, save, lease] }
+                    code: { type: string, enum: [worker_error, message_error, no_progress, deadline, model_error, inference_error, invalid_output, audio_error, request_failed, incomplete_segments, lease_rejected] }
+                    attempt: { type: string, enum: [webgpu-turbo, webgpu-base, webgpu-tiny, wasm, wasm-tiny] }
+                    segment_id: { type: integer }
       responses:
         "200": { description: Updated job and browser session state. }
         "403": { $ref: "#/components/responses/Forbidden" }
