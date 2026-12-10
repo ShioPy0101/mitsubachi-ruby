@@ -64,7 +64,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
       if existing.any?
         next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job|
           job.processing_options && (organize && !input || job.destination_id == destination&.id) &&
-            (!input || job.processing_options == options) &&
+            (!input || job.processing_options.except("collection_pipeline") == options) &&
             ((organize && vad.nil?) || job.browser_vad == results[job.source_id])
         }
         next nil
@@ -82,9 +82,14 @@ class Api::V1::AiAudioJobsController < ApplicationController
         .includes(ai_audio_segments: :ai_audio_analysis).to_a
       next :duplicate if running.any?(&:organizing_in_progress?)
 
+      run_options = if organize && options["gemini"] && AiMaterials::CollectionReview.two_stage_available?
+        options.merge("collection_pipeline" => "two_stage")
+      else
+        options
+      end
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
-          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: options)
+          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options)
         if lease
           AiMaterials::BrowserRun.register(job, lease)
           AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
