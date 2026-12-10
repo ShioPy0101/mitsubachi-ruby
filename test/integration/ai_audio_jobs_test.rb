@@ -591,10 +591,34 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     refute response.parsed_body.dig("data", "browser_vad_pending")
     assert AiAudioJob.ready_to_split.exists?(job.id)
+    legacy = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+      source: audio, submission_id: SecureRandom.uuid, state: "queued", processing_options: job.processing_options)
+    newer = 20.times.map do
+      AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+        source: audio, submission_id: SecureRandom.uuid, state: "completed")
+    end
+    get @path
+    data = response.parsed_body.fetch("data")
+    assert_equal "active", data.find { |entry| entry["id"] == job.id }["browser_run_state"]
+    assert_equal "interrupted", data.find { |entry| entry["id"] == legacy.id }["browser_run_state"]
+    assert_equal newer.size + 2, data.size
+
     connection.execute("UPDATE ai_browser_audio_runs SET expires_at=now()-interval '1 second' WHERE audio_job_id=#{job.id}")
+    job.update!(state: "failed", error_code: "split_failed")
     get @path
     assert_equal "interrupted", response.parsed_body.fetch("data").find { |entry| entry["id"] == job.id }["browser_run_state"]
-    post run_path, params: { transition: "end", browser_lease: new_token }, as: :json
+    assert_equal "failed", job.reload.state
+    resumed_token = SecureRandom.uuid
+    post run_path, params: { transition: "resume", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    assert_equal "queued", job.reload.state
+    assert_nil job.error_code
+    assert_equal vad.stringify_keys, job.browser_vad
+    assert AiAudioJob.ready_to_split.exists?(job.id)
+
+    post run_path, params: { transition: "pause", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    post run_path, params: { transition: "end", browser_lease: resumed_token }, as: :json
     assert_response :ok
     assert_equal "ended", response.parsed_body.dig("data", "browser_run_state")
     assert_nil AiMaterials::WorkerJobs.new.claim
