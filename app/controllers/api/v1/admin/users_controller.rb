@@ -171,6 +171,8 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
   end
 
   def removes_last_organization_admin?(user, attributes)
+    # system_admin は全テナントを管理できるため、所属ロールを変更しても管理者不在にはならない。
+    return false if system_admin?
     return false unless user == current_user
     membership = membership_for(user)
     return false unless membership&.organization_admin?
