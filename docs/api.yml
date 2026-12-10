@@ -2669,14 +2669,43 @@ paths:
       summary: Read AI audit entries for the selected organization.
       responses:
         "200":
-          description: Paginated AI audit events.
+          description: Paginated AI audit events with external POST metadata. Request bodies are available from the event detail endpoint.
+  /api/v1/organizations/{organization_id}/admin/ai_audit_events/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      operationId: readOrganizationAiAuditProviderPosts
+      summary: Read recorded external provider POST bodies for one AI audit event.
+      responses:
+        "200":
+          description: Recorded provider POST metadata and JSON bodies.
+        "404":
+          description: The audit event was not found in the permitted scope.
   /api/v1/system_admin/ai_audit_events:
     get:
       operationId: listSystemAiAuditEvents
       summary: Read AI audit entries across organizations and system settings.
       responses:
         "200":
-          description: Paginated AI audit events.
+          description: Paginated AI audit events with external POST metadata. Request bodies are available from the event detail endpoint.
+  /api/v1/system_admin/ai_audit_events/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      operationId: readSystemAiAuditProviderPosts
+      summary: Read recorded external provider POST bodies for one AI audit event.
+      responses:
+        "200":
+          description: Recorded provider POST metadata and JSON bodies.
+        "404":
+          description: The audit event was not found in the permitted scope.
   /api/v1/system_admin/feature_flags:
     get:
       operationId: listFeatureFlagDefinitions
