@@ -46,11 +46,15 @@ class AiAudioJob < ApplicationRecord
     state || "interrupted"
   end
 
+  def two_stage_collection?
+    processing_options&.fetch("collection_pipeline", nil) == "two_stage"
+  end
+
   def status_json
     {
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
-      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model"),
+      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline"),
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
@@ -86,7 +90,9 @@ class AiAudioJob < ApplicationRecord
       generated_count: segments.size, analyzed_count: finished, failed_count: failed,
       transcribed_count: analyses.count { |row| row.transcription_state == "succeeded" },
       naming_count: analyses.count { |row| row.summary_state == "succeeded" },
-      analysis_running: analyses.any?(&:active?)
+      analysis_running: analyses.any? do |row|
+        two_stage_collection? ? %w[queued running].include?(row.transcription_state) : row.active?
+      end
     }
   end
 end

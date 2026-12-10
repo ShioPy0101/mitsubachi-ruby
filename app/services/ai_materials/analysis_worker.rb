@@ -198,6 +198,14 @@ module AiMaterials
 
     def ready_analyses(include_ended: false)
       waiting = AiAudioAnalysis.where(transcription_state: "queued").or(AiAudioAnalysis.where(summary_state: "queued"))
+      waiting = waiting.where(<<~SQL)
+        ai_audio_analyses.transcription_state = 'queued' OR NOT EXISTS (
+          SELECT 1 FROM ai_audio_segments AS segment
+          JOIN ai_audio_jobs AS job ON job.id = segment.ai_audio_job_id
+          WHERE segment.id = ai_audio_analyses.ai_audio_segment_id
+            AND job.processing_options->>'collection_pipeline' = 'two_stage'
+        )
+      SQL
       return waiting unless BrowserRun.available?
 
       ended = include_ended ? "" : "OR run.state = 'ended'"

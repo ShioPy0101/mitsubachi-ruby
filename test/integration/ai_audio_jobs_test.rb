@@ -536,6 +536,59 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "新得駅から発車します。", response.parsed_body.dig("data", 1, "analysis", "corrected_transcription")
   end
 
+  test "二段階の素材整理は個別補正を呼ばず、保存した構文補正を経て命名を反映する" do
+    schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    stage_schema = Pathname.new(schema).dirname.join("0004_collection_progress.sql")
+    skip "Go の二段階補正スキーマが必要です" unless File.file?(schema) && File.file?(stage_schema)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(schema))
+    connection.execute(File.read(stage_schema))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: {
+      "enabled" => true, "gemini" => true, "transcription" => "browser"
+    })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser", "collection_pipeline" => "two_stage" })
+    analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded",
+      transcription_method: "browser", transcription: "新徳です。", source_sha256: segment.drive_item.file_hash)
+    AiMaterials::SegmentAnalyses.new.enqueue(segment, "summary")
+    AiMaterials::CollectionReview.enqueue(job)
+
+    assert AiMaterials::CollectionReview.two_stage_available?
+    assert_nil AiMaterials::AnalysisWorker.new.claim
+    assert_equal "queued", analysis.reload.summary_state
+    assert_equal false, job.status_json.fetch(:analysis_running)
+    assert_equal 1, job.status_json.fetch(:transcribed_count)
+
+    token = "a" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    snapshot = review.input(job.id, token)
+    assert_equal "新徳です。", snapshot.fetch(:items).sole.fetch(:raw)
+    revised = { id: segment.id, text: "新得です。" }
+    progress = { syntax: [ revised ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET stage_progress=#{connection.quote(progress.to_json)}")
+    assert_equal({ segment.id => "新得です。" }, AiMaterials::CollectionReview.syntax_texts(job.id))
+    assert_equal 1, job.status_json.dig(:collection_review, "syntax_count")
+
+    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内") ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(snapshot.to_json)}, result=#{connection.quote(plan.to_json)}")
+    review.apply(job.id, token)
+
+    assert_equal "新得放送", job.output_folder.reload.name
+    assert_equal "001-到着.mp3", segment.drive_item.reload.filename
+    assert_equal "新徳です。", analysis.reload.transcription
+    assert_equal "新得です。", analysis.summary.fetch("corrected_transcription")
+    assert_equal "新得です。", analysis.summary.fetch("formatted_transcription")
+    assert_equal "到着案内", analysis.summary.fetch("summary")
+    assert_equal "consumed", analysis.ai_audio_analysis_usages.sole.state
+    assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
+  end
+
   test "個別補正を適用できなかった場合も保存した原文で全体補正へ進める" do
     migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
       Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")

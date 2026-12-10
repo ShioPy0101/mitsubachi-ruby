@@ -8,7 +8,11 @@ module AiMaterials
     def self.status(job_id)
       return unless available?
 
-      connection.select_one("SELECT state, error_code FROM #{TABLE} WHERE audio_job_id = #{Integer(job_id)}")
+      connection.select_one(<<~SQL)
+        SELECT state, error_code,
+          jsonb_array_length(COALESCE(NULLIF(to_jsonb(review)->'stage_progress'->'syntax', 'null'::jsonb), '[]'::jsonb)) AS syntax_count
+        FROM #{TABLE} AS review WHERE audio_job_id = #{Integer(job_id)}
+      SQL
     end
 
     def self.pending_drive_item_ids(organization_id, file_ids)
@@ -44,6 +48,19 @@ module AiMaterials
       connection.data_source_exists?(TABLE)
     end
 
+    def self.two_stage_available?
+      available? && connection.column_exists?(TABLE, :stage_progress)
+    end
+
+    def self.syntax_texts(job_id)
+      return {} unless available?
+
+      raw = connection.select_value("SELECT (to_jsonb(review)->'stage_progress'->'syntax')::text FROM #{TABLE} AS review WHERE audio_job_id = #{Integer(job_id)}")
+      return {} if raw.blank?
+
+      (JSON.parse(raw) || []).to_h { |item| [ item.fetch("id"), item["text"] ] }
+    end
+
     def self.connection
       ApplicationRecord.connection
     end
@@ -67,7 +84,8 @@ module AiMaterials
         renamed_count = 0
         data[:segments].each do |segment, item|
           edit = edits.fetch(segment.id) { raise InvalidOutput }
-          title = edit.fetch("title")
+          save_organized_analysis!(data.fetch(:analyses).fetch(segment.id), edit) if job.two_stage_collection?
+          title = edit.fetch("title", nil)
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
           item.update!(name: numbered_name(segment.position, title))
@@ -155,7 +173,9 @@ module AiMaterials
         unless item.file? && item.extension == "mp3" && item.parent_id == folder.id &&
             analysis&.transcription_state == "succeeded" && item.file_hash == analysis.source_sha256 &&
             !analysis.invalid_browser_transcript? &&
-            (analysis.transcription.blank? || analysis.summary_state == "succeeded")
+            (analysis.transcription.blank? || analysis.summary_state == "succeeded" ||
+              (job.two_stage_collection? && analysis.summary_state == "queued" &&
+                analysis.ai_audio_analysis_usages.exists?(operation: "summary", state: "reserved")))
           raise Unavailable
         end
 
@@ -174,7 +194,35 @@ module AiMaterials
         snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
       }
       input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
-      { input: input, source: source, folder: folder, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+      { input: input, source: source, folder: folder, analyses: analyses, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    def save_organized_analysis!(analysis, edit)
+      return if analysis.transcription.blank?
+
+      summary = edit.fetch("summary")
+      formatted = edit.fetch("formatted")
+      corrected = edit["text"].presence || analysis.summary&.fetch("corrected_transcription", nil) || analysis.transcription
+      unless summary.is_a?(String) && summary.present? && summary.length <= 4000 &&
+          formatted.is_a?(String) && formatted.present? && formatted.length <= 18_000
+        raise InvalidOutput
+      end
+
+      usage = analysis.ai_audio_analysis_usages.find_by(operation: "summary", state: "reserved")
+      raise Unavailable unless usage || analysis.summary_state == "succeeded"
+
+      analysis.update!(summary_state: "succeeded", summary_model: UsageBudget::SUMMARY_MODEL, error_code: nil,
+        summarized_at: Time.current, summary: { summary: summary, formatted_transcription: formatted,
+          corrected_transcription: corrected, correction_status: "applied", filename_title: edit["title"],
+          category: edit["category"].to_s.first(120), keywords: review_terms(edit["keywords"]),
+          entities: review_terms(edit["entities"]) })
+      usage&.update!(state: "consumed")
+      AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: UsageBudget::SUMMARY_MODEL,
+        request_count: usage&.request_count, collection_pipeline: "two_stage")
+    end
+
+    def review_terms(terms)
+      Array(terms).grep(String).first(30).map { |term| term.first(120) }
     end
 
     def destination_candidates(job, selected: nil)
