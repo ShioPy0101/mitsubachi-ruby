@@ -131,6 +131,8 @@ Rails.application.routes.draw do
       end
 
       namespace :system_admin do
+        get "ai_devkit_gateway_settings", to: "ai_devkit_gateway_settings#show"
+        patch "ai_devkit_gateway_settings", to: "ai_devkit_gateway_settings#update"
         resources :ai_audit_events, only: %i[index show], controller: "/api/v1/admin/ai_audit_events"
         resources :feature_flags, only: %i[index create]
         patch "feature_flags/:key", to: "feature_flags#update"

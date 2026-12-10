@@ -304,6 +304,65 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ provider_post ], event.provider_posts
   end
 
+  test "システム管理者が開発用Gatewayの上限を保存できる" do
+    schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    settings_schema = Pathname.new(schema).dirname.join("0005_devkit_gateway_settings.sql")
+    skip "Go の Gateway 設定スキーマが必要です" unless File.file?(settings_schema)
+
+    ApplicationRecord.connection.execute(File.read(settings_schema))
+    previous = ENV["MITSUBACHI_RUNTIME_ROOT"]
+    ENV["MITSUBACHI_RUNTIME_ROOT"] = Rails.root.to_s
+    path = "/api/v1/system_admin/ai_devkit_gateway_settings"
+    @membership.update!(role: :organization_admin)
+    patch path, params: { request_limit: 35 }, as: :json
+    assert_response :forbidden
+
+    @actor.update!(role: :system_admin)
+    get path
+    assert_response :ok
+    assert_equal 20, response.parsed_body.dig("data", "request_limit")
+    patch path, params: { request_limit: 0 }, as: :json
+    assert_response :ok
+    assert_equal 0, response.parsed_body.dig("data", "request_limit")
+    assert_equal [ 20, 0 ], AiAuditEvent.where(operation: "devkit_gateway_settings").sole.details.dig("changes", "request_limit")
+    get "/api/v1/system_admin/ai_audit_events"
+    assert_response :ok
+    assert_equal true, response.parsed_body.dig("meta", "devkit_gateway_settings")
+    patch path, params: { request_limit: -1 }, as: :json
+    assert_response :unprocessable_content
+    assert_equal 0, AiDevkitGatewaySetting.find(1).request_limit
+  ensure
+    ENV["MITSUBACHI_RUNTIME_ROOT"] = previous
+  end
+
+  test "開発用Gatewayの上限値と拒否理由を組織監査に表示する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @membership.update!(role: :organization_admin)
+    segment = create_analysis_segment!
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "テスト原文", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "gateway", "failure_code" => "development_limit",
+      "gateway_status" => 429, "limit_maximum" => 20, "limit_used" => 20
+    })
+    entry = AiAuditEvent.find_by!(analysis_id: job[:id], event: "usage_rejected")
+    assert_equal 20, entry.details.fetch("limit_used")
+    get "/api/v1/organizations/#{@organization.id}/admin/ai_audit_events", params: { event: "usage_rejected" }
+    assert_response :ok
+    details = response.parsed_body.fetch("data").sole.fetch("details")
+    assert_equal "development_limit", details.fetch("failure_code")
+    assert_equal "process", details.fetch("limit_period")
+    assert_equal 20, details.fetch("limit_maximum")
+    refute details.key?("limit_used")
+  end
+
   test "AIの命名前に手動で変更された素材名を保持する" do
     segment = create_analysis_segment!
     item = segment.drive_item

@@ -4,8 +4,13 @@ class Api::V1::Admin::AiAuditEventsController < Api::V1::Admin::BaseController
     events = scoped_audit_events
     events = events.where(event: params[:event].to_s) if params[:event].present?
     events = events.where(audio_job_id: params[:audio_job_id]) if params[:audio_job_id].present?
-    render_collection(events.order(created_at: :desc, id: :desc), ->(event) { event.audit_json(include_system_usage: current_user.system_admin?) })
+    records, meta = paginate(events.order(created_at: :desc, id: :desc))
+    if !organization_path_scope? && system_admin? && AiDevkitGatewaySetting.available?
+      meta[:devkit_gateway_settings] = true
+    end
+    render json: { data: records.map { |event| event.audit_json(include_system_usage: system_admin?) }, meta: meta }
   end
+
   def show
     response.headers["Cache-Control"] = "private, no-store"
     render json: { data: scoped_audit_events.find(params[:id]).provider_posts }

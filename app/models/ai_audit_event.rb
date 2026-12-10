@@ -11,7 +11,7 @@ class AiAuditEvent < ApplicationRecord
     visible_details = details.except("provider_posts")
     if !include_system_usage && details["limit_scope"] == "system"
       # システム全体の使用量には別組織の使用量が含まれる。
-      visible_details = details.except("provider_posts").except("limit_used")
+      visible_details = visible_details.except("limit_used")
     end
     {
       id: id, created_at: created_at, organization_id: organization_id, actor_user_id: actor_user_id,
