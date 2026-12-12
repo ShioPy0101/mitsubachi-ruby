@@ -1,0 +1,142 @@
+class Api::V1::AiAudioJobsController < ApplicationController
+  MAX_SOURCES = 20
+  UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i
+
+  before_action :authenticate_user!
+  before_action :set_current_organization
+  before_action :authorize_jobs!
+
+  rescue_from AiMaterials::AudioSource::Unsupported, with: -> {
+    render_api_error(:unsupported_audio, "MP3、WAV、FLACの音声ファイルを指定してください", status: :unsupported_media_type)
+  }
+  rescue_from AiMaterials::AudioSource::TooLarge, with: -> {
+    render_api_error(:payload_too_large, "音声ファイルが上限を超えています", status: :content_too_large)
+  }
+
+  rescue_from AiMaterials::BrowserVad::Invalid, with: -> {
+    render_api_error(:invalid_browser_vad, "発話区間または元音声の版を確認できません", status: :unprocessable_content)
+  }
+
+  def create
+    ids = params[:source_ids]
+    raw_destination = params[:destination_id]
+    submission = params[:submission_id]
+    unless ids.is_a?(Array) && ids.length.between?(1, MAX_SOURCES) && ids.all? { |id| valid_id?(id) } &&
+        (raw_destination.nil? || valid_id?(raw_destination)) && submission.is_a?(String) && UUID.match?(submission)
+      return render_api_error(:bad_request, "素材と保存先を指定してください", status: :bad_request)
+    end
+    destination = current_organization.drive_items.active.directory.find(raw_destination) if raw_destination
+    sources = current_organization.drive_items.active.find(ids.uniq)
+    sources.each { |source| AiMaterials::AudioSource.path!(source) }
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    options = policy.options.merge("transcription" => "none", "gemini" => false)
+    if request.request_parameters["organize"] || request.request_parameters["settings"]
+      return render_api_error(:invalid_audio_settings, "音声分割のみ指定できます", status: :unprocessable_content)
+    end
+    vad = request.request_parameters["browser_vad"]
+    browser_vad = options["detection"] == "browser_vad"
+    if browser_vad != vad.present?
+      return render_api_error(:invalid_browser_vad, "組織の発話検出設定と処理結果が一致しません", status: :unprocessable_content)
+    end
+    results = vad.nil? ? {} : validate_browser_vad!(vad, sources)
+    jobs = current_membership.with_lock do
+      scope = jobs_for_membership
+      existing = scope.where(submission_id: submission).order(:source_id).to_a
+      if existing.any?
+        next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job|
+          job.destination_id == destination&.id &&
+            job.processing_options == options && job.browser_vad == results[job.source_id]
+        }
+        next nil
+      end
+      # 分割は推論枠を消費しないが、同じメンバーの保留ジョブで滞留しないよう上限を設ける。
+      next :limited if scope.where(state: %w[queued running]).count + sources.size > MAX_SOURCES
+
+      # 同じユーザーの並行リクエストはこのロックで直列化し、処理中の同一素材を再登録しない。
+      if destination
+        DriveItems::LockPlan.new(organization: current_organization).lock_active_parent_with_items!(destination.id, sources)
+      else
+        sources.sort_by(&:id).each(&:lock!)
+      end
+      if AiAudioJob.where(organization: current_organization, source_id: sources.map(&:id), state: %w[queued running]).exists?
+        next :duplicate
+      end
+
+      sources.map do |source|
+        job = scope.create!(source: source, destination: destination, organization: current_organization,
+          submission_id: submission, browser_vad: results[source.id], processing_options: options)
+        saved_vad = job.browser_vad
+        AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
+          audio_job_id: job.id, event: "queued", operation: "split",
+          details: { method: browser_vad ? "browser_vad" : "ffmpeg", source_id: source.id, segment_count: saved_vad&.fetch("segment_count") })
+        job
+      end
+    end
+    if jobs == :limited
+      return render_api_error(:too_many_audio_jobs, "処理待ちの音声素材が上限に達しました", status: :too_many_requests)
+    end
+    return render_api_error(:already_organizing, "選択した音声には処理中の素材が含まれています", status: :conflict) if jobs == :duplicate
+    return render_api_error(:conflict, "送信IDが別の操作で使用されています", status: :conflict) unless jobs
+
+    render json: { data: jobs.map(&:status_json) }, status: :accepted
+  end
+
+  def show
+    response.headers["Cache-Control"] = "private, no-store"
+    render json: { data: jobs_for_membership.find(params[:id]).status_json }
+  end
+
+  def index
+    submission = params[:submission_id]
+    if submission.present? && !(submission.is_a?(String) && UUID.match?(submission))
+      return render_api_error(:bad_request, "送信IDを指定してください", status: :bad_request)
+    end
+
+    response.headers["Cache-Control"] = "private, no-store"
+    jobs = jobs_for_membership
+    jobs = submission.present? ? jobs.where(submission_id: submission).order(:id) : jobs.order(id: :desc).limit(MAX_SOURCES)
+    render json: { data: jobs.includes(:source).map(&:status_json) }
+  end
+
+  def retry_split
+    job = jobs_for_membership.find(params[:id])
+    unless job.processing_options &&
+        AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).allowed?(:split)
+      return render_api_error(:forbidden, "音声素材の分割を再試行できません", status: :forbidden)
+    end
+
+    current_membership.with_lock do
+      if job.reload.state_failed? && jobs_for_membership.where(state: %w[queued running]).count < MAX_SOURCES
+        job.update!(state: "queued", error_code: nil)
+        AiAuditEvent.create!(organization: current_organization, actor_user: current_user, audio_job_id: job.id,
+          event: "queued", operation: "split", details: { retry: true })
+      end
+    end
+    render json: { data: job.status_json }, status: :accepted
+  end
+
+  private
+
+  def validate_browser_vad!(payload, sources)
+    raise AiMaterials::BrowserVad::Invalid unless payload.is_a?(Hash) && payload.keys.sort == sources.map { |item| item.id.to_s }.sort
+
+    sources.to_h do |source|
+      [ source.id, AiMaterials::BrowserVad.validate!(payload.fetch(source.id.to_s), source) ]
+    end
+  end
+
+  def authorize_jobs!
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    return if current_membership && policy.allowed?(:split)
+
+    render_api_error(:forbidden, "音声素材の分割を実行できません", status: :forbidden)
+  end
+
+  def jobs_for_membership
+    AiAudioJob.where(organization: current_organization, organization_membership: current_membership)
+  end
+
+  def valid_id?(id)
+    id.is_a?(Integer) && id.positive? && id <= 9_223_372_036_854_775_807
+  end
+end

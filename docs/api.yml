@@ -3011,6 +3011,166 @@ paths:
         "200": { description: Upload metric detail. }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/system_admin/organizations/{organization_id}/members/{user_id}/ai_material_settings:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: user_id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getOrganizationAiMaterialMembershipSettings
+      summary: Return the user's AI material permissions and available features.
+      responses:
+        "200":
+          description: Permissions and availability.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateOrganizationAiMaterialMembershipSettings
+      summary: Change user permissions within the features provided to the organization.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                can_upload: { type: boolean }
+                can_split: { type: boolean }
+      responses:
+        "200":
+          description: Updated permissions and availability.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/system_admin/organizations/{organization_id}/ai_audio_settings:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationAudioOrganizingSettings
+      summary: Read audio splitting settings as a system administrator.
+      responses:
+        "200": { description: Audio organizing settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateOrganizationAudioOrganizingSettings
+      summary: Update the organization processing settings as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [processing_options]
+              properties:
+                processing_options:
+                  type: object
+                  properties:
+                    enabled: { type: boolean }
+                    detection: { type: string, enum: [silence, browser_vad] }
+                    bitrate_kbps: { type: integer, enum: [64, 96, 128, 192] }
+                    minimum_silence_ms: { type: integer, minimum: 100, maximum: 5000 }
+                    noise_db: { type: integer, minimum: -80, maximum: -10 }
+                    padding_ms: { type: integer, minimum: 0, maximum: 1000 }
+      responses:
+        "200": { description: Saved settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid processing settings or usage limits. }
+  /api/v1/organizations/{organization_id}/ai_audio_uploads:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: createOrganizationAiAudioUpload
+      summary: Register an MP3, WAV, or FLAC original in the organization's Drive.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, name]
+              properties:
+                file: { type: string, format: binary }
+                name: { type: string }
+                parent_id: { type: integer }
+      responses:
+        "201":
+          description: Original DriveItem.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Audio exceeds the upload size limit.
+        "415":
+          description: Unsupported audio file.
+  /api/v1/organizations/{organization_id}/ai_audio_jobs:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: listOrganizationAudioSplitJobs
+      summary: List the caller's audio split jobs in the organization.
+      parameters:
+        - name: submission_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: The caller's audio split jobs. }
+    post:
+      operationId: createOrganizationAudioSplitJobs
+      summary: Queue existing MP3, WAV, or FLAC files for splitting.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_ids, submission_id]
+              properties:
+                source_ids:
+                  type: array
+                  items: { type: integer, minimum: 1 }
+                submission_id: { type: string, format: uuid }
+                destination_id: { type: integer, minimum: 1 }
+                browser_vad: { type: object, description: Validated speech sections keyed by source ID. }
+      responses:
+        "202": { description: Audio split jobs queued. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getSubmittedOrganizationAudioJob
+      summary: Read an audio job owned by the current membership.
+      responses:
+        "200":
+          description: Job state and output directory.
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_split:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioSplit
+      summary: Retry the failed splitting stage for the current member's job.
+      responses:
+        "202": { description: Job and current state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/ai_audit_events:
+    get:
+      operationId: listSystemAiAuditEvents
+      summary: Read AI audit entries across organizations and system settings.
+      parameters:
+        - name: organization_id
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Paginated audio splitting and settings audit events.
+
 components:
   securitySchemes:
     cookieSession:
