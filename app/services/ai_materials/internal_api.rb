@@ -21,10 +21,6 @@ module AiMaterials
     private
 
     def dispatch(request)
-      if request.get? && (path = %r{\A/internal/ai/v1/organizations/([1-9][0-9]*)/feature_flags\z}.match(request.path_info))
-        flags = FeatureFlags::Evaluator.new(organization: Organization.find(path[1])).snapshot
-        return respond(200, data: flags)
-      end
       return respond(404, error: "not_found") unless request.post?
 
       if (collection = %r{\A/internal/ai/v1/collections/([1-9][0-9]*)/(input|apply)\z}.match(request.path_info))

@@ -42,10 +42,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     parent = @organization.drive_items.create!(name: "source folder", owner_user: @actor, item_type: :directory)
     audio.update!(parent: parent)
     @membership.ai_material_membership_setting.update!(can_analyze: true)
-    %w[audio_material_management audio_transcription audio_cloud_transcription audio_ai_summary].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
-    end
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
     @organization.ai_material_tenant_setting.update!(processing_options: {})
     post @path, params: body, as: :json
@@ -192,10 +188,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   test "ブラウザの結果を保存し、要約を重複予約せず専用監査に記録する" do
     @membership.ai_material_membership_setting.update!(can_analyze: true)
-    %w[audio_material_management audio_browser_transcription audio_cloud_transcription audio_transcription audio_ai_summary].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
-    end
     segment = create_analysis_segment!
     item = segment.drive_item
     item.parent.children.create!(organization: @organization, owner_user: @actor, item_type: :file,
@@ -251,10 +243,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
     @membership.ai_material_membership_setting.update!(can_analyze: true)
-    %w[audio_material_management audio_cloud_transcription audio_transcription audio_ai_summary].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
-    end
     segment = create_analysis_segment!
     path = segment.drive_item.absolute_storage_path
     FileUtils.mkdir_p(path.dirname)
@@ -382,10 +370,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   test "異常なブラウザ文字起こしを保存せず、保存済みの異常結果もGeminiに送らない" do
     @membership.ai_material_membership_setting.update!(can_analyze: true)
-    %w[audio_material_management audio_browser_transcription audio_transcription audio_ai_summary].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
-    end
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     broken = "Washreu의 fest Bom safer par españ。" * 5
@@ -453,10 +437,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
     @membership.ai_material_membership_setting.update!(can_analyze: true)
     @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
-    %w[audio_material_management audio_cloud_transcription audio_transcription].each do |key|
-      flag = FeatureFlag.find_or_create_by!(key: key)
-      @organization.organization_feature_flags.find_or_initialize_by(feature_flag: flag).update!(enabled: true)
-    end
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     assert_no_difference "AiAudioAnalysisUsage.count" do
@@ -470,7 +450,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
     previous = ENV[key]
     ENV[key] = "0"
-    @membership.ai_material_membership_setting.update!(can_analyze: true, summary_daily_requests: 0)
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
     settings = @organization.ai_material_tenant_setting
     settings.update!(summary_daily_requests: 0)
     segment = create_analysis_segment!
