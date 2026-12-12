@@ -11,6 +11,12 @@ module MitsubachiRuby
     # Initialize configuration defaults for originally generated Rails version.
     config.load_defaults 8.1
 
+    initializer "mitsubachi.ai_collection_schema" do
+      ActiveRecord::SchemaDumper.ignore_tables += %w[
+        ai_audio_collection_reviews ai_browser_audio_runs ai_collection_schema_migrations
+      ]
+    end
+
     # Please, add to the `ignore` list any other `lib` subdirectories that do
     # not contain `.rb` files, or that should not be reloaded or eager loaded.
     # Common ones are `templates`, `generators`, or `middleware`, for example.
