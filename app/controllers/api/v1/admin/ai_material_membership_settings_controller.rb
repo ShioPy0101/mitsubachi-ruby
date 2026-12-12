@@ -1,5 +1,5 @@
 class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::BaseController
-  FIELDS = %i[enabled can_upload can_split].freeze
+  FIELDS = %i[enabled can_upload can_split can_analyze].freeze
   before_action :require_ai_provision!
 
   def show
@@ -37,7 +37,7 @@ class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::B
 
   def require_ai_provision!
     options = AiMaterials::ProcessingOptions.for(current_organization)
-    @available = { enabled: options["enabled"], can_upload: options["enabled"], can_split: options["enabled"] }
+    @available = { enabled: options["enabled"], can_upload: options["enabled"], can_split: options["enabled"], can_analyze: options["transcription"] != "none" }
     return if options["enabled"]
 
     render_api_error(:forbidden, "組織にAI素材管理が提供されていません", status: :forbidden)

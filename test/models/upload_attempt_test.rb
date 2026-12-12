@@ -1,4 +1,5 @@
 require "test_helper"
+require "ripper"
 require "set"
 require "fileutils"
 
@@ -209,7 +210,10 @@ class UploadAttemptTest < ActiveSupport::TestCase
   test "upload workflow state is only mutated by UploadAttempt transition implementation" do
     offenders = Dir[Rails.root.join("app/**/*.rb")]
       .reject { |path| path.end_with?("app/models/upload_attempt.rb") }
-      .select { |path| File.read(path).match?(/\.state\s*=/) }
+      .select do |path|
+        tokens = Ripper.lex(File.read(path)).filter_map { |_, type, token| [ type, token ] unless type == :on_sp }
+        tokens.each_cons(3).include?([ [ :on_period, "." ], [ :on_ident, "state" ], [ :on_op, "=" ] ])
+      end
 
     assert_empty offenders
   end

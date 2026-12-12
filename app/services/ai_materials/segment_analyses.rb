@@ -1,0 +1,150 @@
+module AiMaterials
+  class SegmentAnalyses
+    MAX_TEXT = 12_000
+    MAX_ATTEMPTS = 4
+    BROWSER_MODEL = "onnx-community/whisper-base"
+    BROWSER_MODELS = [ BROWSER_MODEL, "onnx-community/whisper-large-v3-turbo", "onnx-community/whisper-tiny" ].freeze
+    LEASE = 15.minutes
+
+    class Rejected < StandardError; end
+
+    def enqueue(segment, operation, correct_transcription: false)
+      with_analysis(segment) do |analysis|
+        if operation == "summary" && analysis.invalid_browser_transcript?
+          raise Rejected, "端末の文字起こしに異常があるため、文字起こしをやり直してください"
+        end
+        next analysis if analysis.active?
+
+        column = analysis.state_column(operation)
+        processed = operation == "summary" ? analysis.correction_complete? : analysis.transcription_method == "cloud"
+        if analysis.public_send(column) == "succeeded" && processed
+          if operation == "transcription" && correct_transcription
+            analysis.update!(correction_requested: true)
+            enqueue_requested_summary!(analysis)
+          end
+          next analysis
+        end
+
+        if operation == "summary" && !(analysis.transcription_state == "succeeded" && analysis.transcription.present?)
+          raise Rejected, "要約する文字起こしがありません"
+        end
+        changes = operation == "transcription" ? { transcription_method: "cloud", correction_requested: correct_transcription } : {}
+        enqueue_locked!(analysis, operation, changes)
+        analysis
+      end
+    rescue UsageBudget::Limit => error
+      record_usage_rejection(segment.ai_audio_analysis.reload, operation, error)
+      raise
+    end
+
+    def enqueue_organized_cloud!(segment, job)
+      with_analysis(segment) do |analysis|
+        unless AnalysisAccess.allowed?(job.organization_membership, "transcription")
+          analysis.update!(transcription_state: "failed", error_code: "source_unavailable")
+          next
+        end
+        begin
+          enqueue_locked!(analysis, "transcription", transcription_method: "cloud", correction_requested: job.processing_options.fetch("gemini"))
+        rescue UsageBudget::Limit => error
+          analysis.update!(transcription_state: "failed", error_code: "analysis_limit")
+          record_usage_rejection(analysis, "transcription", error)
+        end
+      end
+    end
+
+    def save_browser(segment, payload)
+      model = payload["model"]
+      text = payload["transcription"]
+      language = payload["language"]
+      duration_ms = payload["duration_ms"]
+      expected_duration = segment.end_ms - segment.start_ms
+      unless payload["schema_version"].eql?(1) && BROWSER_MODELS.include?(model) &&
+          text.is_a?(String) && text.length <= MAX_TEXT &&
+          [ nil, "ja", "en" ].include?(language) &&
+          duration_ms.is_a?(Integer) && duration_ms.positive? && duration_ms <= 300_000 &&
+          (duration_ms - expected_duration).abs <= 500 &&
+          payload["source_sha256"] == segment.drive_item.file_hash
+        raise Rejected, "端末の解析結果と元音声が一致しません"
+      end
+
+      if BrowserTranscriptQuality.invalid?(text)
+        raise Rejected, "端末の文字起こしに異常があるため、文字起こしをやり直してください"
+      end
+      segments = TranscriptionSegments.validate!(payload["transcription_segments"], expected_duration + 500)
+
+      with_analysis(segment) do |analysis|
+        raise Rejected, "別の解析を処理中です" if analysis.active?
+
+        if analysis.transcription_state == "succeeded" && analysis.transcription_method == "browser" &&
+            analysis.transcription_model == model && analysis.transcription == text &&
+            analysis.language == language && analysis.transcription_segments == segments
+          if payload["correct_transcription"] == true && !analysis.correction_complete?
+            analysis.update!(correction_requested: true)
+            enqueue_requested_summary!(analysis)
+          end
+          next analysis
+        end
+
+        analysis.update!(
+          transcription_state: "succeeded", transcription_method: "browser",
+          transcription: text, transcription_model: model, language: language, transcription_segments: segments, transcribed_at: Time.current,
+          summary_state: "idle", summary: nil, summary_model: nil, error_code: nil,
+          correction_requested: payload["correct_transcription"] == true
+        )
+        AnalysisLog.record(analysis, "saved", "browser_transcription", model: model, audio_ms: duration_ms)
+        enqueue_requested_summary!(analysis)
+        analysis
+      end
+    rescue TranscriptionSegments::Invalid
+      raise Rejected, "文字起こしの区間情報が元音声と一致しません"
+    end
+
+    # 呼び出し元が解析レコードをロックしたまま、文字起こしの保存と次のジョブの登録を確定する。
+    def enqueue_requested_summary!(analysis)
+      return unless analysis.correction_requested
+
+      analysis.update!(correction_requested: false)
+      membership = analysis.ai_audio_segment.ai_audio_job.organization_membership
+      return unless AnalysisAccess.allowed?(membership, "summary") && analysis.transcription.present?
+      return unless ProcessingOptions.permits?(analysis.ai_audio_segment.ai_audio_job, "summary")
+      return if analysis.invalid_browser_transcript? || analysis.correction_complete?
+
+      enqueue_locked!(analysis, "summary")
+    rescue UsageBudget::Limit => error
+      analysis.update!(summary_state: "failed", error_code: "analysis_limit")
+      record_usage_rejection(analysis, "summary", error)
+    rescue Rejected
+      analysis.update!(summary_state: "failed", error_code: "retry_limit")
+      AnalysisLog.record(analysis, "failed", "summary", reason: "retry_limit")
+    end
+
+    private
+
+    def record_usage_rejection(analysis, operation, error)
+      AnalysisLog.record(analysis, "usage_rejected", operation, reason: "analysis_limit", **error.details)
+    end
+
+    def enqueue_locked!(analysis, operation, changes = {})
+      if analysis.ai_audio_analysis_usages.where(operation: operation).where.not(state: "released").count >= MAX_ATTEMPTS
+        raise Rejected, "解析の再試行上限に達しました"
+      end
+
+      reservation = UsageBudget.new.reserve!(analysis, operation)
+      analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: nil))
+      AnalysisLog.record(analysis, "queued", operation, reservation_id: reservation.id,
+        audio_ms: reservation.audio_ms, request_count: reservation.request_count)
+    end
+
+    def with_analysis(segment)
+      sha = segment.drive_item.file_hash
+      raise Rejected, "音声の版を確認できません" unless sha.is_a?(String) && sha.match?(/\A[0-9a-f]{64}\z/)
+
+      analysis = AiAudioAnalysis.find_or_create_by!(ai_audio_segment: segment) { |item| item.source_sha256 = sha }
+      analysis.with_lock do
+        raise Rejected, "分割後に音声の版が変わりました" unless analysis.source_sha256 == sha
+
+        yield analysis
+      end
+    end
+  end
+end
