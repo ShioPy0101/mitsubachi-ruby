@@ -62,13 +62,12 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_equal 1, response.parsed_body.dig("meta", "current_page")
   end
 
-  test "organization_admin は自組織を参照できる" do
+  test "organization_admin は自組織を参照できない" do
     sign_in @organization_admin
 
     get api_v1_admin_organization_url(@organization)
 
-    assert_response :ok
-    assert_equal @organization.id, response.parsed_body.dig("data", "id")
+    assert_response :forbidden
   end
 
   test "organization_admin は他組織を参照できない" do
@@ -76,18 +75,18 @@ class AdminApiTest < ActionDispatch::IntegrationTest
 
     get api_v1_admin_organization_url(@other_organization)
 
-    assert_response :not_found
+    assert_response :forbidden
   end
 
-  test "organization_admin は所属organizationのnested管理APIだけ利用できる" do
+  test "organization_admin は所属organizationのnested管理APIを利用できない" do
     sign_in @organization_admin
 
     get api_v1_organization_admin_users_url(@organization)
-    assert_response :ok
+    assert_response :forbidden
 
     sign_in @organization_admin
     get api_v1_organization_admin_users_url(@other_organization)
-    assert_response :not_found
+    assert_response :forbidden
   end
 
   test "無効なmembershipは現在organizationとして選択できない" do
@@ -101,10 +100,6 @@ class AdminApiTest < ActionDispatch::IntegrationTest
       membership.update!(status: status)
       sign_in @organization_admin
 
-      get api_v1_organization_admin_users_url(@other_organization)
-      assert_response :not_found
-
-      sign_in @organization_admin
       get api_v1_organization_drive_items_url(@other_organization)
       assert_response :not_found
     end
@@ -136,13 +131,6 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     }
 
     assert_response :forbidden
-    assert_equal(
-      {
-        "code" => "forbidden",
-        "message" => "この操作を実行する権限がありません"
-      },
-      response.parsed_body.fetch("error")
-    )
   end
 
   test "system_admin はorganizationを作成でき操作履歴が作成される" do
@@ -164,6 +152,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
       {
         "id" => organization.id,
         "name" => "Acme Inc.",
+        "description" => organization.description,
         "users_count" => 0,
         "drive_items_count" => 0,
         "storage_bytes" => 0,
@@ -219,16 +208,16 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert invite.expires_at.present?
   end
 
-  test "organization_admin は自organizationへ招待コードを発行できる" do
+  test "organization_admin は自組織へ招待コードを発行できない" do
     sign_in @organization_admin
 
-    post api_v1_admin_organization_invites_url, params: {
-      organization_invite: {}
-    }
+    assert_no_difference "OrganizationInvite.count" do
+      post api_v1_organization_admin_organization_invites_url(@organization), params: {
+        organization_invite: {}
+      }
+    end
 
-    assert_response :created
-    invite = OrganizationInvite.find(response.parsed_body.dig("data", "id"))
-    assert_equal @organization, invite.organization
+    assert_response :forbidden
   end
 
   test "organization_admin は他organizationへ招待コードを発行できない" do
@@ -275,13 +264,30 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     sign_in @organization_admin
 
     patch api_v1_organization_admin_user_url(@organization, @managed_user), params: {
-      user: { email: "attacker-controlled@example.com" }
+      user: { email: "changed@example.com" }
     }
 
     assert_response :forbidden
     assert_equal "forbidden", response.parsed_body.dig("error", "code")
     assert_equal original_email, @managed_user.reload.email
     assert @managed_user.active_membership_for(@other_organization).present?
+  end
+
+  test "旧組織管理者は複数組織のメンバーのアカウントを停止できない" do
+    @managed_user.organization_memberships.create!(organization: @other_organization, role: :member, status: :active)
+    sign_in @organization_admin
+
+    assert_no_difference "OperationLog.where(operation_type: 'user.suspended').count" do
+      patch suspend_api_v1_organization_admin_user_url(@organization, @managed_user)
+      assert_response :forbidden
+
+      sign_in @organization_admin
+      patch suspend_api_v1_admin_user_url(@managed_user)
+      assert_response :forbidden
+    end
+
+    assert_not @managed_user.reload.suspended?
+    assert @managed_user.active_membership_for(@other_organization)
   end
 
   test "最後のsystem_adminは停止できない" do
@@ -319,7 +325,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
   end
 
   test "DriveItemの削除と復元で操作履歴が作成される" do
-    sign_in @organization_admin
+    sign_in @system_admin
 
     assert_difference "OperationLog.count", 1 do
       assert_difference "OperationLog.where(operation_type: 'drive_item.deleted').count", 1 do
@@ -330,7 +336,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert @drive_item.reload.deleted_at.present?
 
-    sign_in @organization_admin
+    sign_in @system_admin
 
     assert_difference "OperationLog.count", 1 do
       assert_difference "OperationLog.where(operation_type: 'drive_item.restored').count", 1 do
@@ -347,7 +353,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
 
     delete api_v1_admin_drive_item_url(@other_drive_item)
 
-    assert_response :not_found
+    assert_response :forbidden
     assert_nil @other_drive_item.reload.deleted_at
   end
 
@@ -396,41 +402,15 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_equal "Updated Organization", @organization.reload.name
   end
 
-  test "organization_admin は自組織の操作履歴だけを閲覧できる" do
-    own_log = OperationLog.create!(
-      actor_kind: "user",
-      actor_user: @organization_admin,
-      organization: @organization,
-      operation_type: "user.updated",
-      result: "success",
-      target_type: "User",
-      target_id: @managed_user.id,
-      occurred_at: Time.current
-    )
-    other_log = OperationLog.create!(
-      actor_kind: "user",
-      actor_user: @system_admin,
-      organization: @other_organization,
-      operation_type: "user.updated",
-      result: "success",
-      target_type: "User",
-      target_id: @other_org_user.id,
-      occurred_at: Time.current
-    )
-
-    sign_in @organization_admin
-    get api_v1_admin_operation_logs_url, params: { per_page: 100 }
-
-    assert_response :ok
-    ids = response.parsed_body.fetch("data").pluck("id")
-    assert_includes ids, own_log.id
-    assert_not_includes ids, other_log.id
-
+  test "旧組織管理者は自組織の操作履歴を閲覧できない" do
     sign_in @organization_admin
 
-    get api_v1_admin_operation_log_url(other_log)
+    get api_v1_admin_operation_logs_url
+    assert_response :forbidden
 
-    assert_response :not_found
+    sign_in @organization_admin
+    get api_v1_organization_admin_operation_logs_url(@organization)
+    assert_response :forbidden
   end
 
   test "操作履歴の一覧と詳細を繰り返し取得しても操作履歴を作成しない" do
@@ -443,11 +423,11 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     original_count = OperationLog.count
 
     2.times do
-      sign_in @organization_admin
+      sign_in @system_admin
       get api_v1_organization_admin_operation_logs_url(@organization)
       assert_response :ok
     end
-    sign_in @organization_admin
+    sign_in @system_admin
     get api_v1_organization_admin_operation_log_url(@organization, log)
     assert_response :ok
 
@@ -470,13 +450,13 @@ class AdminApiTest < ActionDispatch::IntegrationTest
       metadata: { filename: @drive_item.filename }
     )
 
-    sign_in @organization_admin
+    sign_in @system_admin
     get api_v1_organization_admin_operation_logs_url(@organization), params: { per_page: 100 }
     assert_response :ok
     assert_includes response.parsed_body.fetch("data").pluck("id"), own_operation.id
     assert_not_includes response.parsed_body.fetch("data").pluck("id"), other_operation.id
 
-    sign_in @organization_admin
+    sign_in @system_admin
     get api_v1_organization_admin_drive_item_access_logs_url(@organization), params: { action: "preview" }
     assert_response :ok
     assert_includes response.parsed_body.fetch("data").pluck("id"), access.id
@@ -494,9 +474,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
 
     sign_in @organization_admin
     get api_v1_organization_admin_system_event_url(@organization, event)
-    assert_response :ok
-    assert_nil response.parsed_body.dig("data", "error_message")
-    assert_nil response.parsed_body.dig("data", "metadata")
+    assert_response :forbidden
 
     sign_in @system_admin
     get api_v1_system_admin_system_event_url(event)
@@ -604,38 +582,8 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
   end
 
-  test "organization_admin は自組織の全般操作履歴だけを閲覧できる" do
-    own_event = OperationLog.create!(
-      organization: @organization,
-      actor_user: @organization_admin,
-      operation_type: "test.own",
-      result: "success",
-      occurred_at: Time.current
-    )
-    other_event = OperationLog.create!(
-      organization: @other_organization,
-      actor_user: @other_org_user,
-      operation_type: "test.other",
-      result: "success",
-      occurred_at: Time.current
-    )
 
-    sign_in @organization_admin
-    get api_v1_admin_operation_logs_url, params: { per_page: 100 }
-
-    assert_response :ok
-    ids = response.parsed_body.fetch("data").pluck("id")
-    assert_includes ids, own_event.id
-    assert_not_includes ids, other_event.id
-
-    sign_in @organization_admin
-
-    get api_v1_admin_operation_log_url(other_event)
-
-    assert_response :not_found
-  end
-
-  test "organization_admin は自組織の別ユーザーによるファイルアクセス履歴だけを閲覧できる" do
+  test "system_admin の組織スコープでは自組織の別ユーザーによるファイルアクセス履歴だけを閲覧できる" do
     own_access_log = DriveItemAccessLog.create!(
       organization: @organization,
       user: @managed_user,
@@ -657,7 +605,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
       request_id: "other-preview"
     )
 
-    sign_in @organization_admin
+    sign_in @system_admin
     get api_v1_organization_admin_drive_item_access_logs_url(@organization), params: { action: "preview", per_page: 100 }
 
     assert_response :ok
@@ -668,7 +616,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     serialized_log = access_logs.find { |access_log| access_log.fetch("id") == own_access_log.id }
     assert_equal @managed_user.id, serialized_log.dig("actor", "id")
 
-    sign_in @organization_admin
+    sign_in @system_admin
     get api_v1_organization_admin_drive_item_access_log_url(@organization, other_access_log)
 
     assert_response :not_found

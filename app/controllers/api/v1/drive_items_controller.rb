@@ -9,7 +9,7 @@ class Api::V1::DriveItemsController < ApplicationController
 
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
-  before_action :set_active_drive_item, only: %i[show update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -18,7 +18,7 @@ class Api::V1::DriveItemsController < ApplicationController
     @drive_items =
       drive_item_query.list(parent_id: params[:parent_id])
 
-    render json: @drive_items.map { |drive_item| drive_item_json(drive_item) }
+    render json: active_drive_items_json(@drive_items)
   end
 
   def search
@@ -35,7 +35,7 @@ class Api::V1::DriveItemsController < ApplicationController
     drive_items = items.order(item_type: :desc, name: :asc).offset((page - 1) * per_page).limit(per_page)
 
     render json: {
-      data: drive_items.map { |drive_item| drive_item_json(drive_item) },
+      data: active_drive_items_json(drive_items),
       meta: {
         current_page: page,
         per_page: per_page,
@@ -119,7 +119,14 @@ class Api::V1::DriveItemsController < ApplicationController
 
     if item_type == "file"
       uploaded_file = params[:file]
-      if upload_too_large?(uploaded_file)
+      ai_intake = params[:organize_after_upload] == "true"
+      if ai_intake
+        policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+        unless policy.allowed?(:upload) && policy.organizing?
+          return render_api_error(:forbidden, "AI素材アップロードの利用権限がありません", status: :forbidden)
+        end
+      end
+      if upload_too_large?(uploaded_file) || (ai_intake && uploaded_file.size > AiMaterials::AudioSource::MAX_BYTES)
         render_api_error(:payload_too_large, "ファイルサイズが上限を超えています", status: :content_too_large)
         return
       end
@@ -149,6 +156,12 @@ class Api::V1::DriveItemsController < ApplicationController
 
       upload_hash = stored_file.sha256
       upload_attempt.transition!(:start_validation)
+      if (ai_intake || current_organization.audio_only_uploads?) &&
+          !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(Marcel::MimeType.for(stored_file.temporary_path))
+        upload_attempt.transition!(:validation_failed)
+        stored_file.cleanup_temporary!
+        return render_api_error(:unsupported_audio, "MP3・WAV・FLACの音声ファイルを指定してください", status: :unsupported_media_type)
+      end
       replace_target = nil
       if replace_trashed_drive_item_id.present?
         replace_target = replace_target_for_upload(upload_hash)
@@ -263,6 +276,19 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def show
     render json: drive_item_json(@drive_item, include_breadcrumbs: true)
+  end
+
+  def ai_analysis
+    response.headers["Cache-Control"] = "private, no-store"
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    unless policy.allowed?(:view)
+      return render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
+    end
+
+    segment = AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: current_organization.id })
+      .find_by(drive_item: @drive_item)
+    text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
+    render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
   end
 
   def update
@@ -779,6 +805,18 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def drive_item_query
     @drive_item_query ||= DriveItems::Query.new(organization: current_organization)
+  end
+
+  def active_drive_items_json(items)
+    records = items.to_a
+    pending = AiMaterials::CollectionReview.pending_drive_item_ids(
+      current_organization.id, records.select(&:file?).map(&:id)
+    )
+    records.map do |item|
+      data = drive_item_json(item)
+      data[:ai_collection_pending] = true if pending.include?(item.id)
+      data
+    end
   end
 
   def drive_item_json(drive_item, include_breadcrumbs: false)

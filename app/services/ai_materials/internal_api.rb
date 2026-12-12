@@ -1,0 +1,94 @@
+module AiMaterials
+  class InternalApi
+    MAX_OUTPUT_BYTES = 128.megabytes
+    MAX_ANALYSIS_RESULT_BYTES = 8.megabytes
+
+    def call(env)
+      request = Rack::Request.new(env)
+      Rails.application.executor.wrap do
+        dispatch(request)
+      end
+    rescue ActiveRecord::RecordNotFound
+      respond(404, error: "not_found")
+    rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
+      respond(409, error: "job_unavailable")
+    rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable
+      respond(409, error: "analysis_unavailable")
+    rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput, AnalysisWorker::InvalidResult, CollectionReview::InvalidOutput
+      respond(422, error: "invalid_output")
+    end
+
+    private
+
+    def dispatch(request)
+      return respond(404, error: "not_found") unless request.post?
+
+      if (collection = %r{\A/internal/ai/v1/collections/([1-9][0-9]*)/(input|apply)\z}.match(request.path_info))
+        review = CollectionReview.new
+        token = request.get_header("HTTP_X_AI_LEASE")
+        if collection[2] == "input"
+          return respond(200, data: review.input(collection[1], token))
+        end
+        review.apply(collection[1], token)
+        return respond(200, data: nil)
+      end
+
+      if request.path_info.start_with?("/internal/ai/v1/analyses/")
+        return dispatch_analysis(request)
+      end
+
+      worker = WorkerJobs.new
+      if request.path_info == "/internal/ai/v1/audio_jobs/claim"
+        return respond(200, data: worker.claim)
+      end
+
+      path = %r{\A/internal/ai/v1/audio_jobs/([1-9][0-9]*)/(complete|fail|generating)\z}.match(request.path_info)
+      return respond(404, error: "not_found") unless path
+
+      token = request.get_header("HTTP_X_AI_LEASE")
+      case path[2]
+      when "fail"
+        worker.fail(job_id: path[1], token: token)
+      when "generating"
+        worker.mark_generating(job_id: path[1], token: token)
+      else
+        length = Integer(request.content_length, exception: false)
+        return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_OUTPUT_BYTES)
+
+        form = request.POST
+        worker.complete(job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []))
+      end
+      respond(200, data: nil)
+    end
+
+    def dispatch_analysis(request)
+      worker = AnalysisWorker.new
+      return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/analyses/claim"
+
+      path = %r{\A/internal/ai/v1/analyses/([1-9][0-9]*)/(permit|complete|fail)\z}.match(request.path_info)
+      return respond(404, error: "not_found") unless path
+
+      token = request.get_header("HTTP_X_AI_LEASE")
+      if path[2] == "permit"
+        worker.permit(id: path[1], token: token)
+      else
+        length = Integer(request.content_length, exception: false)
+        return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_ANALYSIS_RESULT_BYTES)
+
+        body = JSON.parse(request.body.read(MAX_ANALYSIS_RESULT_BYTES + 1))
+        raise AnalysisWorker::InvalidResult unless body.is_a?(Hash)
+
+        if path[2] == "complete"
+          worker.complete(id: path[1], token: token, result: body)
+        else
+          worker.fail(id: path[1], token: token, dispatched: body["dispatched"], failure: body["failure"])
+        end
+      end
+      respond(200, data: nil)
+    end
+
+    def respond(status, data)
+      [ status, { "content-type" => "application/json", "cache-control" => "no-store" }, [ JSON.generate(data) ] ]
+    end
+  end
+end

@@ -1,5 +1,6 @@
 class Api::V1::GroupsController < ApplicationController
   before_action :authenticate_user!
+  before_action :require_system_admin!, only: :update
   before_action :set_current_organization, if: :organization_path_scope?
 
   def show
@@ -18,8 +19,6 @@ class Api::V1::GroupsController < ApplicationController
   end
 
   def update
-    return render_forbidden unless current_user.system_admin? || current_membership&.organization_admin?
-
     organization = current_organization
     before = organization.slice("name", "description")
 
@@ -51,10 +50,6 @@ class Api::V1::GroupsController < ApplicationController
 
   def group_params
     params.require(:group).permit(:name, :description)
-  end
-
-  def render_forbidden
-    render_api_error(:forbidden, "この操作を実行する権限がありません", status: :forbidden)
   end
 
   def changed_values(before, after)
