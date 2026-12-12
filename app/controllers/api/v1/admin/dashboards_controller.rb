@@ -24,10 +24,10 @@ class Api::V1::Admin::DashboardsController < Api::V1::Admin::BaseController
     {
       id: user.id,
       organization_id: user.organization_id,
-      organization_name: user.organization.name,
+      organization_name: user.organization&.name,
       email: user.email,
       name: user.name,
-      role: user.role,
+      role: user.system_admin? ? "system_admin" : "member",
       suspended: user.suspended?,
       created_at: user.created_at
     }

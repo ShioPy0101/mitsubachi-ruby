@@ -62,10 +62,9 @@ class Api::V1::ExternalSharesController < ApplicationController
   end
 
   def manageable_external_shares
-    return current_organization.external_shares if organization_path_scope? && (current_user.system_admin? || current_membership&.organization_admin?)
+    return current_organization.external_shares if organization_path_scope? && current_user.system_admin?
     return current_organization.external_shares.where(created_by_user: current_user) if organization_path_scope?
     return ExternalShare.all if current_user.system_admin?
-    return current_organization.external_shares if current_membership&.organization_admin?
 
     current_user.created_external_shares
   end

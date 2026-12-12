@@ -51,8 +51,6 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
   end
 
   def purge
-    return render_error(:forbidden, "この操作を実行する権限がありません", :forbidden) unless system_admin?
-
     drive_item = find_mutable_scoped_drive_item
     return render_not_found if drive_item.nil?
 
@@ -132,7 +130,7 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
       scope = scope.where("drive_items.name ILIKE ?", query)
     end
 
-    scope = scope.where(organization_id: params[:organization_id]) if system_admin? && params[:organization_id].present?
+    scope = scope.where(organization_id: params[:organization_id]) if params[:organization_id].present?
     scope = scope.where(owner_user_id: params[:user_id]) if params[:user_id].present?
     scope = scope.where(item_type: params[:item_type]) if params[:item_type].present? && DriveItem.item_types.key?(params[:item_type])
     scope = scope.where(content_type: params[:content_type]) if params[:content_type].present?

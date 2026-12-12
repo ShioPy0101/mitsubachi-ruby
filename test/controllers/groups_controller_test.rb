@@ -30,8 +30,18 @@ class GroupsControllerTest < ActionDispatch::IntegrationTest
     assert_equal @organization.name, @organization.reload.name
   end
 
-  test "organization admin can update group and audit event is recorded" do
+  test "former organization admin cannot update group" do
     @user.active_membership_for(@organization).update!(role: :organization_admin)
+    sign_in @user
+
+    patch api_v1_group_url, params: { group: { name: "New group" } }
+
+    assert_response :forbidden
+    assert_equal @organization.name, @organization.reload.name
+  end
+
+  test "system admin can update group and audit event is recorded" do
+    @user.update!(role: :system_admin)
     sign_in @user
 
     assert_difference "OperationLog.where(operation_type: 'organization.settings_updated').count", 1 do

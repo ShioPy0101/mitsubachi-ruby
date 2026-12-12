@@ -57,15 +57,12 @@
 - token は SHA-256 hash を DB に保存し、平文 token はメール送信用にのみ扱う
 
 ## Admin Authorization
-- `User#role` は `member`、`organization_admin`、`system_admin` の enum
-- `member` は管理 API を利用できない
-- `system_admin` は全 organization の管理データを扱える
-- `organization_admin` は `current_user.organization_id` を起点にした scope だけを扱える
-- テナント境界外の管理リソースは存在推測を避けるため `404 Not Found` を返す
-- `organization_admin` による `system_admin` 変更、別 organization への user 移動は禁止する
-- `users.email` は複数 organization で共有する login identity のため、organization_admin には変更させず system_admin のみ更新できる
-- 最後の active な `system_admin` の降格・停止は禁止する
-- User 停止は `suspended_at` による論理停止で、Devise 認証時にも停止ユーザーを拒否する
+- 管理 API と組織設定の更新は、アカウントに付与された `system_admin` に限る。
+- 従来の `organization_admin` の値は段階リリースとロールバックのため保存する。認可では一般ユーザーとして扱う。
+- システム管理では明示的な管理対象を使用する。組織の所属や、通常の Drive での組織選択から管理対象を決めない。
+- 通常の Drive は引き続き有効な所属とファイル認可でアクセスを制御する。
+- 名前、ログインメール、システム管理者権限、停止状態はアカウント全体に適用する。
+- 最後の active な `system_admin` の降格・停止は禁止する。
 
 ## Admin Audit Logs
 - 管理操作の操作履歴は `operation_logs` に保存する

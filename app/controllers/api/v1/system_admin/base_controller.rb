@@ -6,12 +6,6 @@ class Api::V1::SystemAdmin::BaseController < ApplicationController
 
   MAX_PER_PAGE = 100
 
-  def require_system_admin!
-    return if current_user.system_admin?
-
-    render json: { error: { code: "forbidden", message: "この操作を実行する権限がありません" } }, status: :forbidden
-  end
-
   def render_collection(scope, serializer)
     page = [ params[:page].to_i, 1 ].max
     per_page = [ [ params[:per_page].presence.to_i, 20 ].max, MAX_PER_PAGE ].min
