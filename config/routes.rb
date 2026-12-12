@@ -137,6 +137,10 @@ Rails.application.routes.draw do
       end
 
       namespace :system_admin do
+        resources :organizations, only: [] do
+          resources :memberships, only: :index, controller: :organization_memberships
+          patch "memberships/:id", to: "organization_memberships#update"
+        end
         resources :ai_audit_events, only: %i[index show], controller: "/api/v1/admin/ai_audit_events"
         get "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#show"
         patch "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#update"

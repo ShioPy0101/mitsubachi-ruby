@@ -39,6 +39,20 @@ class ApplicationController < ActionController::API
     @current_membership = current_user.active_membership_for(current_organization)
   end
 
+  # 旧 URL は既存クライアント用に残す。有効性を所属レコードで管理している場合は
+  # users.organization_id から停止中の所属を再び利用できないようにする。
+  def require_drive_organization!
+    render_not_found unless drive_organization_available?(current_organization)
+  end
+
+  def drive_organization_available?(organization)
+    return false if organization.nil?
+    return true if organization_path_scope? || current_user.system_admin?
+
+    membership = current_user.organization_memberships.find_by(organization: organization)
+    membership.nil? || membership.active?
+  end
+
   def set_current_organization
     if current_user.system_admin?
       # system_admin は任意の organization を管理できるが、後続の監査ログや scope は

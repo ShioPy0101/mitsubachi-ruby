@@ -86,6 +86,53 @@ paths:
         '200':
           description: IP アドレス、リクエスト情報、内部メタデータを除いたアクセス履歴
 
+  /api/v1/system_admin/organizations/{organization_id}/memberships:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listSystemOrganizationMemberships
+      summary: システム管理者が対象組織の所属を取得する
+      responses:
+        '200':
+          description: 所属ロール・所属状態を含むメンバーシップ一覧
+  /api/v1/system_admin/organizations/{organization_id}/memberships/{id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      operationId: updateSystemOrganizationMembership
+      summary: システム管理者が所属ロールまたは所属状態を変更する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [membership]
+              properties:
+                membership:
+                  type: object
+                  properties:
+                    role:
+                      type: string
+                      enum: [member, organization_admin]
+                    status:
+                      type: string
+                      enum: [active, suspended]
+      responses:
+        '200':
+          description: 更新後の所属
+        '403':
+          description: システム管理権限がない
+        '404':
+          description: 指定された組織に対象の所属がない
+        '422':
+          description: 不正なロール、状態、または変更できない所属
+
   /api/v1/system_admin/ai_gateway_settings:
     get:
       operationId: readAiGatewaySettings
