@@ -37,6 +37,11 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_equal 120, response.parsed_body.dig("data", "limits", "summary_daily_requests")
     assert_equal 7_200_000, response.parsed_body.dig("data", "limits", "cloud_audio_daily_ms")
 
+    patch path, params: { processing_options: { bitrate_kbps: 128 } }, as: :json
+    assert_response :ok
+    assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
+    assert_equal 128, response.parsed_body.dig("data", "processing_options", "bitrate_kbps")
+
     [ -1, 1.5, 2**31 ].each do |invalid|
       patch path, params: { limits: { summary_daily_requests: invalid } }, as: :json
       assert_response :unprocessable_content

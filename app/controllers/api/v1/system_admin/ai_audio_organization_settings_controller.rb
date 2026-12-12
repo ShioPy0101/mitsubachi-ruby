@@ -11,7 +11,10 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
 
   def update
     body = request.request_parameters
-    options = AiMaterials::ProcessingOptions.validate!(body["processing_options"]) if body.key?("processing_options")
+    options = body["processing_options"]
+    if body.key?("processing_options") && !options.is_a?(Hash)
+      raise AiMaterials::ProcessingOptions::Invalid
+    end
     audio_only = body["audio_only_uploads"]
     raise AiMaterials::ProcessingOptions::Invalid if body.key?("audio_only_uploads") && ![ true, false ].include?(audio_only)
     settings = AiMaterials::UsageBudget.settings_input(params[:limits])
@@ -23,6 +26,10 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
     current_organization.with_lock do
       changes = {}
       if options || settings.any?
+        if options
+          current = AiMaterials::ProcessingOptions.for(current_organization)
+          options = AiMaterials::ProcessingOptions.validate!(current.merge(options))
+        end
         record = current_organization.ai_material_tenant_setting || current_organization.build_ai_material_tenant_setting
         record.update!(options ? settings.merge("processing_options" => options) : settings)
         changes.merge!(record.previous_changes.slice("processing_options", *settings.keys))
