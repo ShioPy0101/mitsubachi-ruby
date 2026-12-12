@@ -16,7 +16,7 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     assert_response :unauthorized
 
     @user.organization_memberships.find_or_create_by!(organization: @other).update!(role: :member, status: :active)
-    sign_in @user
+    sign_in_with_magic_link(@user)
     get "/api/v1/organization_management/organizations"
     assert_response :ok
     assert_equal [ @organization.id ], response.parsed_body.fetch("data").pluck("id")
@@ -37,7 +37,7 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
   end
 
   test "名称の変更を監査し、アカウントと所属を変更できない" do
-    sign_in @user
+    sign_in_with_magic_link(@user)
     original_description = @organization.description
     patch @path, params: { organization: { name: "新しい組織名", description: "更新不可" } }
     assert_response :ok
@@ -58,7 +58,7 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
 
   test "システム管理権限は所属に依存せず停止アカウントは拒否する" do
     admin = User.create!(email: "admin-no-organization@example.test", password: "password123", role: :system_admin)
-    sign_in admin
+    sign_in_with_magic_link(admin)
     get api_v1_me_url
     assert_response :ok
     assert_empty response.parsed_body.fetch("memberships")
@@ -95,7 +95,7 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     access = create_access(@organization, item, @user)
     create_access(@other, drive_items(:two), users(:two))
 
-    sign_in @user
+    sign_in_with_magic_link(@user)
     get "#{@path}/members"
     assert_response :ok
     member = response.parsed_body.fetch("data").find { |row| row["id"] == @membership.id }

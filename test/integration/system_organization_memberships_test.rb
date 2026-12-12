@@ -10,7 +10,7 @@ class SystemOrganizationMembershipsTest < ActionDispatch::IntegrationTest
   end
 
   test "システム管理者は所属だけを変更でき、対象組織とアカウントは固定する" do
-    sign_in @admin
+    sign_in_with_magic_link(@admin)
     get @base
     assert_response :ok
     assert_equal @membership.id, response.parsed_body.fetch("data").sole.fetch("id")
@@ -36,7 +36,7 @@ class SystemOrganizationMembershipsTest < ActionDispatch::IntegrationTest
 
   test "組織管理者は所属変更不可。停止中の所属は旧 Drive URL でも利用できない" do
     @membership.organization_admin!
-    sign_in @member
+    sign_in_with_magic_link(@member)
     get @base
     assert_response :forbidden
     patch "#{@base}/#{@membership.id}", params: { membership: { status: "suspended" } }
