@@ -120,7 +120,6 @@ Rails.application.routes.draw do
       end
 
       namespace :system_admin do
-        resource :ai_gateway_settings, only: %i[show update], controller: :ai_gateway_settings
         resources :ai_audit_events, only: :index, controller: "/api/v1/admin/ai_audit_events"
         get "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#show"
         patch "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#update"
@@ -130,6 +129,7 @@ Rails.application.routes.draw do
         get "upload_metrics/summary", to: "upload_metrics#summary"
         get "upload_metrics/timeseries", to: "upload_metrics#timeseries"
         resources :upload_metrics, only: %i[index show]
+        resource :ai_gateway_settings, only: %i[show update], controller: :ai_gateway_settings
       end
 
       post "auth/create", to: "email_authentications#create"

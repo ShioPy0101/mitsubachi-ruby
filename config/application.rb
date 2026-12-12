@@ -11,10 +11,6 @@ module MitsubachiRuby
     # Initialize configuration defaults for originally generated Rails version.
     config.load_defaults 8.1
 
-    initializer "mitsubachi.ai_gateway_schema" do
-      ActiveRecord::SchemaDumper.ignore_tables += %w[ai_gateway_settings]
-    end
-
     # Please, add to the `ignore` list any other `lib` subdirectories that do
     # not contain `.rb` files, or that should not be reloaded or eager loaded.
     # Common ones are `templates`, `generators`, or `middleware`, for example.
@@ -49,6 +45,10 @@ module MitsubachiRuby
       "Referrer-Policy" => "no-referrer",
       "Permissions-Policy" => "camera=(), microphone=(), geolocation=()"
     )
+
+    initializer "mitsubachi.ai_gateway_schema" do
+      ActiveRecord::SchemaDumper.ignore_tables += %w[ai_gateway_settings]
+    end
 
     config.x.file_storage_root = ENV.fetch("FILE_STORAGE_ROOT", Rails.root.join("storage").to_s)
     config.x.max_upload_size_bytes = ENV.fetch("MAX_UPLOAD_SIZE_BYTES", 10.gigabytes.to_s).to_i
