@@ -52,6 +52,10 @@ module MitsubachiRuby
       "Permissions-Policy" => "camera=(), microphone=(), geolocation=()"
     )
 
+    initializer "mitsubachi.ai_gateway_schema" do
+      ActiveRecord::SchemaDumper.ignore_tables += %w[ai_gateway_settings]
+    end
+
     config.x.file_storage_root = ENV.fetch("FILE_STORAGE_ROOT", Rails.root.join("storage").to_s)
     config.x.max_upload_size_bytes = ENV.fetch("MAX_UPLOAD_SIZE_BYTES", 10.gigabytes.to_s).to_i
   end
