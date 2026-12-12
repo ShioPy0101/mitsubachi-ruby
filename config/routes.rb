@@ -59,6 +59,10 @@ Rails.application.routes.draw do
       end
 
       resources :organizations, only: [] do
+        resources :ai_audio_uploads, only: :create
+        resources :ai_audio_jobs, only: %i[index create show] do
+          post :retry_split, on: :member
+        end
         resource :group, only: %i[show update], controller: :groups
         resources :external_shares, only: %i[index show create update destroy] do
           member do
@@ -116,6 +120,11 @@ Rails.application.routes.draw do
       end
 
       namespace :system_admin do
+        resources :ai_audit_events, only: :index, controller: "/api/v1/admin/ai_audit_events"
+        get "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#show"
+        patch "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#update"
+        get "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#show"
+        patch "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#update"
         resources :system_events, only: %i[index show]
         get "upload_metrics/summary", to: "upload_metrics#summary"
         get "upload_metrics/timeseries", to: "upload_metrics#timeseries"

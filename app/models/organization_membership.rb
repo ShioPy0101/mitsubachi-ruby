@@ -14,6 +14,7 @@ class OrganizationMembership < ApplicationRecord
 
   belongs_to :user
   belongs_to :organization
+  has_one :ai_material_membership_setting, dependent: :destroy
 
   validates :user_id, uniqueness: { scope: :organization_id }
   validates :role, presence: true
