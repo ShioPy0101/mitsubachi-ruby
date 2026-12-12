@@ -1,6 +1,6 @@
 require "test_helper"
 
-class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
+class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
   setup do
     @organization = organizations(:one)
     @member = users(:one)
@@ -13,7 +13,7 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     @membership.update!(role: :organization_admin)
     sign_in_with_magic_link(@member)
     patch "#{@system_path}/audio_search", params: { enabled: true }, as: :json
-    assert_response :forbidden
+    assert_response :not_found
     get "/api/v1/organizations/#{organizations(:two).id}/feature_flags"
     assert_response :not_found
   end
@@ -41,34 +41,6 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
       patch path, params: { limits: { summary_daily_requests: invalid } }, as: :json
       assert_response :unprocessable_content
     end
-    assert_not FeatureFlags::Evaluator.new(organization: @organization).enabled?("ai_material_management")
-  end
-
-  test "既定値を上書きでき、緊急停止は上書きより優先される" do
-    admin = users(:two)
-    admin.update!(role: :system_admin)
-    sign_in_with_magic_link(admin)
-    post "/api/v1/system_admin/feature_flags", params: { key: "sample_feature", default_enabled: true }, as: :json
-    assert_response :created
-    evaluator = FeatureFlags::Evaluator.new(organization: @organization)
-    assert evaluator.enabled?("sample_feature")
-    assert_not evaluator.enabled?("missing_feature")
-
-    assert_difference -> { OperationLog.where(operation_type: "feature_flag.organization_updated", actor_user_id: admin.id).count } do
-      patch "#{@system_path}/sample_feature", params: { enabled: false }, as: :json
-      assert_response :ok
-    end
-    assert_not evaluator.enabled?("sample_feature")
-    patch "#{@system_path}/sample_feature", params: { enabled: nil }, as: :json
-    assert_response :ok
-    assert evaluator.enabled?("sample_feature")
-    patch "#{@system_path}/sample_feature", params: { enabled: true }, as: :json
-    patch "/api/v1/system_admin/feature_flags/sample_feature", params: { emergency_disabled: true }, as: :json
-    assert_response :ok
-    assert_not evaluator.enabled?("sample_feature")
-    get "#{@base_path}/feature_flags"
-    assert_response :ok
-    assert_equal false, response.parsed_body.dig("data", "flags", "sample_feature")
   end
 
   test "通常の音声限定アップロードはAI有効化とは独立し、拡張子の偽装を拒否する" do
@@ -124,18 +96,15 @@ class FeatureFlagsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "内部フラグAPIは公開Railsから到達できない" do
+  test "廃止した汎用機能フラグAPIは公開Railsと内部AI APIの双方から除去されている" do
     sign_in_with_magic_link(@member)
     path = "/internal/ai/v1/organizations/#{@organization.id}/feature_flags"
     get path
     assert_response :not_found
 
-    flag = FeatureFlag.find_or_create_by!(key: "ai_material_management")
-    @organization.organization_feature_flags.create!(feature_flag: flag, enabled: true)
     rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
     response = Rack::MockRequest.new(rack_app).get(path)
-    assert_equal 200, response.status
-    assert_equal true, JSON.parse(response.body).dig("data", "ai_material_management")
+    assert_equal 404, response.status
   end
 
   test "組織管理者は提供済みの利用権限だけを所属に付与できる" do

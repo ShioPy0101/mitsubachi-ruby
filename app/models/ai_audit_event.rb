@@ -1,9 +1,4 @@
 class AiAuditEvent < ApplicationRecord
-  FEATURES = %w[
-    ai_material_management audio_material_management audio_material_upload audio_auto_split audio_browser_vad
-    audio_transcription audio_browser_transcription audio_cloud_transcription audio_ai_summary audio_search
-  ].freeze
-
   belongs_to :organization, optional: true
   belongs_to :actor_user, class_name: "User", optional: true
 

@@ -1,6 +1,4 @@
 class CreateAiAudioAnalyses < ActiveRecord::Migration[8.1]
-  INITIAL_KEYS = %w[audio_material_management audio_browser_transcription audio_cloud_transcription audio_ai_summary].freeze
-
   def change
     create_table :ai_audio_analyses do |t|
       t.references :ai_audio_segment, null: false, foreign_key: true, index: { unique: true }
@@ -14,6 +12,10 @@ class CreateAiAudioAnalyses < ActiveRecord::Migration[8.1]
       t.jsonb :summary
       t.string :summary_model
       t.string :error_code
+      t.boolean :correction_requested, null: false, default: false
+      t.jsonb :transcription_segments
+      t.datetime :transcribed_at
+      t.datetime :summarized_at
       t.uuid :lease_token
       t.datetime :lease_expires_at
       t.timestamps
@@ -41,18 +43,5 @@ class CreateAiAudioAnalyses < ActiveRecord::Migration[8.1]
       t.check_constraint "state IN ('reserved', 'consumed', 'released', 'unknown')", name: "ai_audio_analysis_usages_state"
     end
 
-    %i[ai_material_tenant_settings ai_material_membership_settings].each do |table|
-      add_column table, :cloud_audio_daily_ms, :bigint
-      add_column table, :cloud_audio_monthly_ms, :bigint
-      add_column table, :summary_daily_requests, :integer
-      add_column table, :summary_monthly_requests, :integer
-    end
-
-    reversible do |direction|
-      direction.up do
-        flag = Class.new(ActiveRecord::Base) { self.table_name = "feature_flags" }
-        flag.insert_all(INITIAL_KEYS.map { |key| { key: key } }, unique_by: :key)
-      end
-    end
   end
 end

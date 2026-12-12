@@ -11,6 +11,9 @@ class CreateAiAudioJobs < ActiveRecord::Migration[8.1]
       t.uuid :lease_token
       t.datetime :lease_expires_at
       t.string :error_code
+      t.jsonb :browser_vad
+      t.jsonb :processing_options
+      t.string :split_stage
       t.timestamps
       t.index %i[organization_membership_id submission_id source_id], unique: true, name: "idx_ai_audio_job_request"
       t.index %i[state id]
