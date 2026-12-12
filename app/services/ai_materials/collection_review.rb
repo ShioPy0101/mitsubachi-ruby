@@ -8,10 +8,10 @@ module AiMaterials
     def self.status(job_id)
       return unless available?
 
-      connection.select_one(<<~SQL)
+      connection.select_one(<<~SQL, "AI collection status", [ job_id_bind(job_id) ])
         SELECT state, error_code,
           jsonb_array_length(COALESCE(NULLIF(to_jsonb(review)->'stage_progress'->'syntax', 'null'::jsonb), '[]'::jsonb)) AS syntax_count
-        FROM #{TABLE} AS review WHERE audio_job_id = #{Integer(job_id)}
+        FROM ai_audio_collection_reviews AS review WHERE audio_job_id = $1
       SQL
     end
 
@@ -28,7 +28,10 @@ module AiMaterials
     def self.final_texts(job_id)
       return {} unless job_id && available?
 
-      result = connection.select_value("SELECT result::text FROM #{TABLE} WHERE audio_job_id = #{Integer(job_id)} AND state = 'succeeded'")
+      result = connection.select_value(<<~SQL, "AI collection result", [ job_id_bind(job_id) ])
+        SELECT result::text FROM ai_audio_collection_reviews
+        WHERE audio_job_id = $1 AND state = 'succeeded'
+      SQL
       return {} unless result
 
       JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
@@ -37,11 +40,11 @@ module AiMaterials
     def self.enqueue(job)
       return unless available?
 
-      connection.select_value("SELECT enqueue_ai_audio_collection_review(#{Integer(job.id)})")
+      connection.select_value("SELECT enqueue_ai_audio_collection_review($1)", "Queue AI collection review", [ job_id_bind(job.id) ])
     end
 
     def self.retry(job)
-      available? && connection.select_value("SELECT retry_ai_audio_collection_review(#{Integer(job.id)})") == true
+      available? && connection.select_value("SELECT retry_ai_audio_collection_review($1)", "Retry AI collection review", [ job_id_bind(job.id) ]) == true
     end
 
     def self.available?
@@ -55,11 +58,19 @@ module AiMaterials
     def self.syntax_texts(job_id)
       return {} unless available?
 
-      raw = connection.select_value("SELECT (to_jsonb(review)->'stage_progress'->'syntax')::text FROM #{TABLE} AS review WHERE audio_job_id = #{Integer(job_id)}")
+      raw = connection.select_value(<<~SQL, "AI collection syntax", [ job_id_bind(job_id) ])
+        SELECT (to_jsonb(review)->'stage_progress'->'syntax')::text
+        FROM ai_audio_collection_reviews AS review WHERE audio_job_id = $1
+      SQL
       return {} if raw.blank?
 
       (JSON.parse(raw) || []).to_h { |item| [ item.fetch("id"), item["text"] ] }
     end
+
+    def self.job_id_bind(job_id)
+      ActiveRecord::Relation::QueryAttribute.new("audio_job_id", Integer(job_id), ActiveRecord::Type::Integer.new(limit: 8))
+    end
+    private_class_method :job_id_bind
 
     def self.connection
       ApplicationRecord.connection
