@@ -1,0 +1,52 @@
+class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationManagement::BaseController
+  # 認証・アカウント・招待・AI 基盤の履歴はシステム管理のみに公開する。
+  OPERATIONS = %w[
+    organization.settings_updated organization.membership_created organization.membership_updated
+    drive_item.created drive_item.updated drive_item.moved drive_item.deleted drive_item.restored
+    drive_item.purged drive_item.bulk_moved drive_item.bulk_deleted drive_item.bulk_restored
+    drive_item.bulk_purged drive_item.replaced_from_trash drive_item.download_folder
+    external_share.created external_share.updated external_share.revoked external_share.opened
+    external_share.folder_opened
+  ].freeze
+
+  def operations
+    scope = @managed_organization.operation_logs.where(operation_type: OPERATIONS)
+    rows, meta = log_page(scope)
+    names = member_names(rows.map(&:actor_user_id))
+    filenames = file_names(rows.filter_map { |log| log.target_id if log.target_type == "DriveItem" })
+    render json: { data: rows.map { |log|
+      log.slice(:id, :operation_type, :result, :occurred_at, :actor_kind).merge(
+        actor_name: names[log.actor_user_id],
+        target_name: log.target_type == "DriveItem" ? filenames[log.target_id] : nil
+      )
+    }, meta: meta }
+  end
+
+  def file_accesses
+    rows, meta = log_page(@managed_organization.drive_item_access_logs)
+    names = member_names(rows.map(&:user_id))
+    filenames = file_names(rows.map(&:drive_item_id))
+    render json: { data: rows.map { |log|
+      log.slice(:id, :action, :occurred_at, :actor_kind).merge(
+        actor_name: names[log.user_id], filename: filenames[log.drive_item_id]
+      )
+    }, meta: meta }
+  end
+
+  private
+
+  def log_page(scope)
+    records, meta = paginate(scope.order(occurred_at: :desc, id: :desc))
+    [ records.to_a, meta ]
+  end
+
+  # ログのメタデータを経由せず、対象組織の現在の公開情報のみを表示する。
+  def member_names(ids)
+    @managed_organization.organization_memberships.where(status: %i[active suspended], user_id: ids.compact)
+                         .includes(:user).to_h { |membership| [ membership.user_id, membership.user.safe_display_name ] }
+  end
+
+  def file_names(ids)
+    @managed_organization.drive_items.where(id: ids.compact).select(:id, :name, :extension).to_h { |item| [ item.id, item.filename ] }
+  end
+end

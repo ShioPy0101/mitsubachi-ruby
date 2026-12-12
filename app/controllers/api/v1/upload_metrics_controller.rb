@@ -15,6 +15,7 @@ class Api::V1::UploadMetricsController < ApplicationController
   before_action :authenticate_user!
   before_action :reject_large_payload!
   before_action :set_current_organization, if: :organization_path_scope?
+  before_action :require_drive_organization!
   before_action :set_metric, only: :update
 
   def create

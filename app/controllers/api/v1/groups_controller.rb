@@ -2,6 +2,7 @@ class Api::V1::GroupsController < ApplicationController
   before_action :authenticate_user!
   before_action :require_system_admin!, only: :update
   before_action :set_current_organization, if: :organization_path_scope?
+  before_action :require_drive_organization!
 
   def show
     organization = current_organization
