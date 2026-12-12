@@ -18,7 +18,7 @@ class Api::V1::DriveItemsController < ApplicationController
     @drive_items =
       drive_item_query.list(parent_id: params[:parent_id])
 
-    render json: @drive_items.map { |drive_item| drive_item_json(drive_item) }
+    render json: active_drive_items_json(@drive_items)
   end
 
   def search
@@ -35,7 +35,7 @@ class Api::V1::DriveItemsController < ApplicationController
     drive_items = items.order(item_type: :desc, name: :asc).offset((page - 1) * per_page).limit(per_page)
 
     render json: {
-      data: drive_items.map { |drive_item| drive_item_json(drive_item) },
+      data: active_drive_items_json(drive_items),
       meta: {
         current_page: page,
         per_page: per_page,
@@ -287,7 +287,8 @@ class Api::V1::DriveItemsController < ApplicationController
 
     segment = AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: current_organization.id })
       .find_by(drive_item: @drive_item)
-    render json: { data: segment&.ai_audio_analysis&.result_json }
+    text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
+    render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
   end
 
   def update
@@ -804,6 +805,18 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def drive_item_query
     @drive_item_query ||= DriveItems::Query.new(organization: current_organization)
+  end
+
+  def active_drive_items_json(items)
+    records = items.to_a
+    pending = AiMaterials::CollectionReview.pending_drive_item_ids(
+      current_organization.id, records.select(&:file?).map(&:id)
+    )
+    records.map do |item|
+      data = drive_item_json(item)
+      data[:ai_collection_pending] = true if pending.include?(item.id)
+      data
+    end
   end
 
   def drive_item_json(drive_item, include_breadcrumbs: false)

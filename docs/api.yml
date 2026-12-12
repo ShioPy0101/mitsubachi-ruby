@@ -2410,6 +2410,51 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { description: The job or browser session no longer accepts results. }
         "422": { description: Invalid speech intervals or source version. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_collection_review:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioCollectionReview
+      summary: Retry the final review without regenerating materials.
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job has no retryable review. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/browser_run:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: transitionOrganizationBrowserAudioRun
+      summary: Pause, resume, end, or renew the browser session for one audio job.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transition, browser_lease]
+              properties:
+                transition: { type: string, enum: [pause, resume, end, heartbeat] }
+                browser_lease: { type: string, format: uuid }
+                mode: { type: string, enum: [standard, fast], description: Optional replacement on resume. }
+                model: { type: string, enum: [auto, small, medium, large] }
+                failure:
+                  type: object
+                  description: Browser failure metadata recorded when a pause is accepted.
+                  required: [stage, code]
+                  properties:
+                    stage: { type: string, enum: [worker, adapter, model, inference, vad, audio, segments, save, lease] }
+                    code: { type: string, enum: [worker_error, message_error, no_progress, deadline, model_error, inference_error, invalid_output, audio_error, request_failed, incomplete_segments, lease_rejected] }
+                    attempt: { type: string, enum: [webgpu-turbo, webgpu-base, webgpu-tiny, wasm, wasm-tiny] }
+                    segment_id: { type: integer }
+      responses:
+        "200": { description: Updated job and browser session state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The browser session or tenant policy no longer permits the transition. }
+        "422": { description: Invalid browser session or settings. }
   /api/v1/organizations/{organization_id}/ai_audio_jobs:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"

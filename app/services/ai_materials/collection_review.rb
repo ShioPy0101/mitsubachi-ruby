@@ -1,0 +1,278 @@
+module AiMaterials
+  class CollectionReview
+    class Unavailable < StandardError; end
+    class InvalidOutput < StandardError; end
+
+    TABLE = "ai_audio_collection_reviews"
+
+    def self.status(job_id)
+      return unless available?
+
+      connection.select_one(<<~SQL)
+        SELECT state, error_code,
+          jsonb_array_length(COALESCE(NULLIF(to_jsonb(review)->'stage_progress'->'syntax', 'null'::jsonb), '[]'::jsonb)) AS syntax_count
+        FROM #{TABLE} AS review WHERE audio_job_id = #{Integer(job_id)}
+      SQL
+    end
+
+    def self.pending_drive_item_ids(organization_id, file_ids)
+      return Set.new if file_ids.empty? || !available?
+
+      AiAudioSegment.joins(:ai_audio_job)
+        .joins("INNER JOIN #{TABLE} ON #{TABLE}.audio_job_id = ai_audio_jobs.id")
+        .where(drive_item_id: file_ids, ai_audio_jobs: { organization_id: organization_id })
+        .where(TABLE => { state: %w[waiting running applying failed] })
+        .pluck(:drive_item_id).to_set
+    end
+
+    def self.final_texts(job_id)
+      return {} unless job_id && available?
+
+      result = connection.select_value("SELECT result::text FROM #{TABLE} WHERE audio_job_id = #{Integer(job_id)} AND state = 'succeeded'")
+      return {} unless result
+
+      JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
+    end
+
+    def self.enqueue(job)
+      return unless available?
+
+      connection.select_value("SELECT enqueue_ai_audio_collection_review(#{Integer(job.id)})")
+    end
+
+    def self.retry(job)
+      available? && connection.select_value("SELECT retry_ai_audio_collection_review(#{Integer(job.id)})") == true
+    end
+
+    def self.available?
+      connection.data_source_exists?(TABLE)
+    end
+
+    def self.two_stage_available?
+      available? && connection.column_exists?(TABLE, :stage_progress)
+    end
+
+    def self.syntax_texts(job_id)
+      return {} unless available?
+
+      raw = connection.select_value("SELECT (to_jsonb(review)->'stage_progress'->'syntax')::text FROM #{TABLE} AS review WHERE audio_job_id = #{Integer(job_id)}")
+      return {} if raw.blank?
+
+      (JSON.parse(raw) || []).to_h { |item| [ item.fetch("id"), item["text"] ] }
+    end
+
+    def self.connection
+      ApplicationRecord.connection
+    end
+
+    def input(id, token)
+      with_review(id, token, "running") do |job, _review|
+        snapshot(job).fetch(:input)
+      end
+    end
+
+    def apply(id, token)
+      with_review(id, token, "applying") do |job, review|
+        data = snapshot(job)
+        saved = JSON.parse(review.fetch("input"))
+        raise Unavailable unless saved.fetch("snapshot") == data.dig(:input, :snapshot)
+
+        plan = JSON.parse(review.fetch("result"))
+        edits = plan.fetch("items").index_by { |edit| edit.fetch("id") }
+        raise InvalidOutput unless edits.size == data[:segments].size && plan["items"].size == edits.size
+
+        renamed_count = 0
+        data[:segments].each do |segment, item|
+          edit = edits.fetch(segment.id) { raise InvalidOutput }
+          save_organized_analysis!(data.fetch(:analyses).fetch(segment.id), edit) if job.two_stage_collection?
+          title = edit.fetch("title", nil)
+          next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
+
+          item.update!(name: numbered_name(segment.position, title))
+          renamed_count += 1
+        end
+
+        source = data.fetch(:source)
+        output = data.fetch(:folder)
+        previous_folder = [ output.name, output.parent_id ]
+        folder_title = plan.fetch("folder_title")
+        name = folder_title ? valid_name!(folder_title) : output.name
+        parent = output.parent_id
+        selected = plan["destination_id"]
+        if selected && saved.fetch("destinations", []).any? { |entry| entry["id"] == selected } &&
+            destination_candidates(job, selected: selected).any?
+          parent = selected
+        end
+        siblings = job.organization.drive_items.active.directory.where.not(id: output.id)
+        if folder_title
+          # The segment titles can omit context only when the proposed folder name is applied.
+          name = available_folder_name(siblings.where(parent_id: parent), name)
+        elsif siblings.exists?(parent_id: parent, name: name)
+          parent = output.parent_id
+        end
+        output.update!(parent_id: parent, name: name)
+        finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
+        raise Unavailable unless finished == true
+
+        corrected_count = saved.fetch("items").count do |before|
+          revised = edits.fetch(before.fetch("id"))["text"]
+          revised.present? && revised != (before["corrected"].presence || before["raw"])
+        end
+        AiAuditEvent.create!(
+          organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
+          audio_job_id: job.id, event: "completed", operation: "collection_review",
+          details: { source_id: source.id, output_folder_id: output.id, segment_count: edits.size,
+            corrected_count: corrected_count, renamed_count: renamed_count,
+            folder_renamed: output.name != previous_folder[0], folder_moved: output.parent_id != previous_folder[1] }
+        )
+      end
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, KeyError, TypeError
+      raise InvalidOutput
+    end
+
+    private
+
+    def with_review(id, token, state)
+      raise Unavailable unless self.class.available? && token.is_a?(String) && token.match?(/\A[0-9a-f]{64}\z/)
+
+      job = AiAudioJob.find(id)
+      job.with_lock(requires_new: true) do
+        connection = self.class.connection
+        review = connection.select_one(<<~SQL)
+          SELECT input::text AS input, result::text AS result
+          FROM #{TABLE}
+          WHERE audio_job_id = #{job.id} AND state = #{connection.quote(state)}
+            AND lease_token = #{connection.quote(token)} AND lease_expires_at > CURRENT_TIMESTAMP
+          FOR UPDATE
+        SQL
+        membership = job.organization_membership
+        policy = AccessPolicy.new(user: membership.user, organization: job.organization)
+        unless review && job.state_completed? && job.processing_options&.fetch("gemini") &&
+            membership.active? && membership.organization_id == job.organization_id &&
+            policy.allowed?(:split) && policy.allowed?(:analyze) && ProcessingOptions.permits?(job, "summary")
+          raise Unavailable
+        end
+
+        yield job, review
+      end
+    end
+
+    def snapshot(job)
+      segments = job.ai_audio_segments.order(:position).to_a
+      analyses = AiAudioAnalysis.where(ai_audio_segment_id: segments.map(&:id)).order(:id).lock.index_by(&:ai_audio_segment_id)
+      ids = [ job.source_id, job.output_folder_id, *segments.map(&:drive_item_id) ]
+      items = job.organization.drive_items.active.where(id: ids).order(:id).lock.index_by(&:id)
+      source = items.fetch(job.source_id) { raise Unavailable }
+      folder = items.fetch(job.output_folder_id) { raise Unavailable }
+      raise Unavailable unless source.file? && folder.directory? && segments.any?
+
+      identity = [ source, folder ].map { |item| item.attributes.slice("id", "parent_id", "name", "extension", "updated_at") }
+      records = segments.map do |segment|
+        item = items.fetch(segment.drive_item_id) { raise Unavailable }
+        analysis = analyses[segment.id]
+        unless item.file? && item.extension == "mp3" && item.parent_id == folder.id &&
+            analysis&.transcription_state == "succeeded" && item.file_hash == analysis.source_sha256 &&
+            !analysis.invalid_browser_transcript? &&
+            (analysis.transcription.blank? || analysis.summary_state == "succeeded" ||
+              (job.two_stage_collection? && analysis.summary_state == "queued" &&
+                analysis.ai_audio_analysis_usages.exists?(operation: "summary", state: "reserved")))
+          raise Unavailable
+        end
+
+        identity << [ item.id, item.name, item.updated_at, analysis.updated_at, item.file_hash ]
+        {
+          id: segment.id, position: segment.position, start_ms: segment.start_ms, end_ms: segment.end_ms,
+          filename: item.filename, raw: analysis.transcription.to_s,
+          corrected: analysis.summary&.fetch("corrected_transcription", nil),
+          formatted: analysis.summary&.fetch("summary", nil),
+          proposed_filename: analysis.summary&.fetch("filename_title", nil),
+          entities: analysis.summary&.fetch("entities", []) || []
+        }
+      end
+      input = {
+        source_filename: source.filename, folder_name: folder.name, items: records,
+        snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
+      }
+      input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
+      { input: input, source: source, folder: folder, analyses: analyses, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    def save_organized_analysis!(analysis, edit)
+      return if analysis.transcription.blank?
+
+      summary = edit.fetch("summary")
+      formatted = edit.fetch("formatted")
+      corrected = edit["text"].presence || analysis.summary&.fetch("corrected_transcription", nil) || analysis.transcription
+      unless summary.is_a?(String) && summary.present? && summary.length <= 4000 &&
+          formatted.is_a?(String) && formatted.present? && formatted.length <= 18_000
+        raise InvalidOutput
+      end
+
+      usage = analysis.ai_audio_analysis_usages.find_by(operation: "summary", state: "reserved")
+      raise Unavailable unless usage || analysis.summary_state == "succeeded"
+
+      analysis.update!(summary_state: "succeeded", summary_model: UsageBudget::SUMMARY_MODEL, error_code: nil,
+        summarized_at: Time.current, summary: { summary: summary, formatted_transcription: formatted,
+          corrected_transcription: corrected, correction_status: "applied", filename_title: edit["title"],
+          category: edit["category"].to_s.first(120), keywords: review_terms(edit["keywords"]),
+          entities: review_terms(edit["entities"]) })
+      usage&.update!(state: "consumed")
+      AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: UsageBudget::SUMMARY_MODEL,
+        request_count: usage&.request_count, collection_pipeline: "two_stage")
+    end
+
+    def review_terms(terms)
+      Array(terms).grep(String).first(30).map { |term| term.first(120) }
+    end
+
+    def destination_candidates(job, selected: nil)
+      return [] unless job.processing_options["routing"] && job.destination_id
+
+      target = selected ? "WHERE id = #{Integer(selected)}" : ""
+      self.class.connection.select_all(<<~SQL).to_a
+        WITH RECURSIVE folders(id, path, depth, visited) AS (
+          SELECT id, ''::text, 0, ARRAY[id]
+          FROM drive_items
+          WHERE id = #{job.destination_id} AND organization_id = #{job.organization_id}
+            AND item_type = 1 AND deleted_at IS NULL AND purged_at IS NULL
+          UNION ALL
+          SELECT child.id, LEFT(CONCAT_WS(' / ', NULLIF(folders.path, ''), child.name), 350),
+                 folders.depth + 1, folders.visited || child.id
+          FROM folders JOIN drive_items AS child ON child.parent_id = folders.id
+          WHERE child.organization_id = #{job.organization_id} AND child.item_type = 1
+            AND child.deleted_at IS NULL AND child.purged_at IS NULL
+            AND child.id <> #{job.output_folder_id} AND NOT child.id = ANY(folders.visited)
+            AND folders.depth < 8
+        )
+        SELECT id, path FROM (SELECT id, path FROM folders WHERE depth > 0) AS candidates
+        #{target}
+        ORDER BY path, id LIMIT 100
+      SQL
+    end
+
+    def available_folder_name(siblings, name)
+      candidate = name
+      index = 1
+      while siblings.exists?(name: candidate)
+        suffix = " (#{index})"
+        candidate = name.truncate_bytes(240 - suffix.bytesize, omission: "").rstrip + suffix
+        index += 1
+      end
+      candidate
+    end
+
+    def valid_name!(name)
+      unless name.is_a?(String) && name.valid_encoding? && name == name.strip &&
+          name.bytesize.between?(1, 240) && !%w[. ..].include?(name) &&
+          !name.match?(/[<>:"\/\\|?*\p{Cc}\p{Cf}]/)
+        raise InvalidOutput
+      end
+
+      name
+    end
+
+    def numbered_name(position, title)
+      format("%03d-%s", position, valid_name!(title))
+    end
+  end
+end
