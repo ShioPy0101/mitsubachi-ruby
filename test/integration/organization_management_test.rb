@@ -26,6 +26,7 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
 
     get "/api/v1/organization_management/organizations/#{@other.id}/operation_logs"
     assert_response :not_found
+    assert_equal "指定されたリソースが見つかりません", response.parsed_body.dig("error", "message")
     @membership.suspended!
     get @path
     assert_response :not_found

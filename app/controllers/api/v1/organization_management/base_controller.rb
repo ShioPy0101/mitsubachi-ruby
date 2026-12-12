@@ -4,6 +4,10 @@ class Api::V1::OrganizationManagement::BaseController < ApplicationController
   before_action :authenticate_user!
   before_action :authorize_managed_organization!
 
+  rescue_from ActiveRecord::RecordNotFound do
+    render_not_found
+  end
+
   private
 
   def managed_memberships
