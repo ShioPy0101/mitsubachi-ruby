@@ -53,8 +53,9 @@ module AiMaterials
     end
 
     def self.permits?(job, operation)
+      return false unless job.organization.ai_material_tenant_setting&.materials_allowed?
+
       current = self.for(job.organization)
-      return false unless current.fetch("enabled")
 
       # 既存の手動解析ジョブには方式のスナップショットがない。保存済み素材の操作は維持する。
       options = job.processing_options

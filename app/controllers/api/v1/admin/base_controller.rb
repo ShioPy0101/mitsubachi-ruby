@@ -1,14 +1,10 @@
-class Api::V1::Admin::BaseController < ApplicationController
-  before_action :authenticate_user!
-  before_action :require_system_admin!
+class Api::V1::Admin::BaseController < Api::V1::SystemAdmin::BaseController
+  include ManagementPagination
   before_action :set_current_organization, if: :organization_path_scope?
 
   rescue_from ActiveRecord::RecordInvalid, with: :render_record_invalid
 
   private
-
-  MAX_PER_PAGE = 100
-  DEFAULT_PER_PAGE = 20
 
   def scoped_organizations
     Organization.all
@@ -42,35 +38,8 @@ class Api::V1::Admin::BaseController < ApplicationController
     DriveItemAccessLog.all
   end
 
-  def paginate(scope)
-    page = positive_integer(params[:page], 1)
-    per_page = [ positive_integer(params[:per_page], DEFAULT_PER_PAGE), MAX_PER_PAGE ].min
-    total_count = scope.count
-    total_pages = total_count.zero? ? 1 : (total_count.to_f / per_page).ceil
-
-    [
-      scope.offset((page - 1) * per_page).limit(per_page),
-      {
-        current_page: page,
-        per_page: per_page,
-        total_pages: total_pages,
-        total_count: total_count
-      }
-    ]
-  end
-
-  def positive_integer(value, default)
-    integer = value.to_i
-    integer.positive? ? integer : default
-  end
-
   def sort_direction
     params[:direction].to_s.downcase == "asc" ? :asc : :desc
-  end
-
-  def render_collection(scope, serializer)
-    records, meta = paginate(scope)
-    render json: { data: records.map { |record| serializer.call(record) }, meta: meta }
   end
 
   def render_error(code, message, status, details: nil)

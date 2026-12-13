@@ -9,6 +9,7 @@ class Api::V1::DriveItemsController < ApplicationController
 
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
+  before_action :require_drive_organization!
   before_action :set_active_drive_item, only: %i[show ai_analysis update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]

@@ -14,7 +14,10 @@ class Api::V1::ExternalSharesController < ApplicationController
 
   def create
     attributes = external_share_params.to_h.symbolize_keys
-    result = ExternalShares::CreateService.new(user: current_user, organization: organization_for_create(attributes), params: attributes).call
+    organization = organization_for_create(attributes)
+    return render_not_found unless organization
+
+    result = ExternalShares::CreateService.new(user: current_user, organization: organization, params: attributes).call
     unless result.success?
       render_api_error(error_code_for_status(result.status), result.error_message, status: result.status)
       return
@@ -66,7 +69,9 @@ class Api::V1::ExternalSharesController < ApplicationController
     return current_organization.external_shares.where(created_by_user: current_user) if organization_path_scope?
     return ExternalShare.all if current_user.system_admin?
 
-    current_user.created_external_shares
+    current_user.created_external_shares.where.not(
+      organization_id: current_user.organization_memberships.where.not(status: :active).select(:organization_id)
+    )
   end
 
   def external_share_params
@@ -85,7 +90,7 @@ class Api::V1::ExternalSharesController < ApplicationController
     return current_organization if organization_path_scope?
 
     drive_item_ids = Array(attributes[:drive_item_ids]).reject(&:blank?).map(&:to_i).uniq
-    return current_organization if drive_item_ids.empty?
+    return legacy_share_organization if drive_item_ids.empty?
 
     scope = DriveItem.active.where(id: drive_item_ids)
     unless current_user.system_admin?
@@ -94,9 +99,13 @@ class Api::V1::ExternalSharesController < ApplicationController
 
     matched_items = scope.select(:id, :organization_id).to_a
     organization_ids = matched_items.map(&:organization_id).uniq
-    return current_organization unless matched_items.size == drive_item_ids.size && organization_ids.one?
+    return legacy_share_organization unless matched_items.size == drive_item_ids.size && organization_ids.one?
 
     Organization.find(organization_ids.first)
+  end
+
+  def legacy_share_organization
+    current_organization if drive_organization_available?(current_organization)
   end
 
   def external_share_json(external_share, include_items: false)

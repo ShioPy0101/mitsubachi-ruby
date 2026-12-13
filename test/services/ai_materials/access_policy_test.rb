@@ -21,12 +21,16 @@ module AiMaterials
       assert_not policy(other).allowed?(:upload)
     end
 
-    test "解析を停止してもアップロードと分割は許可する" do
+    test "旧停止フラグが付いた組織は明示的に再許可するまで利用できない" do
       @tenant_settings.update!(analysis_paused: true)
 
       assert_not policy(@organization.reload).allowed?(:analyze)
-      assert policy(@organization).allowed?(:upload)
-      assert policy(@organization).allowed?(:split)
+      assert_not policy(@organization).allowed?(:upload)
+      assert_not policy(@organization).allowed?(:split)
+
+      @tenant_settings.update!(materials_allowed: true)
+      assert policy(@organization.reload).allowed?(:upload)
+      assert policy(@organization).allowed?(:analyze)
     end
 
     test "無効な設定や停止中の所属では操作を拒否する" do

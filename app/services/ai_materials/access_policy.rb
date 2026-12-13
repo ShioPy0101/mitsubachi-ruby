@@ -10,13 +10,13 @@ module AiMaterials
     end
 
     def allowed?(operation)
-      return false unless options.fetch("enabled") && settings&.enabled?
+      return false unless @organization.ai_material_tenant_setting&.materials_allowed? && settings&.enabled?
 
       case operation
       when :view then true
       when :upload then settings.can_upload?
       when :split then settings.can_split?
-      when :analyze then settings.can_analyze? && !@organization.ai_material_tenant_setting&.analysis_paused?
+      when :analyze then settings.can_analyze?
       else false
       end
     end

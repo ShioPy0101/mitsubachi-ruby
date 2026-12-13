@@ -21,6 +21,16 @@ class GroupsControllerTest < ActionDispatch::IntegrationTest
     assert_not_includes response.body, users(:two).display_name
   end
 
+  test "the group summary counts the same active memberships as the member list" do
+    OrganizationMembership.create!(organization: @organization, user: users(:two), status: :suspended)
+    sign_in @user
+    get api_v1_organization_group_url(@organization)
+    assert_response :ok
+    data = response.parsed_body.fetch("data")
+    assert_equal 1, data.fetch("member_count")
+    assert_equal [ @user.id ], data.fetch("members").pluck("id")
+  end
+
   test "member cannot update group" do
     sign_in @user
 
