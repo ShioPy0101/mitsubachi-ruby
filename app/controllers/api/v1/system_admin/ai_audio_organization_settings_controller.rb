@@ -15,6 +15,10 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
     if body.key?("processing_options") && !options.is_a?(Hash)
       raise AiMaterials::ProcessingOptions::Invalid
     end
+    allowed = body["materials_allowed"]
+    raise AiMaterials::ProcessingOptions::Invalid if body.key?("materials_allowed") && ![ true, false ].include?(allowed)
+
+    # 既存の Front からの更新を段階的なデプロイ中も受け付ける。
     audio_only = body["audio_only_uploads"]
     raise AiMaterials::ProcessingOptions::Invalid if body.key?("audio_only_uploads") && ![ true, false ].include?(audio_only)
     settings = AiMaterials::UsageBudget.settings_input(params[:limits])
@@ -25,14 +29,20 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
     end
     current_organization.with_lock do
       changes = {}
-      if options || settings.any?
+      if options || settings.any? || !allowed.nil?
         if options
           current = AiMaterials::ProcessingOptions.for(current_organization)
           options = AiMaterials::ProcessingOptions.validate!(current.merge(options))
         end
         record = current_organization.ai_material_tenant_setting || current_organization.build_ai_material_tenant_setting
-        record.update!(options ? settings.merge("processing_options" => options) : settings)
-        changes.merge!(record.previous_changes.slice("processing_options", *settings.keys))
+        previously_allowed = record.materials_allowed?
+        record.assign_attributes(options ? settings.merge("processing_options" => options) : settings)
+        record.materials_allowed = allowed unless allowed.nil?
+        record.save!
+        changes.merge!(record.previous_changes.slice("processing_options", "analysis_paused", *settings.keys))
+        if record.materials_allowed? != previously_allowed
+          changes["materials_allowed"] = [ previously_allowed, record.materials_allowed? ]
+        end
       end
       unless audio_only.nil?
         current_organization.update!(audio_only_uploads: audio_only)
@@ -50,6 +60,7 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
 
   def settings_json
     {
+      materials_allowed: current_organization.ai_material_tenant_setting&.materials_allowed? || false,
       analysis_paused: current_organization.ai_material_tenant_setting&.analysis_paused? || false,
       audio_only_uploads: current_organization.audio_only_uploads?,
       processing_options: AiMaterials::ProcessingOptions.for(current_organization),

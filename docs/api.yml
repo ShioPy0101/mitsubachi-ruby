@@ -2466,6 +2466,38 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/upload_policy:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationUploadPolicy
+      summary: Read the file format policy for ordinary uploads.
+      responses:
+        "200": { description: Organization upload policy. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/organizations/{organization_id}/upload_policy:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readSystemOrganizationUploadPolicy
+      responses:
+        "200": { description: Organization upload policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateSystemOrganizationUploadPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [audio_only_uploads]
+              properties:
+                audio_only_uploads: { type: boolean }
+      responses:
+        "200": { description: Saved upload policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid upload policy. }
   /api/v1/organizations/{organization_id}/audio_preferences:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2494,12 +2526,13 @@ paths:
             schema:
               type: object
               properties:
-                audio_only_uploads: { type: boolean, description: Restrict ordinary uploads to MP3, WAV, and FLAC. }
-                analysis_paused: { type: boolean, description: Pause AI analysis for the organization. }
+                materials_allowed: { type: boolean, description: Allow audio organizing for eligible memberships. }
+                audio_only_uploads: { type: boolean, deprecated: true }
+                analysis_paused: { type: boolean, deprecated: true }
                 processing_options:
                   type: object
                   properties:
-                    enabled: { type: boolean }
+                    enabled: { type: boolean, deprecated: true }
                     detection: { type: string, enum: [silence, browser_vad] }
                     transcription: { type: string, enum: [none, browser, cloud] }
                     gemini: { type: boolean }

@@ -48,6 +48,82 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "利用許可と所属権限が揃った組織だけで Drive の素材整理を提供する" do
+    admin = users(:two)
+    admin.update!(role: :system_admin)
+    system_path = "/api/v1/system_admin/organizations/#{@organization.id}"
+    prefs_path = "#{@base_path}/audio_preferences"
+    member_path = "#{system_path}/members/#{@member.id}/ai_material_settings"
+
+    sign_in_with_magic_link(admin)
+    patch "#{system_path}/ai_audio_settings", params: {
+      materials_allowed: true, processing_options: { transcription: "cloud", gemini: true }
+    }, as: :json
+    assert_response :ok
+    assert response.parsed_body.dig("data", "materials_allowed")
+
+    get prefs_path
+    assert_response :ok
+    assert_nil response.parsed_body.dig("data", "audio_organizing")
+    assert_equal false, response.parsed_body.dig("data", "ai_materials", "upload")
+
+    patch member_path, params: { enabled: true, can_upload: true, can_split: true, can_analyze: true }, as: :json
+    assert_response :ok
+
+    %i[member organization_admin].each do |role|
+      @membership.update!(role: role)
+      sign_in_with_magic_link(@member)
+      get prefs_path
+      assert_response :ok
+      assert response.parsed_body.dig("data", "ai_materials", "upload")
+      assert_equal "cloud", response.parsed_body.dig("data", "audio_organizing", "transcription")
+      get "/api/v1/organizations/#{organizations(:two).id}/audio_preferences"
+      assert_response :not_found
+    end
+
+    sign_in_with_magic_link(admin)
+    patch "#{system_path}/ai_audio_settings", params: { materials_allowed: false }, as: :json
+    assert_response :ok
+    assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
+    get member_path
+    assert_response :ok
+    assert response.parsed_body.dig("data", "permissions", "can_upload")
+
+    sign_in_with_magic_link(@member)
+    get prefs_path
+    assert_response :ok
+    assert_nil response.parsed_body.dig("data", "audio_organizing")
+    assert_equal false, response.parsed_body.dig("data", "ai_materials", "upload")
+    post "#{@base_path}/ai_audio_uploads"
+    assert_response :forbidden
+
+    sign_in_with_magic_link(admin)
+    patch "#{system_path}/ai_audio_settings", params: { materials_allowed: true }, as: :json
+    assert_response :ok
+    sign_in_with_magic_link(@member)
+    get prefs_path
+    assert_response :ok
+    assert_equal "cloud", response.parsed_body.dig("data", "audio_organizing", "transcription")
+  end
+
+  test "アップロードポリシーは組織のAI許可と別に変更する" do
+    admin = users(:two)
+    admin.update!(role: :system_admin)
+    path = "/api/v1/system_admin/organizations/#{@organization.id}/upload_policy"
+    sign_in_with_magic_link(admin)
+    patch path, params: { audio_only_uploads: true }, as: :json
+    assert_response :ok
+    assert response.parsed_body.dig("data", "audio_only_uploads")
+    assert_nil @organization.reload.ai_material_tenant_setting
+    assert @organization.operation_logs.exists?(operation_type: "organization.upload_policy_updated")
+    sign_in_with_magic_link(@member)
+    get "#{@base_path}/upload_policy"
+    assert_response :ok
+    assert response.parsed_body.dig("data", "audio_only_uploads")
+    patch path, params: { audio_only_uploads: false }, as: :json
+    assert_response :forbidden
+  end
+
   test "通常の音声限定アップロードはAI有効化とは独立し、拡張子の偽装を拒否する" do
     sign_in_with_magic_link(@member)
     @organization.update!(audio_only_uploads: true)

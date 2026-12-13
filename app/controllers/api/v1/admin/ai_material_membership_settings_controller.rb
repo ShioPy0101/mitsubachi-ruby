@@ -1,6 +1,6 @@
 class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::BaseController
   FIELDS = %i[enabled can_upload can_split can_analyze].freeze
-  before_action :require_ai_provision!
+  before_action :set_available_permissions
 
   def show
     settings = membership.ai_material_membership_setting
@@ -35,12 +35,10 @@ class Api::V1::Admin::AiMaterialMembershipSettingsController < Api::V1::Admin::B
 
   private
 
-  def require_ai_provision!
+  def set_available_permissions
     options = AiMaterials::ProcessingOptions.for(current_organization)
-    @available = { enabled: options["enabled"], can_upload: options["enabled"], can_split: options["enabled"], can_analyze: options["transcription"] != "none" }
-    return if options["enabled"]
-
-    render_api_error(:forbidden, "組織にAI素材管理が提供されていません", status: :forbidden)
+    allowed = current_organization.ai_material_tenant_setting&.materials_allowed? || false
+    @available = { enabled: allowed, can_upload: allowed, can_split: allowed, can_analyze: allowed && options["transcription"] != "none" }
   end
 
   def membership

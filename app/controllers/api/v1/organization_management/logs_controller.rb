@@ -1,7 +1,7 @@
 class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationManagement::BaseController
   # 認証・アカウント・招待・AI 基盤の履歴はシステム管理のみに公開する。
   OPERATIONS = %w[
-    organization.settings_updated organization.membership_created organization.membership_updated
+    organization.settings_updated organization.upload_policy_updated organization.membership_created organization.membership_updated
     drive_item.created drive_item.updated drive_item.moved drive_item.deleted drive_item.restored
     drive_item.purged drive_item.bulk_moved drive_item.bulk_deleted drive_item.bulk_restored
     drive_item.bulk_purged drive_item.replaced_from_trash drive_item.download_folder
