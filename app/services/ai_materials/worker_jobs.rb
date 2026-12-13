@@ -14,8 +14,10 @@ module AiMaterials
 
     def claim
       BrowserRun.expire_stale!
-      AiAudioJob.where(state: "running", lease_expires_at: ...Time.current)
-        .update_all(state: "failed", error_code: "worker_timeout", lease_token: nil, lease_expires_at: nil, updated_at: Time.current)
+      AiAudioJob.transaction do
+        AiAudioJob.where(state: "running", lease_expires_at: ...Time.current)
+          .order(:id).limit(20).lock("FOR UPDATE SKIP LOCKED").each { |job| fail_split!(job, "worker_timeout") }
+      end
       10.times do
         result = AiAudioJob.transaction do
           job = AiAudioJob.ready_to_split.order(:id).lock("FOR UPDATE SKIP LOCKED").first
@@ -25,7 +27,7 @@ module AiMaterials
             source, = authorized_items!(job)
             source_path = AudioSource.path!(source)
           rescue ActiveRecord::RecordNotFound, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid, NotAuthorized
-            job.update!(state: "failed", error_code: "source_unavailable")
+            fail_split!(job, "source_unavailable")
             next
           end
           job.update!(state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
@@ -81,13 +83,18 @@ module AiMaterials
       job = AiAudioJob.find(job_id)
       job.with_lock do
         verify_lease!(job, token)
-        job.update!(state: "failed", error_code: "split_failed", lease_token: nil, lease_expires_at: nil)
-        AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
-          audio_job_id: job.id, event: "failed", operation: "split", details: { reason: "split_failed" })
+        fail_split!(job, "split_failed")
       end
     end
 
     private
+
+    def fail_split!(job, reason)
+      job.update!(state: "failed", error_code: reason, lease_token: nil, lease_expires_at: nil)
+      AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
+        audio_job_id: job.id, event: "failed", operation: "split",
+        details: { reason: reason, stage: job.split_stage }.compact)
+    end
 
     def create_output_folder!(job, source, destination)
       job.organization.drive_items.create!(
