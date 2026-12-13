@@ -10,7 +10,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
   before_action :require_drive_organization!
-  before_action :set_active_drive_item, only: %i[show ai_analysis update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -290,6 +290,14 @@ class Api::V1::DriveItemsController < ApplicationController
       .find_by(drive_item: @drive_item)
     text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
     render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
+  end
+
+  def audio_split_relations
+    response.headers["Cache-Control"] = "private, no-store"
+    page = (Integer(params[:page], exception: false) || 1).clamp(1, 1000)
+    relations = DriveItems::AudioSplitRelations.new(organization: current_organization,
+      visible_items: drive_item_query.active)
+    render json: { data: relations.for(@drive_item, page: page) }
   end
 
   def update
