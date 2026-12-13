@@ -157,6 +157,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
     end
 
     render json: { data: job.status_json }, status: :accepted
+  rescue AiMaterials::UsageBudget::Limit
+    render_api_error(:analysis_limit, "AI利用上限に達しました", status: :too_many_requests)
+  rescue AiMaterials::SegmentAnalyses::Rejected => error
+    render_api_error(:analysis_rejected, error.message, status: :unprocessable_content)
   end
 
   def complete_browser_vad
