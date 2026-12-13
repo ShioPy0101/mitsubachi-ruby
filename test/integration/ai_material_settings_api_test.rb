@@ -182,5 +182,4 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     response = Rack::MockRequest.new(rack_app).get(path)
     assert_equal 404, response.status
   end
-
 end
