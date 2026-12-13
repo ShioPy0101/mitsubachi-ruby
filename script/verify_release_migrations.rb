@@ -131,6 +131,25 @@ module ReleaseMigrationVerification
     end
   end
 
+  def self.verify_interrupted!(database, root, shas, before)
+    # 2本目の CREATE TABLE を意図的に競合させ、直前の DDL と適用履歴を確認する。
+    pg(database) { |db| db.exec("CREATE TABLE ai_audio_segments (id bigint PRIMARY KEY)") }
+    begin
+      migrate(database, "interrupted_release", :release, root, shas)
+      raise "Expected second migration to fail"
+    rescue StandardError => error
+      assert!(error.full_message.include?("PG::DuplicateTable"), "Unexpected migration failure: #{error.message}")
+    end
+    pg(database) do |db|
+      versions = db.exec("SELECT version FROM schema_migrations WHERE version LIKE '202612%' ORDER BY version").column_values(0)
+      assert!(versions == [ "20261206001500" ], "Interrupted migration marked an incomplete version as applied")
+      rolled_back = db.exec("SELECT to_regclass('public.ai_audio_jobs') IS NULL").getvalue(0, 0)
+      assert!(rolled_back == "t", "Interrupted migration left a partially created jobs table")
+    end
+    verify_preserved(before, snapshot(database), "interrupted release")
+    puts "Interrupted migration verified: previously committed version preserved, failed version rolled back."
+  end
+
   def self.verify!(root, admin)
     prefix = "mit_migration_#{SecureRandom.hex(4)}"
     shas = PATHS.transform_values { |ref| git("rev-parse", "--verify", "#{ref}^{commit}").strip }
@@ -152,6 +171,7 @@ module ReleaseMigrationVerification
     end
     recovery = restore.call("recovery")
     puts "Verified main backup restore (#{recovery})"
+    verify_interrupted!(restore.call("interrupted"), root, shas, before)
 
     release = restore.call("via_release")
     migrate(release, "release", :release, root, shas)
