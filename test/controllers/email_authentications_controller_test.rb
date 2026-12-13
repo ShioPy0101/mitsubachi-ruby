@@ -26,6 +26,40 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     assert_response :bad_request
   end
 
+  test "invite checks report validation errors without consuming or reserving the invite" do
+    invite = OrganizationInvite.create!(organization: organizations(:one), code: "precheck-fixture", expires_at: 1.day.from_now)
+    assert_no_difference [ "EmailAuthentication.count", "OrganizationMembership.count", "User.count" ] do
+      2.times do
+        post "/api/v1/auth/invitations/check", params: { invite_code: invite.code }, as: :json
+        assert_response :no_content
+      end
+    end
+    assert_nil invite.reload.used_at
+    assert_nil invite.stand_by_at
+    invite.update!(expires_at: 1.minute.ago)
+    post "/api/v1/auth/invitations/check", params: { invite_code: invite.code }, as: :json
+    assert_auth_error "招待リンクの有効期限が切れています", code: :invitation_expired
+    invite.update!(used_at: Time.current)
+    post "/api/v1/auth/invitations/check", params: { invite_code: invite.code }, as: :json
+    assert_auth_error "この招待コードは既に使用されています", code: :invitation_consumed
+    post "/api/v1/auth/invitations/check", params: { invite_code: "unknown-fixture" }, as: :json
+    assert_auth_error "招待コードが正しくありません", code: :invalid_invitation
+  end
+
+  test "registration leaves a revoked or email-restricted invite unused" do
+    invite = OrganizationInvite.create!(organization: organizations(:one), code: "email-fixture",
+      email: "invited@example.com", expires_at: 1.day.from_now)
+    assert_no_difference "EmailAuthentication.count" do
+      post api_v1_auth_create_url, params: { email: "other@example.com", invite_code: invite.code }
+      assert_auth_error "招待されたメールアドレスを入力してください", code: :invitation_email_mismatch
+      invite.update!(revoked_at: Time.current)
+      post api_v1_auth_create_url, params: { email: invite.email, invite_code: invite.code }
+      assert_auth_error "この招待は取り消されています", code: :invitation_revoked
+    end
+    assert_nil invite.reload.used_at
+    assert_nil invite.stand_by_at
+  end
+
   test "should require params for verify" do
     post api_v1_auth_verify_url
     assert_response :bad_request

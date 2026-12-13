@@ -43,6 +43,11 @@ module Auth
       build_login_request!(email:)
     end
 
+    def check_registration_invite!(code)
+      invite = OrganizationInvite.find_by(code: code) if code.is_a?(String) && code.bytesize <= 128
+      validate_invite_for_registration!(invite, Time.current)
+    end
+
     def verify(raw_token, expected_purpose: nil)
       raise Failure.new("token は必須です", :bad_request) if raw_token.blank?
 
@@ -62,6 +67,7 @@ module Auth
       ActiveRecord::Base.transaction do
         invite = OrganizationInvite.lock.find_by(code: invite_code)
         validate_invite_for_registration!(invite, now)
+        validate_invite_email!(invite, email)
         existing_user = find_user_by_email(email)
         existing_user&.lock!
         validate_user_for_registration!(existing_user, invite)
@@ -140,6 +146,9 @@ module Auth
       authentication = nil
 
       ActiveRecord::Base.transaction do
+        # Registration requests also take the invite lock before replacing its pending links.
+        pending = EmailAuthentication.find_by(token: hashed_token)
+        OrganizationInvite.lock.find(pending.organization_invite_id) if pending&.registration? && pending.organization_invite_id
         authentication = EmailAuthentication.lock.find_by(token: hashed_token)
         validate_authentication!(authentication, now)
         validate_authentication_purpose!(authentication, expected_purpose) if expected_purpose.present?
@@ -183,10 +192,21 @@ module Auth
     end
 
     def validate_invite_for_registration!(invite, now)
-      raise Failure.new("invite_code が正しくありません", :unauthorized) if invite.nil?
+      validate_invite_available!(invite, now)
+      raise Failure.new("この招待コードでは登録手続きが進行中です", :conflict, code: :registration_in_progress) if invite_stand_by_active?(invite, now)
+    end
+
+    def validate_invite_available!(invite, now)
+      raise Failure.new("招待コードが正しくありません", :unauthorized, code: :invalid_invitation) if invite.nil?
+      raise Failure.new("この招待は取り消されています", :unauthorized, code: :invitation_revoked) if invite.revoked?
+      raise Failure.new("この招待コードは既に使用されています", :unauthorized, code: :invitation_consumed) if invite.accepted?
       raise Failure.new("招待リンクの有効期限が切れています", :unauthorized, code: :invitation_expired) if invite.expires_at <= now
-      raise Failure.new("この invite_code は既に使用されています", :unauthorized) if invite.used_at.present?
-      raise Failure.new("この invite_code は現在検証中です", :conflict) if invite_stand_by_active?(invite, now)
+    end
+
+    def validate_invite_email!(invite, email)
+      return if invite.email.blank? || invite.email == email
+
+      raise Failure.new("招待されたメールアドレスを入力してください", :unauthorized, code: :invitation_email_mismatch)
     end
 
     def validate_user_for_registration!(user, invite)
@@ -244,8 +264,8 @@ module Auth
     end
 
     def validate_invite_for_verification!(invite, user, now)
-      raise Failure.new("この invite_code は既に使用されています", :unauthorized) if invite.used_at.present?
-      raise Failure.new("招待リンクの有効期限が切れています", :unauthorized, code: :invitation_expired) if invite.expires_at <= now
+      validate_invite_available!(invite, now)
+      validate_invite_email!(invite, self.class.normalize_email(user.email))
       raise Failure.new("このユーザーは stand-by ではありません", :unauthorized) if invite.stand_by_user_id != user.id
       raise Failure.new("この invite_code は現在検証中ではありません", :unauthorized) unless invite_stand_by_active?(invite, now)
     end

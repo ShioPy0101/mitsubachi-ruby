@@ -205,6 +205,8 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     invite = OrganizationInvite.find(data.fetch("id"))
     assert_equal @other_organization, invite.organization
     assert_equal invite.code, data.fetch("code")
+    log = OperationLog.find_by!(operation_type: "organization.invitation_created", target_id: invite.id)
+    refute_includes log.change_set.to_json, invite.code
     assert invite.expires_at.present?
   end
 
