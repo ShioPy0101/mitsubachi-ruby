@@ -628,6 +628,47 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
   end
 
+  test "全体補正の再試行は予約上限を確認し失敗時に全体の状態も戻す" do
+    connection = ApplicationRecord.connection
+    connection.execute(<<~SQL)
+      CREATE TEMP TABLE ai_audio_collection_reviews (audio_job_id bigint PRIMARY KEY, state text);
+      CREATE FUNCTION public.retry_ai_audio_collection_review(job_id bigint) RETURNS boolean LANGUAGE sql AS $$
+        WITH changed AS (UPDATE ai_audio_collection_reviews SET state='waiting'
+          WHERE audio_job_id=job_id AND state='failed' RETURNING 1)
+        SELECT EXISTS (SELECT 1 FROM changed)
+      $$;
+    SQL
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    settings = @organization.ai_material_tenant_setting
+    settings.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" },
+      summary_daily_requests: 1)
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser", "collection_pipeline" => "two_stage" })
+    analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "テスト原文",
+      summary_state: "failed", error_code: "collection_review_failed")
+    analysis.with_lock { AiMaterials::UsageBudget.new.reserve!(analysis, "summary").update!(state: "unknown") }
+    connection.execute("INSERT INTO ai_audio_collection_reviews VALUES (#{job.id}, 'failed')")
+
+    post "#{@path}/#{job.id}/retry_collection_review"
+    assert_response :too_many_requests
+    assert_equal "failed", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
+    assert_equal "failed", analysis.reload.summary_state
+    assert_equal [ "unknown" ], analysis.ai_audio_analysis_usages.pluck(:state)
+
+    settings.update!(summary_daily_requests: 2)
+    before = analysis.updated_at
+    # The response renders collection status and therefore needs the same fields as the real table.
+    connection.execute("ALTER TABLE ai_audio_collection_reviews ADD COLUMN error_code text")
+    post "#{@path}/#{job.id}/retry_collection_review"
+    assert_response :accepted
+    assert_equal "waiting", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
+    assert_equal "queued", analysis.reload.summary_state
+    assert_equal before, analysis.updated_at
+    assert_equal %w[reserved unknown], analysis.ai_audio_analysis_usages.order(:state).pluck(:state)
+  end
+
   test "個別補正を適用できなかった場合も保存した原文で全体補正へ進める" do
     migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
       Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")

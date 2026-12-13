@@ -44,7 +44,28 @@ module AiMaterials
     end
 
     def self.retry(job)
-      available? && connection.select_value("SELECT retry_ai_audio_collection_review($1)", "Retry AI collection review", [ job_id_bind(job.id) ]) == true
+      return false unless available?
+
+      job.with_lock do
+        next false unless connection.select_value("SELECT retry_ai_audio_collection_review($1)", "Retry AI collection review", [ job_id_bind(job.id) ]) == true
+
+        if job.two_stage_collection?
+          analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id),
+            summary_state: "failed", error_code: "collection_review_failed").order(:id).lock
+          analyses.each do |analysis|
+            next unless analysis.transcription_state == "succeeded" && analysis.transcription.present?
+
+            if analysis.ai_audio_analysis_usages.where(operation: "summary").where.not(state: "released").count >= SegmentAnalyses::MAX_ATTEMPTS
+              raise SegmentAnalyses::Rejected, "解析の再試行上限に達しました"
+            end
+
+            UsageBudget.new.reserve!(analysis, "summary")
+            # Preserve the content revision used by already saved collection checkpoints.
+            analysis.update_columns(summary_state: "queued", error_code: nil)
+          end
+        end
+        true
+      end
     end
 
     def self.available?
