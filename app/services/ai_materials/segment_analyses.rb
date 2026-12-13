@@ -41,6 +41,7 @@ module AiMaterials
       with_analysis(segment) do |analysis|
         unless AnalysisAccess.allowed?(job.organization_membership, "transcription")
           analysis.update!(transcription_state: "failed", error_code: "source_unavailable")
+          AnalysisLog.record(analysis, "failed", "transcription", reason: "source_unavailable")
           next
         end
         begin
