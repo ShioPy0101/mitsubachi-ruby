@@ -65,9 +65,10 @@ class ApplicationController < ActionController::API
     request.path_parameters[:organization_id].present?
   end
 
-  def require_organization_admin!
+  def require_system_admin!
     return if current_user&.system_admin?
-    raise ActiveRecord::RecordNotFound unless current_membership&.organization_admin?
+
+    render_api_error(:forbidden, "この操作を実行する権限がありません", status: :forbidden)
   end
 
   def create_authenticated_session!(user)
