@@ -342,6 +342,25 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  %w[gateway_settings_unavailable meter_unavailable inference_paused].each do |failure_code|
+    test "Gatewayの運用障害 #{failure_code} を監査に保持する" do
+      @membership.ai_material_membership_setting.update!(can_analyze: true)
+      segment = create_analysis_segment!
+      segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+        transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
+      post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+      assert_response :accepted
+      worker = AiMaterials::AnalysisWorker.new
+      job = worker.claim
+      worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+        "failure_source" => "gateway", "failure_code" => failure_code, "gateway_status" => 503
+      })
+      details = AiAuditEvent.find_by!(analysis_id: job[:id], event: "failed").details
+      assert_equal failure_code, details.fetch("failure_code")
+      assert_equal 503, details.fetch("gateway_status")
+    end
+  end
+
   test "開発用Gatewayの上限値と拒否理由をシステム監査に表示する" do
     @membership.ai_material_membership_setting.update!(can_analyze: true)
     @membership.update!(role: :organization_admin)
