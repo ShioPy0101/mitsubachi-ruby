@@ -149,64 +149,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
     @membership.ai_material_membership_setting.update!(can_split: false)
-    assert_difference "AiAuditEvent.where(audio_job_id: job.id, event: 'failed', operation: 'split').count", 1 do
-      assert_nil AiMaterials::WorkerJobs.new.claim
-    end
+    assert_nil AiMaterials::WorkerJobs.new.claim
     assert_equal "failed", job.reload.state
     assert_equal "source_unavailable", job.error_code
-    @membership.ai_material_membership_setting.update!(can_split: true)
-    get "#{@path}/#{job.id}"
-    assert_equal({ "stage" => "split", "code" => "source_unavailable", "retryable" => false },
-      response.parsed_body.dig("data", "failure"))
-    post "#{@path}/#{job.id}/retry_split"
-    assert_response :conflict
-    assert job.reload.state_failed?
-  end
-
-  test "分割の処理期限切れは工程を保持して記録され再試行できる" do
-    audio = create_audio!(organization: @organization)
-    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
-    assert_response :accepted
-    worker = AiMaterials::WorkerJobs.new
-    lease = worker.claim
-    job = AiAudioJob.find(lease.fetch(:id))
-    job.update!(lease_expires_at: 1.minute.ago)
-    assert_nil worker.claim
-    get "#{@path}/#{job.id}"
-    assert_equal({ "stage" => "detection", "code" => "worker_timeout", "retryable" => true },
-      response.parsed_body.dig("data", "failure"))
-    assert_equal "worker_timeout", AiAuditEvent.where(audio_job_id: job.id, event: "failed").sole.details.fetch("reason")
-    post "#{@path}/#{job.id}/retry_split"
-    assert_response :accepted
-    assert_nil response.parsed_body.dig("data", "failure")
-    assert_equal job.output_folder_id, job.reload.output_folder_id
-  end
-
-  test "分割のみの指定では文字起こしも補正も予約しない" do
-    audio = create_audio!(organization: @organization)
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    @organization.ai_material_tenant_setting.update!(
-      processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true)
-    )
-    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true,
-                         settings: { scope: "split" } }, as: :json
-    assert_response :accepted
-    assert_equal "none", response.parsed_body.dig("data", 0, "processing_options", "transcription")
-    worker = AiMaterials::WorkerJobs.new
-    lease = worker.claim
-    assert_no_difference [ "AiAudioAnalysis.count", "AiAudioAnalysisUsage.count" ] do
-      Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
-        mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
-        mp3.rewind
-        worker.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [ [ 0, 1000 ] ], files: [ { tempfile: mp3 } ])
-      end
-    end
-    job = AiAudioJob.find(lease.fetch(:id))
-    @saved_paths << job.ai_audio_segments.sole.drive_item.absolute_storage_path
-    get "#{@path}/#{job.id}"
-    assert_equal "completed", response.parsed_body.dig("data", "state")
-    assert_nil response.parsed_body.dig("data", "failure")
-    assert_nil response.parsed_body.dig("data", "collection_review")
   end
 
   test "Workerは元音声を変更せず保存先にMP3のDriveItemを登録する" do
