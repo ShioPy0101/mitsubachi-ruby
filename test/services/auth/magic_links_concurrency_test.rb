@@ -34,6 +34,6 @@ class MagicLinksConcurrencyTest < ActiveSupport::TestCase
     invite&.email_authentications&.delete_all
     invite&.destroy!
     registration&.user&.destroy!
-    organization&.destroy!
+    organization&.reload&.destroy!
   end
 end
