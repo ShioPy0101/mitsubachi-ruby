@@ -118,6 +118,7 @@ Rails.application.routes.draw do
             get :download
             get :stream
             get :ai_analysis
+            get :audio_split_relations
             patch :move
             post :restore_preview
             post :restore
@@ -214,6 +215,7 @@ Rails.application.routes.draw do
             get :download
             get :stream
             get :ai_analysis
+            get :audio_split_relations
             patch :move
             post :restore_preview
             post :restore
