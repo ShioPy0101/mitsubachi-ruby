@@ -59,9 +59,12 @@ Rails.application.routes.draw do
       end
 
       resources :organizations, only: [] do
+        resource :audio_preferences, only: :show, controller: :organization_audio_preferences
         resources :ai_audio_uploads, only: :create
         resources :ai_audio_jobs, only: %i[index create show] do
           post :retry_split, on: :member
+          post :complete_browser_vad, on: :member
+          resources :analyses, only: %i[index create], controller: :ai_audio_analyses
         end
         resource :group, only: %i[show update], controller: :groups
         resources :external_shares, only: %i[index show create update destroy] do
@@ -111,6 +114,7 @@ Rails.application.routes.draw do
             get :thumbnail
             get :download
             get :stream
+            get :ai_analysis
             patch :move
             post :restore_preview
             post :restore
@@ -120,7 +124,7 @@ Rails.application.routes.draw do
       end
 
       namespace :system_admin do
-        resources :ai_audit_events, only: :index, controller: "/api/v1/admin/ai_audit_events"
+        resources :ai_audit_events, only: %i[index show], controller: "/api/v1/admin/ai_audit_events"
         get "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#show"
         patch "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#update"
         get "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#show"
@@ -188,6 +192,7 @@ Rails.application.routes.draw do
             get :thumbnail
             get :download
             get :stream
+            get :ai_analysis
             patch :move
             post :restore_preview
             post :restore

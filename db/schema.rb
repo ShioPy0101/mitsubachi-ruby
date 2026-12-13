@@ -10,26 +10,73 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_003400) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
-  create_table "ai_audio_jobs", force: :cascade do |t|
-    t.bigint "organization_id", null: false
-    t.bigint "organization_membership_id", null: false
-    t.bigint "source_id", null: false
-    t.bigint "destination_id"
-    t.bigint "output_folder_id"
-    t.uuid "submission_id", null: false
-    t.string "state", default: "queued", null: false
+  create_table "ai_audio_analyses", force: :cascade do |t|
+    t.bigint "ai_audio_segment_id", null: false
+    t.string "source_sha256", null: false
+    t.string "transcription_state", default: "idle", null: false
+    t.string "summary_state", default: "idle", null: false
+    t.string "transcription_method"
+    t.string "transcription_model"
+    t.string "language"
+    t.text "transcription"
+    t.jsonb "summary"
+    t.string "summary_model"
+    t.string "error_code"
     t.uuid "lease_token"
     t.datetime "lease_expires_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.boolean "correction_requested", default: false, null: false
+    t.jsonb "transcription_segments"
+    t.datetime "transcribed_at"
+    t.datetime "summarized_at"
+    t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
+    t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
+    t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
+    t.check_constraint "summary_state::text = ANY (ARRAY['idle'::character varying, 'queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_analyses_summary_state"
+    t.check_constraint "transcription_state::text = ANY (ARRAY['idle'::character varying, 'queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_analyses_transcription_state"
+  end
+
+  create_table "ai_audio_analysis_usages", force: :cascade do |t|
+    t.bigint "ai_audio_analysis_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "organization_membership_id", null: false
+    t.string "operation", null: false
+    t.string "model", null: false
+    t.string "state", null: false
+    t.bigint "audio_ms", default: 0, null: false
+    t.integer "request_count", null: false
+    t.bigint "estimated_neurons"
+    t.bigint "estimated_cost_micro_usd", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
+    t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
+    t.index [ "organization_id", "created_at" ], name: "idx_audio_analysis_usage_org_time"
+    t.index [ "organization_membership_id", "created_at" ], name: "idx_audio_analysis_usage_membership_time"
+    t.check_constraint "state::text = ANY (ARRAY['reserved'::character varying, 'consumed'::character varying, 'released'::character varying, 'unknown'::character varying]::text[])", name: "ai_audio_analysis_usages_state"
+  end
+
+  create_table "ai_audio_jobs", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.bigint "destination_id"
     t.string "error_code"
+    t.datetime "lease_expires_at"
+    t.uuid "lease_token"
+    t.bigint "organization_id", null: false
+    t.bigint "organization_membership_id", null: false
+    t.bigint "output_folder_id"
+    t.bigint "source_id", null: false
+    t.string "state", default: "queued", null: false
+    t.uuid "submission_id", null: false
+    t.datetime "updated_at", null: false
     t.jsonb "browser_vad"
     t.jsonb "processing_options"
     t.string "split_stage"
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -42,11 +89,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
 
   create_table "ai_audio_segments", force: :cascade do |t|
     t.bigint "ai_audio_job_id", null: false
+    t.datetime "created_at", null: false
     t.bigint "drive_item_id", null: false
+    t.bigint "end_ms", null: false
     t.integer "position", null: false
     t.bigint "start_ms", null: false
-    t.bigint "end_ms", null: false
-    t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "ai_audio_job_id", "position" ], name: "index_ai_audio_segments_on_ai_audio_job_id_and_position", unique: true
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
@@ -58,29 +105,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
     t.bigint "organization_id"
     t.bigint "actor_user_id"
     t.bigint "audio_job_id"
+    t.bigint "analysis_id"
     t.string "event", null: false
     t.string "operation", null: false
     t.jsonb "details", default: {}, null: false
     t.datetime "created_at", null: false
+    t.index [ "analysis_id" ], name: "index_ai_audit_events_on_analysis_id"
     t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
     t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
   end
 
   create_table "ai_material_membership_settings", force: :cascade do |t|
-    t.bigint "organization_membership_id", null: false
-    t.boolean "enabled", default: false, null: false
-    t.boolean "can_upload", default: false, null: false
+    t.boolean "can_analyze", default: false, null: false
     t.boolean "can_split", default: false, null: false
+    t.boolean "can_upload", default: false, null: false
     t.datetime "created_at", null: false
+    t.boolean "enabled", default: false, null: false
+    t.bigint "organization_membership_id", null: false
     t.datetime "updated_at", null: false
     t.index [ "organization_membership_id" ], name: "idx_ai_material_settings_membership", unique: true
   end
 
   create_table "ai_material_tenant_settings", force: :cascade do |t|
-    t.bigint "organization_id", null: false
+    t.boolean "analysis_paused", default: false, null: false
     t.jsonb "processing_options", default: {}, null: false
     t.datetime "created_at", null: false
+    t.bigint "organization_id", null: false
     t.datetime "updated_at", null: false
+    t.bigint "cloud_audio_daily_ms"
+    t.bigint "cloud_audio_monthly_ms"
+    t.integer "summary_daily_requests"
+    t.integer "summary_monthly_requests"
     t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
   end
 
@@ -265,6 +320,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
   end
 
   create_table "organizations", force: :cascade do |t|
+    t.boolean "audio_only_uploads", default: false, null: false
     t.datetime "created_at", null: false
     t.text "description"
     t.string "name"
@@ -413,6 +469,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
     t.index [ "suspended_at" ], name: "index_users_on_suspended_at"
   end
 
+  add_foreign_key "ai_audio_analyses", "ai_audio_segments"
+  add_foreign_key "ai_audio_analysis_usages", "ai_audio_analyses"
+  add_foreign_key "ai_audio_analysis_usages", "organization_memberships"
+  add_foreign_key "ai_audio_analysis_usages", "organizations"
   add_foreign_key "ai_audio_jobs", "drive_items", column: "destination_id"
   add_foreign_key "ai_audio_jobs", "drive_items", column: "output_folder_id"
   add_foreign_key "ai_audio_jobs", "drive_items", column: "source_id"

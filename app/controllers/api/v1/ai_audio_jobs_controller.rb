@@ -17,6 +17,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
     render_api_error(:invalid_browser_vad, "発話区間または元音声の版を確認できません", status: :unprocessable_content)
   }
 
+  rescue_from AiMaterials::ProcessingOptions::Invalid, with: -> {
+    render_api_error(:invalid_audio_settings, "現在の組織で利用できる処理設定を選択してください", status: :unprocessable_content)
+  }
+
   def create
     ids = params[:source_ids]
     raw_destination = params[:destination_id]
@@ -25,17 +29,19 @@ class Api::V1::AiAudioJobsController < ApplicationController
         (raw_destination.nil? || valid_id?(raw_destination)) && submission.is_a?(String) && UUID.match?(submission)
       return render_api_error(:bad_request, "素材と保存先を指定してください", status: :bad_request)
     end
+    organize = request.request_parameters["organize"] == true
     destination = current_organization.drive_items.active.directory.find(raw_destination) if raw_destination
     sources = current_organization.drive_items.active.find(ids.uniq)
     sources.each { |source| AiMaterials::AudioSource.path!(source) }
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    options = policy.options.merge("transcription" => "none", "gemini" => false)
-    if request.request_parameters["organize"] || request.request_parameters["settings"]
-      return render_api_error(:invalid_audio_settings, "音声分割のみ指定できます", status: :unprocessable_content)
+    unless policy.organizing?
+      return render_api_error(:forbidden, "この組織でAI素材整理を実行できません", status: :forbidden)
     end
+    input = request.request_parameters["settings"] if organize
+    options = AiMaterials::ProcessingOptions.for_run(policy, input)
     vad = request.request_parameters["browser_vad"]
     browser_vad = options["detection"] == "browser_vad"
-    if browser_vad != vad.present?
+    if (!vad.nil? && !browser_vad) || (vad.nil? && browser_vad && !organize)
       return render_api_error(:invalid_browser_vad, "組織の発話検出設定と処理結果が一致しません", status: :unprocessable_content)
     end
     results = vad.nil? ? {} : validate_browser_vad!(vad, sources)
@@ -44,8 +50,9 @@ class Api::V1::AiAudioJobsController < ApplicationController
       existing = scope.where(submission_id: submission).order(:source_id).to_a
       if existing.any?
         next existing if existing.map(&:source_id) == ids.uniq.sort && existing.all? { |job|
-          job.destination_id == destination&.id &&
-            job.processing_options == options && job.browser_vad == results[job.source_id]
+          job.processing_options && (organize && !input || job.destination_id == destination&.id) &&
+            (!input || job.processing_options == options) &&
+            ((organize && vad.nil?) || job.browser_vad == results[job.source_id])
         }
         next nil
       end
@@ -58,13 +65,14 @@ class Api::V1::AiAudioJobsController < ApplicationController
       else
         sources.sort_by(&:id).each(&:lock!)
       end
-      if AiAudioJob.where(organization: current_organization, source_id: sources.map(&:id), state: %w[queued running]).exists?
-        next :duplicate
-      end
+      running = AiAudioJob.where(organization: current_organization, source_id: sources.map(&:id))
+        .includes(ai_audio_segments: :ai_audio_analysis).to_a
+      next :duplicate if running.any?(&:organizing_in_progress?)
 
       sources.map do |source|
-        job = scope.create!(source: source, destination: destination, organization: current_organization,
-          submission_id: submission, browser_vad: results[source.id], processing_options: options)
+        job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
+          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: options)
+        AiMaterials::WorkerJobs.new.prepare_folder!(job, source) if organize
         saved_vad = job.browser_vad
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
           audio_job_id: job.id, event: "queued", operation: "split",
@@ -95,7 +103,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
     response.headers["Cache-Control"] = "private, no-store"
     jobs = jobs_for_membership
     jobs = submission.present? ? jobs.where(submission_id: submission).order(:id) : jobs.order(id: :desc).limit(MAX_SOURCES)
-    render json: { data: jobs.includes(:source).map(&:status_json) }
+    render json: { data: jobs.includes(:source, ai_audio_segments: :ai_audio_analysis).map(&:status_json) }
   end
 
   def retry_split
@@ -115,6 +123,41 @@ class Api::V1::AiAudioJobsController < ApplicationController
     render json: { data: job.status_json }, status: :accepted
   end
 
+  def complete_browser_vad
+    job = jobs_for_membership.find(params[:id])
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    unless policy.allowed?(:split)
+      return render_api_error(:forbidden, "発話検出の結果を保存できません", status: :forbidden)
+    end
+
+    payload = request.request_parameters
+    failed = payload["failed"] == true
+    result = payload["browser_vad"]
+    unless (failed && result.nil?) || (!failed && result.is_a?(Hash))
+      raise AiMaterials::BrowserVad::Invalid
+    end
+
+    saved = job.with_lock do
+      next true if result && result == job.browser_vad
+      next true if failed && job.state_failed? && job.error_code == "browser_vad_failed"
+      next true if failed && job.browser_vad.present?
+      next false unless job.state_queued? && job.browser_vad_pending? && job.output_folder_id && policy.options["detection"] == "browser_vad"
+
+      source = current_organization.drive_items.active.lock.find(job.source_id)
+      next false unless source.parent_id == job.output_folder_id
+
+      if failed
+        job.update!(state: "failed", error_code: "browser_vad_failed")
+      else
+        job.update!(browser_vad: AiMaterials::BrowserVad.validate!(result, source))
+      end
+      true
+    end
+    return render_api_error(:conflict, "このジョブには発話検出の結果を保存できません", status: :conflict) unless saved
+
+    render json: { data: job.status_json }, status: :accepted
+  end
+
   private
 
   def validate_browser_vad!(payload, sources)
@@ -127,7 +170,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def authorize_jobs!
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    return if current_membership && policy.allowed?(:split)
+    return if current_membership && (policy.allowed?(:split) || (action_name != "create" && policy.allowed?(:analyze)))
 
     render_api_error(:forbidden, "音声素材の分割を実行できません", status: :forbidden)
   end
