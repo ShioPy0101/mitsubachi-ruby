@@ -87,7 +87,8 @@ class ApplicationController < ActionController::API
 
   def create_authenticated_session!(user)
     reset_session
-    sign_in(user)
+    # Warden が同じ利用者をリクエスト内に保持していても、新しいセッションに書き込む。
+    sign_in(user, force: true)
   end
 
   def destroy_authenticated_session!
