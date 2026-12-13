@@ -77,16 +77,23 @@ module AiMaterials
     end
 
     def input(id, token)
+      rejected_analysis = nil
       with_review(id, token, "running") do |job, _review|
         data = snapshot(job)
         if job.two_stage_collection?
           data.fetch(:analyses).each_value do |analysis|
             usage = analysis.ai_audio_analysis_usages.find_by(operation: "summary", state: "reserved")
-            UsageBudget.new.admit!(usage) if usage
+            next unless usage
+
+            rejected_analysis = analysis
+            UsageBudget.new.admit!(usage)
           end
         end
         data.fetch(:input)
       end
+    rescue UsageBudget::Limit => error
+      AnalysisLog.record(rejected_analysis, "usage_rejected", "summary", reason: "analysis_limit", **error.details)
+      raise
     end
 
     def apply(id, token)
