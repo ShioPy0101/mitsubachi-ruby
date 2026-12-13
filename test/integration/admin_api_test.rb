@@ -174,7 +174,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
   end
 
   test "音声素材整理テンプレートは変更可能な通常の組織設定を作成する" do
-    sign_in @system_admin
+    sign_in_with_magic_link(@system_admin)
     post api_v1_admin_organizations_url, params: {
       organization: { name: "音声運用", template: "audio_materials" }
     }, as: :json
