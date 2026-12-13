@@ -10,9 +10,79 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_20_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_003100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
+
+  create_table "ai_audio_jobs", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "organization_membership_id", null: false
+    t.bigint "source_id", null: false
+    t.bigint "destination_id"
+    t.bigint "output_folder_id"
+    t.uuid "submission_id", null: false
+    t.string "state", default: "queued", null: false
+    t.uuid "lease_token"
+    t.datetime "lease_expires_at"
+    t.string "error_code"
+    t.jsonb "browser_vad"
+    t.jsonb "processing_options"
+    t.string "split_stage"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
+    t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
+    t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
+    t.index [ "organization_membership_id" ], name: "index_ai_audio_jobs_on_organization_membership_id"
+    t.index [ "output_folder_id" ], name: "index_ai_audio_jobs_on_output_folder_id"
+    t.index [ "source_id" ], name: "index_ai_audio_jobs_on_source_id"
+    t.index [ "state", "id" ], name: "index_ai_audio_jobs_on_state_and_id"
+    t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_jobs_state"
+  end
+
+  create_table "ai_audio_segments", force: :cascade do |t|
+    t.bigint "ai_audio_job_id", null: false
+    t.bigint "drive_item_id", null: false
+    t.integer "position", null: false
+    t.bigint "start_ms", null: false
+    t.bigint "end_ms", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_job_id", "position" ], name: "index_ai_audio_segments_on_ai_audio_job_id_and_position", unique: true
+    t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
+    t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
+    t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
+  end
+
+  create_table "ai_audit_events", force: :cascade do |t|
+    t.bigint "organization_id"
+    t.bigint "actor_user_id"
+    t.bigint "audio_job_id"
+    t.string "event", null: false
+    t.string "operation", null: false
+    t.jsonb "details", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
+    t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
+  end
+
+  create_table "ai_material_membership_settings", force: :cascade do |t|
+    t.bigint "organization_membership_id", null: false
+    t.boolean "enabled", default: false, null: false
+    t.boolean "can_upload", default: false, null: false
+    t.boolean "can_split", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_membership_id" ], name: "idx_ai_material_settings_membership", unique: true
+  end
+
+  create_table "ai_material_tenant_settings", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.jsonb "processing_options", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
+  end
 
   create_table "drive_item_access_logs", force: :cascade do |t|
     t.string "action"
@@ -343,6 +413,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_20_090000) do
     t.index [ "suspended_at" ], name: "index_users_on_suspended_at"
   end
 
+  add_foreign_key "ai_audio_jobs", "drive_items", column: "destination_id"
+  add_foreign_key "ai_audio_jobs", "drive_items", column: "output_folder_id"
+  add_foreign_key "ai_audio_jobs", "drive_items", column: "source_id"
+  add_foreign_key "ai_audio_jobs", "organization_memberships"
+  add_foreign_key "ai_audio_jobs", "organizations"
+  add_foreign_key "ai_audio_segments", "ai_audio_jobs"
+  add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audit_events", "organizations"
+  add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
+  add_foreign_key "ai_material_membership_settings", "organization_memberships"
+  add_foreign_key "ai_material_tenant_settings", "organizations"
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "organizations"
