@@ -1604,7 +1604,23 @@ paths:
       summary: Create an organization.
       description: Only system_admin users may create organizations.
       requestBody:
-        $ref: "#/components/requestBodies/OrganizationUpdate"
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization]
+              properties:
+                organization:
+                  type: object
+                  required: [name]
+                  properties:
+                    name: { type: string }
+                    description: { type: string }
+                    template:
+                      type: string
+                      enum: [standard, audio_materials]
+                      default: standard
       responses:
         "201":
           description: Created organization.
