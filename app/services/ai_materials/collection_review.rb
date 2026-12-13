@@ -50,6 +50,11 @@ module AiMaterials
         next false unless connection.select_value("SELECT retry_ai_audio_collection_review($1)", "Retry AI collection review", [ job_id_bind(job.id) ]) == true
 
         if job.two_stage_collection?
+          if ProcessingOptions.permits?(job, "transcription")
+            failed_segments = job.ai_audio_segments.joins(:ai_audio_analysis)
+              .where(ai_audio_analyses: { transcription_state: "failed" }).order(:id)
+            failed_segments.each { |segment| SegmentAnalyses.new.enqueue(segment, "transcription", correct_transcription: true) }
+          end
           analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id),
             summary_state: "failed", error_code: "collection_review_failed").order(:id).lock
           analyses.each do |analysis|
