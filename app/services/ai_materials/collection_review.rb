@@ -46,7 +46,7 @@ module AiMaterials
     def self.retry(job)
       return false unless available?
 
-      job.with_lock do
+      job.with_lock(requires_new: true) do
         next false unless connection.select_value("SELECT retry_ai_audio_collection_review($1)", "Retry AI collection review", [ job_id_bind(job.id) ]) == true
 
         if job.two_stage_collection?
