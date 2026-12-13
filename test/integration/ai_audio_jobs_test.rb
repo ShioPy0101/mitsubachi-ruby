@@ -319,6 +319,75 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ provider_post ], event.provider_posts
   end
 
+  [
+    [ "最初のリクエストで認証拒否", false, 401, "released" ],
+    [ "一部のチャンクを処理した後で認証拒否", true, 403, "unknown" ],
+    [ "推論実行の有無が不明な認証拒否", nil, 503, "unknown" ]
+  ].each do |description, dispatched, status, usage_state|
+    test "#{description}の利用枠とHTTPステータスを内部APIから監査に記録する" do
+      @membership.ai_material_membership_setting.update!(can_analyze: true)
+      segment = create_analysis_segment!
+      path = segment.drive_item.absolute_storage_path
+      FileUtils.mkdir_p(path.dirname)
+      path.binwrite("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+      @saved_paths << path
+      post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: {
+        operation: "transcription", segment_id: segment.id
+      }, as: :json
+      assert_response :accepted
+
+      rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+      internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+      internal.post("/internal/ai/v1/analyses/claim")
+      assert_equal 200, internal.last_response.status
+      job = JSON.parse(internal.last_response.body).fetch("data")
+      analysis = AiAudioAnalysis.find(job.fetch("id"))
+      usage = analysis.ai_audio_analysis_usages.sole
+      assert_equal "reserved", usage.state
+
+      internal.header("X-AI-Lease", job.fetch("lease_token"))
+      internal.post("/internal/ai/v1/analyses/#{analysis.id}/permit")
+      assert_equal 200, internal.last_response.status
+      internal.post("/internal/ai/v1/analyses/#{analysis.id}/fail", {
+        dispatched: dispatched,
+        failure: { failure_source: "gateway", failure_code: "gateway_authentication_failed",
+                   gateway_status: status, authorization: "Bearer fixture", error_body: "fixture message" }
+      }.to_json, { "CONTENT_TYPE" => "application/json" })
+      assert_equal 200, internal.last_response.status, internal.last_response.body
+
+      assert_equal "failed", analysis.reload.transcription_state
+      assert_equal usage_state, usage.reload.state
+      accounted = AiAudioAnalysisUsage.where(id: usage.id, state: AiMaterials::UsageBudget::ACCOUNTED_STATES)
+      assert_equal dispatched == false ? 0 : usage.audio_ms, accounted.sum(:audio_ms)
+      event = AiAuditEvent.find_by!(analysis_id: analysis.id, event: "failed")
+      assert_equal "gateway", event.details.fetch("failure_source")
+      assert_equal "gateway_authentication_failed", event.details.fetch("failure_code")
+      assert_equal status, event.details.fetch("gateway_status")
+      assert_equal usage_state, event.details.fetch("usage_state")
+      assert_not event.details.key?("authorization")
+      assert_not event.details.key?("error_body")
+    end
+  end
+
+  %w[gateway_settings_unavailable meter_unavailable inference_paused].each do |failure_code|
+    test "Gatewayの運用障害 #{failure_code} を監査に保持する" do
+      @membership.ai_material_membership_setting.update!(can_analyze: true)
+      segment = create_analysis_segment!
+      segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+        transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
+      post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+      assert_response :accepted
+      worker = AiMaterials::AnalysisWorker.new
+      job = worker.claim
+      worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+        "failure_source" => "gateway", "failure_code" => failure_code, "gateway_status" => 503
+      })
+      details = AiAuditEvent.find_by!(analysis_id: job[:id], event: "failed").details
+      assert_equal failure_code, details.fetch("failure_code")
+      assert_equal 503, details.fetch("gateway_status")
+    end
+  end
+
   test "開発用Gatewayの上限値と拒否理由をシステム監査に表示する" do
     @membership.ai_material_membership_setting.update!(can_analyze: true)
     @membership.update!(role: :organization_admin)
