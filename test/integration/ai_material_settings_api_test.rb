@@ -48,7 +48,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "利用許可と所属権限が揃った組織だけで Drive の素材整理を提供する" do
+  test "有効化した組織の全メンバーに Drive の素材整理を提供する" do
     admin = users(:two)
     admin.update!(role: :system_admin)
     system_path = "/api/v1/system_admin/organizations/#{@organization.id}"
@@ -67,9 +67,6 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_nil response.parsed_body.dig("data", "audio_organizing")
     assert_equal false, response.parsed_body.dig("data", "ai_materials", "upload")
 
-    patch member_path, params: { enabled: true, can_upload: true, can_split: true, can_analyze: true }, as: :json
-    assert_response :ok
-
     %i[member organization_admin].each do |role|
       @membership.update!(role: role)
       sign_in_with_magic_link(@member)
@@ -86,8 +83,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
     get member_path
-    assert_response :ok
-    assert response.parsed_body.dig("data", "permissions", "can_upload")
+    assert_response :not_found
 
     sign_in_with_magic_link(@member)
     get prefs_path
@@ -147,7 +143,6 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     post "#{@base_path}/ai_audio_uploads"
     assert_response :forbidden
 
-    @membership.create_ai_material_membership_setting!(enabled: true, can_upload: true)
     @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
     Tempfile.create([ "fake-audio", ".mp3" ]) do |file|
       file.write("this file is not audio")
@@ -188,29 +183,4 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_equal 404, response.status
   end
 
-  test "システム管理者は提供済みの利用権限だけを対象組織の所属に付与できる" do
-    @membership.update!(role: :organization_admin)
-    sign_in_with_magic_link(@member)
-    path = "/api/v1/system_admin/organizations/#{@organization.id}/members/#{@member.id}/ai_material_settings"
-    patch path, params: { enabled: true }, as: :json
-    assert_response :forbidden
-
-    admin = users(:two)
-    admin.update!(role: :system_admin)
-    sign_in_with_magic_link(admin)
-    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
-    patch path, params: { enabled: true, can_analyze: true }, as: :json
-    assert_response :forbidden
-    assert_nil @membership.reload.ai_material_membership_setting
-
-    patch path, params: { enabled: true, can_upload: true }, as: :json
-    assert_response :ok
-    assert_equal true, response.parsed_body.dig("data", "permissions", "can_upload")
-    assert_equal false, response.parsed_body.dig("data", "available", "can_analyze")
-    assert_not response.parsed_body.fetch("data").key?("limits")
-
-    patch path, params: { limits: { summary_daily_requests: 0 }, can_upload: false }, as: :json
-    assert_response :bad_request
-    assert @membership.reload.ai_material_membership_setting.can_upload?
-  end
 end

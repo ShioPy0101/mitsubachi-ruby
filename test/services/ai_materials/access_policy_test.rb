@@ -6,15 +6,12 @@ module AiMaterials
       @user = users(:one)
       @organization = organizations(:one)
       @membership = @user.active_membership_for(@organization)
-      @tenant_settings = @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
-      @member_settings = @membership.create_ai_material_membership_setting!(
-        enabled: true, can_upload: true, can_split: true, can_analyze: true
-      )
+      @tenant_settings = @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true, "transcription" => "browser" })
     end
 
-    test "別組織の所属に設定が引き継がれない" do
+    test "利用可否は所属先の組織設定で決まる" do
       other = organizations(:two)
-      other.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
+      other.create_ai_material_tenant_setting!(processing_options: { "enabled" => false })
       @user.organization_memberships.create!(organization: other, status: :active, role: :member)
 
       assert policy(@organization).allowed?(:upload)
@@ -37,9 +34,8 @@ module AiMaterials
       @tenant_settings.update!(processing_options: { "enabled" => false })
       assert_not policy(@organization.reload).allowed?(:view)
 
-      @tenant_settings.update!(processing_options: { "enabled" => true })
-      @member_settings.update!(can_upload: false)
-      assert_not policy(@organization.reload).allowed?(:upload)
+      @tenant_settings.update!(processing_options: { "enabled" => true, "transcription" => "browser" })
+      assert policy(@organization.reload).allowed?(:upload)
       assert policy(@organization).allowed?(:view)
 
       @membership.update!(status: :suspended)

@@ -10,13 +10,11 @@ module AiMaterials
     end
 
     def allowed?(operation)
-      return false unless @organization.ai_material_tenant_setting&.materials_allowed? && settings&.enabled?
+      return false unless @organization.ai_material_tenant_setting&.materials_allowed? && active_membership?
 
       case operation
-      when :view then true
-      when :upload then settings.can_upload?
-      when :split then settings.can_split?
-      when :analyze then settings.can_analyze?
+      when :view, :upload, :split then true
+      when :analyze then options["transcription"] != "none"
       else false
       end
     end
@@ -35,11 +33,11 @@ module AiMaterials
 
     private
 
-    def settings
-      return @settings if defined?(@settings)
-      return if @user.nil? || @user.suspended?
+    def active_membership?
+      return @active_membership if defined?(@active_membership)
 
-      @settings = @user.active_membership_for(@organization)&.ai_material_membership_setting
+      @active_membership = @user.present? && !@user.suspended? &&
+        @user.active_membership_for(@organization).present?
     end
   end
 end

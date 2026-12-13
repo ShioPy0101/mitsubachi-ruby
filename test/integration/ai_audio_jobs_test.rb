@@ -6,7 +6,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @organization = organizations(:one)
     @path = "/api/v1/organizations/#{@organization.id}/ai_audio_jobs"
     @membership = @actor.active_membership_for(@organization)
-    @membership.create_ai_material_membership_setting!(enabled: true, can_split: true)
     @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
     @saved_paths = []
     sign_in_with_magic_link(@actor)
@@ -41,7 +40,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     audio = create_audio!(organization: @organization)
     parent = @organization.drive_items.create!(name: "source folder", owner_user: @actor, item_type: :directory)
     audio.update!(parent: parent)
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
     @organization.ai_material_tenant_setting.update!(processing_options: {})
     post @path, params: body, as: :json
@@ -148,7 +146,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
     assert_response :accepted
     job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
-    @membership.ai_material_membership_setting.update!(can_split: false)
+    @organization.ai_material_tenant_setting.update!(materials_allowed: false)
     assert_nil AiMaterials::WorkerJobs.new.claim
     assert_equal "failed", job.reload.state
     assert_equal "source_unavailable", job.error_code
@@ -187,7 +185,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "ブラウザの結果を保存し、要約を重複予約せず専用監査に記録する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "transcription" => "browser", "gemini" => true })
     segment = create_analysis_segment!
     item = segment.drive_item
     item.parent.children.create!(organization: @organization, owner_user: @actor, item_type: :file,
@@ -242,7 +240,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
     path = segment.drive_item.absolute_storage_path
     FileUtils.mkdir_p(path.dirname)
@@ -268,7 +265,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "UTC日付をまたいだ予約は初回推論前に新しい日次枠を確認する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     settings = @organization.ai_material_tenant_setting
     settings.update!(summary_daily_requests: 1)
     segment = create_analysis_segment!
@@ -295,7 +291,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "提供元の制限を組織の使用量制限と区別して監査に記録する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
     segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
       transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
@@ -325,7 +320,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     [ "推論実行の有無が不明な認証拒否", nil, 503, "unknown" ]
   ].each do |description, dispatched, status, usage_state|
     test "#{description}の利用枠とHTTPステータスを内部APIから監査に記録する" do
-      @membership.ai_material_membership_setting.update!(can_analyze: true)
       segment = create_analysis_segment!
       path = segment.drive_item.absolute_storage_path
       FileUtils.mkdir_p(path.dirname)
@@ -371,7 +365,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   %w[gateway_settings_unavailable meter_unavailable inference_paused].each do |failure_code|
     test "Gatewayの運用障害 #{failure_code} を監査に保持する" do
-      @membership.ai_material_membership_setting.update!(can_analyze: true)
       segment = create_analysis_segment!
       segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
         transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
@@ -389,7 +382,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "開発用Gatewayの上限値と拒否理由をシステム監査に表示する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     @membership.update!(role: :organization_admin)
     segment = create_analysis_segment!
     segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
@@ -427,7 +419,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "異常なブラウザ文字起こしを保存せず、保存済みの異常結果もGeminiに送らない" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "transcription" => "browser", "gemini" => true })
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     broken = "Washreu의 fest Bom safer par españ。" * 5
@@ -493,7 +485,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
@@ -508,7 +499,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
     previous = ENV[key]
     ENV[key] = "0"
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     settings = @organization.ai_material_tenant_setting
     settings.update!(summary_daily_requests: 0)
     segment = create_analysis_segment!
@@ -547,7 +537,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
     previous = ENV[key]
     ENV[key] = "1000"
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
     analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash)
     analysis.ai_audio_analysis_usages.create!(organization: @organization, organization_membership: @membership,
@@ -569,7 +558,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -681,7 +669,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(schema))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     @organization.ai_material_tenant_setting.update!(processing_options: {
       "enabled" => true, "gemini" => true, "transcription" => "browser"
     })
@@ -734,7 +721,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
         SELECT EXISTS (SELECT 1 FROM changed)
       $$;
     SQL
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     settings = @organization.ai_material_tenant_setting
     settings.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" },
       summary_daily_requests: 1)
@@ -771,7 +757,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -802,7 +787,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     tenant = @organization.ai_material_tenant_setting
     tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
     audio = create_audio!(organization: @organization)
@@ -908,6 +892,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   private
 
   def create_analysis_segment!
+    settings = @organization.ai_material_tenant_setting
+    if settings.processing_options["transcription"].nil?
+      settings.update!(processing_options: { "enabled" => true, "transcription" => "cloud", "gemini" => true })
+    end
     original = create_audio!(organization: @organization)
     folder = @organization.drive_items.create!(name: "分割済み", owner_user: @actor, item_type: :directory)
     item = @organization.drive_items.create!(name: "segment_001", owner_user: @actor, item_type: :file,

@@ -57,9 +57,7 @@ module AiMaterials
 
       current = self.for(job.organization)
 
-      # 既存の手動解析ジョブには方式のスナップショットがない。保存済み素材の操作は維持する。
-      options = job.processing_options
-      return true unless options
+      options = job.processing_options || current
 
       case operation
       when "transcription" then current["transcription"] == "cloud" && options["transcription"] == "cloud"
