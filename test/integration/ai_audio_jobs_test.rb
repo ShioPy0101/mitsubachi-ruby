@@ -465,6 +465,311 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     ENV[key] = previous
   end
 
+  test "全体補正を音声の再生成なしで反映し、失敗時は既存の名前と文章を保つ" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    root = @organization.drive_items.create!(name: "放送", owner_user: @actor, item_type: :directory)
+    candidate = @organization.drive_items.create!(name: "到着案内", parent: root, owner_user: @actor, item_type: :directory)
+    conflicting_folder = @organization.drive_items.create!(name: "新得 駅放送", parent: candidate,
+      owner_user: @actor, item_type: :directory)
+    job.output_folder.update!(parent: root)
+    job.update!(destination: root, processing_options: { "gemini" => true, "transcription" => "browser", "routing" => true })
+    original_path = job.source.absolute_storage_path
+    original_name = job.source.filename
+    original_folder_id = job.output_folder_id
+    segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "新徳到着です。",
+      summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内", entities: [ "新得" ] })
+    untouched = @organization.drive_items.create!(name: "002_発車案内", parent: job.output_folder,
+      owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", file_hash: "c" * 64)
+    second = job.ai_audio_segments.create!(drive_item: untouched, position: 2, start_ms: 1000, end_ms: 2200)
+    second.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: untouched.file_hash, transcription: "新得から発車します。", summary_state: "succeeded",
+      summary: { correction_status: "applied", corrected_transcription: "新得駅から発車します。", filename_title: "発車案内" })
+    intervals = job.ai_audio_segments.order(:position).pluck(:id, :position, :start_ms, :end_ms)
+    untouched_timestamp = untouched.reload.updated_at
+    AiMaterials::CollectionReview.enqueue(job)
+    ordinary = @organization.drive_items.create!(name: "別の音声", parent: job.output_folder,
+      owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
+    drive_path = "/api/v1/organizations/#{@organization.id}/drive_items"
+    get drive_path, params: { parent_id: original_folder_id }
+    assert_response :ok
+    listings = response.parsed_body.index_by { |row| row.fetch("id") }
+    assert_equal true, listings.fetch(segment.drive_item_id)["ai_collection_pending"]
+    assert_nil listings.fetch(ordinary.id)["ai_collection_pending"]
+    token = "a" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    input = review.input(job.id, token)
+    assert_equal [
+      { "id" => candidate.id, "path" => candidate.name },
+      { "id" => conflicting_folder.id, "path" => "#{candidate.name} / #{conflicting_folder.name}" }
+    ], input.fetch(:destinations)
+    assert_equal [ segment.id, second.id ], input.fetch(:items).pluck(:id)
+    assert_equal [ "新徳到着です。", "新得から発車します。" ], input.fetch(:items).pluck(:raw)
+    assert_equal [ "新得到着です。", "新得駅から発車します。" ], input.fetch(:items).pluck(:corrected)
+    assert_equal "002_発車案内.mp3", input.fetch(:items).last.fetch(:filename)
+    assert_equal "発車案内", input.fetch(:items).last.fetch(:proposed_filename)
+    plan = { folder_title: "../outside", items: [
+      { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" },
+      { id: second.id, title: nil, text: nil }
+    ] }
+    save_plan = -> {
+      connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
+    }
+    save_plan.call
+    assert_no_difference -> { AiAuditEvent.where(audio_job_id: job.id, operation: "collection_review", event: "completed").count } do
+      assert_raises(AiMaterials::CollectionReview::InvalidOutput) { review.apply(job.id, token) }
+    end
+    assert_equal "segment_001", segment.drive_item.reload.name
+    assert_nil job.source.reload.parent_id
+    assert_equal "新得到着です。", segment.ai_audio_analysis.reload.result_json.fetch(:corrected_transcription)
+
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='failed', lease_token=NULL, lease_expires_at=NULL")
+    post "#{@path}/#{job.id}/retry_collection_review"
+    assert_response :accepted
+    assert_equal "waiting", response.parsed_body.dig("data", "collection_review", "state")
+
+    plan[:folder_title] = "新得 駅放送"
+    plan[:destination_id] = candidate.id
+    save_plan.call
+    assert_no_difference "DriveItem.count" do
+      review.apply(job.id, token)
+      assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
+    end
+    assert_equal "001-まもなく到着.mp3", segment.drive_item.reload.filename
+    assert_equal "002_発車案内.mp3", untouched.reload.filename
+    assert_equal untouched_timestamp, untouched.updated_at
+    assert_equal intervals, job.ai_audio_segments.order(:position).pluck(:id, :position, :start_ms, :end_ms)
+    audit = AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole
+    assert_equal @actor.id, audit.actor_user_id
+    assert_equal({ "source_id" => job.source_id, "output_folder_id" => original_folder_id, "segment_count" => 2,
+      "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true }, audit.details)
+    assert_nil job.source.reload.parent_id
+    assert_equal original_name, job.source.filename
+    assert_equal "別の音声.mp3", ordinary.reload.filename
+    assert_equal original_folder_id, ordinary.parent_id
+    assert_equal "新得 駅放送", conflicting_folder.reload.name
+    assert_equal candidate.id, conflicting_folder.parent_id
+    assert_equal original_path, job.source.absolute_storage_path
+    assert_equal wav, original_path.binread
+    assert_equal "新得 駅放送 (1)", job.output_folder.reload.name
+    assert_equal candidate.id, job.output_folder.parent_id
+    assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
+    get drive_path, params: { parent_id: original_folder_id }
+    assert_response :ok
+    listings = response.parsed_body.index_by { |row| row.fetch("id") }
+    assert_nil listings.fetch(segment.drive_item_id)["ai_collection_pending"]
+    get "#{@path}/#{job.id}/analyses"
+    assert_response :ok
+    assert_equal "まもなく新得に到着します。", response.parsed_body.dig("data", 0, "analysis", "collection_transcription")
+    assert_equal "新得到着です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
+    assert_nil response.parsed_body.dig("data", 1, "analysis", "collection_transcription")
+    assert_equal "新得駅から発車します。", response.parsed_body.dig("data", 1, "analysis", "corrected_transcription")
+  end
+
+  test "二段階の素材整理は個別補正を呼ばず、保存した構文補正を経て命名を反映する" do
+    schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の二段階補正スキーマが必要です" unless File.file?(schema)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(schema))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: {
+      "enabled" => true, "gemini" => true, "transcription" => "browser"
+    })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser", "collection_pipeline" => "two_stage" })
+    analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded",
+      transcription_method: "browser", transcription: "新徳です。", source_sha256: segment.drive_item.file_hash)
+    AiMaterials::SegmentAnalyses.new.enqueue(segment, "summary")
+    AiMaterials::CollectionReview.enqueue(job)
+
+    assert AiMaterials::CollectionReview.two_stage_available?
+    assert_nil AiMaterials::AnalysisWorker.new.claim
+    assert_equal "queued", analysis.reload.summary_state
+    assert_equal false, job.status_json.fetch(:analysis_running)
+    assert_equal 1, job.status_json.fetch(:transcribed_count)
+
+    token = "a" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    snapshot = review.input(job.id, token)
+    assert_equal "新徳です。", snapshot.fetch(:items).sole.fetch(:raw)
+    revised = { id: segment.id, text: "新得です。" }
+    progress = { syntax: [ revised ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET stage_progress=#{connection.quote(progress.to_json)}")
+    assert_equal({ segment.id => "新得です。" }, AiMaterials::CollectionReview.syntax_texts(job.id))
+    assert_equal 1, job.status_json.dig(:collection_review, "syntax_count")
+
+    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内") ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(snapshot.to_json)}, result=#{connection.quote(plan.to_json)}")
+    review.apply(job.id, token)
+
+    assert_equal "新得放送", job.output_folder.reload.name
+    assert_equal "001-到着.mp3", segment.drive_item.reload.filename
+    assert_equal "新徳です。", analysis.reload.transcription
+    assert_equal "新得です。", analysis.summary.fetch("corrected_transcription")
+    assert_equal "新得です。", analysis.summary.fetch("formatted_transcription")
+    assert_equal "到着案内", analysis.summary.fetch("summary")
+    assert_equal "consumed", analysis.ai_audio_analysis_usages.sole.state
+    assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
+  end
+
+  test "個別補正を適用できなかった場合も保存した原文で全体補正へ進める" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマが必要です" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser" })
+    analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "案内の原文。",
+      summary_state: "succeeded", summary: { correction_status: "not_applied", summary: "案内" })
+    AiMaterials::CollectionReview.enqueue(job)
+    token = "b" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+
+    get "#{@path}/#{job.id}"
+    assert_response :ok
+    assert_equal 0, response.parsed_body.dig("data", "failed_count")
+    input = AiMaterials::CollectionReview.new.input(job.id, token).fetch(:items).sole
+    assert_equal "案内の原文。", input.fetch(:raw)
+    assert_nil input.fetch(:corrected)
+
+    analysis.update!(summary_state: "failed")
+    assert_equal 1, job.reload.status_json.fetch(:failed_count)
+    assert_raises(AiMaterials::CollectionReview::Unavailable) { AiMaterials::CollectionReview.new.input(job.id, token) }
+  end
+
+  test "指定フォルダと処理範囲を記録し、ブラウザ処理を明示的に再開する" do
+    migrations = Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations")
+    migration = migrations.join("0002_browser_audio_runs.sql")
+    skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    tenant = @organization.ai_material_tenant_setting
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
+    audio = create_audio!(organization: @organization)
+    audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    root = @organization.drive_items.create!(name: "保存先", owner_user: @actor, item_type: :directory)
+    token = SecureRandom.uuid
+    body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true,
+      destination_id: root.id, browser_lease: token, settings: { scope: "transcription", mode: "fast", model: "large" } }
+    post @path, params: body.deep_merge(settings: { mode: "server", model: "auto" }), as: :json
+    assert_response :unprocessable_content
+    post @path, params: body, as: :json
+    assert_response :accepted
+    data = response.parsed_body.fetch("data").sole
+    job = AiAudioJob.find(data.fetch("id"))
+    folder_id = job.output_folder_id
+    assert_equal root.id, job.output_folder.parent_id
+    assert_equal folder_id, audio.reload.parent_id
+    assert_equal false, job.processing_options["gemini"]
+    assert_equal "active", data["browser_run_state"]
+    assert data.fetch("browser_vad_pending")
+    assert_nil AiMaterials::WorkerJobs.new.claim
+
+    run_path = "#{@path}/#{job.id}/browser_run"
+    audit = AiAuditEvent.where(audio_job_id: job.id)
+    failure = { stage: "model", code: "no_progress", attempt: "webgpu-turbo", text: "保存しない情報" }
+    assert_no_difference -> { audit.where(event: "failed").count } do
+      post run_path, params: { transition: "pause", browser_lease: SecureRandom.uuid, failure: failure }, as: :json
+      assert_response :conflict
+    end
+    assert_difference -> { audit.where(event: "failed").count } do
+      post run_path, params: { transition: "pause", browser_lease: token, failure: failure }, as: :json
+      assert_response :ok
+    end
+    assert_equal "interrupted", response.parsed_body.dig("data", "browser_run_state")
+    assert_equal({ "source_id" => audio.id, "stage" => "model", "reason" => "no_progress",
+      "execution_mode" => "fast", "configured_mode" => "fast", "attempt" => "webgpu-turbo",
+      "model" => "onnx-community/whisper-large-v3-turbo" }, audit.where(event: "failed").sole.details)
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
+    new_token = SecureRandom.uuid
+    post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
+    assert_response :conflict
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser" })
+    assert_no_difference "DriveItem.count" do
+      post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
+      assert_response :ok
+    end
+    assert_equal "standard", job.reload.processing_options["mode"]
+    assert_equal folder_id, job.output_folder_id
+    post run_path, params: { transition: "heartbeat", browser_lease: token }, as: :json
+    assert_response :conflict
+    vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy",
+      duration_ms: 10, speech_ms: 0, segment_count: 0, segments: [], source_sha256: audio.file_hash }
+    vad_path = "#{@path}/#{job.id}/complete_browser_vad"
+    post vad_path, params: { browser_vad: vad, browser_lease: token }, as: :json
+    assert_response :conflict
+    post vad_path, params: { browser_vad: vad, browser_lease: new_token }, as: :json
+    assert_response :accepted
+    refute response.parsed_body.dig("data", "browser_vad_pending")
+    assert AiAudioJob.ready_to_split.exists?(job.id)
+    legacy = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+      source: audio, submission_id: SecureRandom.uuid, state: "queued", processing_options: job.processing_options)
+    newer = 20.times.map do
+      AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+        source: audio, submission_id: SecureRandom.uuid, state: "completed")
+    end
+    get @path
+    data = response.parsed_body.fetch("data")
+    assert_equal "active", data.find { |entry| entry["id"] == job.id }["browser_run_state"]
+    assert_equal "interrupted", data.find { |entry| entry["id"] == legacy.id }["browser_run_state"]
+    assert_equal newer.size + 2, data.size
+
+    connection.execute("UPDATE ai_browser_audio_runs SET expires_at=now()-interval '1 second' WHERE audio_job_id=#{job.id}")
+    job.update!(state: "failed", error_code: "split_failed")
+    assert_difference -> { audit.where(event: "interrupted").count } do
+      assert_nil AiMaterials::WorkerJobs.new.claim
+      assert_nil AiMaterials::WorkerJobs.new.claim
+    end
+    interruption = audit.where(event: "interrupted").sole
+    assert_equal "browser_lease_expired", interruption.details.fetch("reason")
+    assert_equal "split", interruption.details.fetch("stage")
+    assert_nil AiMaterials::BrowserRun.lease(job)["lease_token"]
+    get @path
+    assert_equal "interrupted", response.parsed_body.fetch("data").find { |entry| entry["id"] == job.id }["browser_run_state"]
+    assert_equal "failed", job.reload.state
+    resumed_token = SecureRandom.uuid
+    post run_path, params: { transition: "resume", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    assert_equal "queued", job.reload.state
+    assert_nil job.error_code
+    assert_equal vad.stringify_keys, job.browser_vad
+    assert AiAudioJob.ready_to_split.exists?(job.id)
+
+    post run_path, params: { transition: "pause", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    post run_path, params: { transition: "end", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    assert_equal "ended", response.parsed_body.dig("data", "browser_run_state")
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    assert_equal folder_id, audio.reload.parent_id
+  end
+
   private
 
   def create_analysis_segment!

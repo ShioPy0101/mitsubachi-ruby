@@ -208,7 +208,7 @@ module AiMaterials
           finish_failure!(analysis, analysis.operation, "analysis_timeout", "unknown")
         end
       end
-      ready_analyses.where(updated_at: ...30.minutes.ago).limit(50).each do |analysis|
+      ready_analyses(include_ended: true).where(updated_at: ...30.minutes.ago).limit(50).each do |analysis|
         analysis.with_lock do
           operation = analysis.operation
           next unless analysis.public_send(analysis.state_column(operation)) == "queued" && analysis.updated_at < 30.minutes.ago
@@ -218,8 +218,27 @@ module AiMaterials
       end
     end
 
-    def ready_analyses
-      AiAudioAnalysis.where(transcription_state: "queued").or(AiAudioAnalysis.where(summary_state: "queued"))
+    def ready_analyses(include_ended: false)
+      waiting = AiAudioAnalysis.where(transcription_state: "queued").or(AiAudioAnalysis.where(summary_state: "queued"))
+      waiting = waiting.where(<<~SQL)
+        ai_audio_analyses.transcription_state = 'queued' OR NOT EXISTS (
+          SELECT 1 FROM ai_audio_segments AS segment
+          JOIN ai_audio_jobs AS job ON job.id = segment.ai_audio_job_id
+          WHERE segment.id = ai_audio_analyses.ai_audio_segment_id
+            AND job.processing_options->>'collection_pipeline' = 'two_stage'
+        )
+      SQL
+      return waiting unless BrowserRun.available?
+
+      ended = include_ended ? "" : "OR run.state = 'ended'"
+      waiting.where(<<~SQL)
+        NOT EXISTS (
+          SELECT 1 FROM ai_audio_segments AS segment
+          JOIN ai_browser_audio_runs AS run ON run.audio_job_id = segment.ai_audio_job_id
+          WHERE segment.id = ai_audio_analyses.ai_audio_segment_id
+          AND (run.state = 'interrupted' OR (run.state = 'active' AND run.expires_at <= now()) #{ended})
+        )
+      SQL
     end
 
     def reserved_usage(analysis, operation)

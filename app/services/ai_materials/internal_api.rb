@@ -12,9 +12,9 @@ module AiMaterials
       respond(404, error: "not_found")
     rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
       respond(409, error: "job_unavailable")
-    rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable
+    rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable
       respond(409, error: "analysis_unavailable")
-    rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput, AnalysisWorker::InvalidResult
+    rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput, AnalysisWorker::InvalidResult, CollectionReview::InvalidOutput
       respond(422, error: "invalid_output")
     end
 
@@ -22,6 +22,16 @@ module AiMaterials
 
     def dispatch(request)
       return respond(404, error: "not_found") unless request.post?
+
+      if (collection = %r{\A/internal/ai/v1/collections/([1-9][0-9]*)/(input|apply)\z}.match(request.path_info))
+        review = CollectionReview.new
+        token = request.get_header("HTTP_X_AI_LEASE")
+        if collection[2] == "input"
+          return respond(200, data: review.input(collection[1], token))
+        end
+        review.apply(collection[1], token)
+        return respond(200, data: nil)
+      end
 
       if request.path_info.start_with?("/internal/ai/v1/analyses/")
         return dispatch_analysis(request)

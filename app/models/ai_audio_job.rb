@@ -11,6 +11,14 @@ class AiAudioJob < ApplicationRecord
     ready = where(state: "queued").where(
       "browser_vad IS NOT NULL OR COALESCE(processing_options->>'detection', '') <> 'browser_vad'"
     )
+    if AiMaterials::BrowserRun.available?
+      ready = ready.where(<<~SQL)
+        NOT EXISTS (
+          SELECT 1 FROM ai_browser_audio_runs AS run WHERE run.audio_job_id = ai_audio_jobs.id
+          AND (run.state IN ('interrupted', 'ended') OR (run.state = 'active' AND run.expires_at <= now()))
+        )
+      SQL
+    end
     ready
   }
 
@@ -18,22 +26,50 @@ class AiAudioJob < ApplicationRecord
     processing_options&.fetch("detection", nil) == "browser_vad" && browser_vad.nil?
   end
 
+  def browser_work_pending?
+    return true if browser_vad_pending?
+    return false unless processing_options&.fetch("transcription", nil) == "browser"
+    return true unless state_completed?
+
+    progress = analysis_progress
+    progress[:transcribed_count] < progress[:generated_count]
+  end
+
+  def browser_run_state
+    return unless AiMaterials::BrowserRun.available? &&
+      (processing_options&.fetch("transcription", nil) == "browser" || processing_options&.fetch("detection", nil) == "browser_vad")
+
+    state = AiMaterials::BrowserRun.lease(self)&.fetch("state")
+    return state if state == "ended"
+    return unless browser_work_pending?
+
+    state || "interrupted"
+  end
+
+  def two_stage_collection?
+    processing_options&.fetch("collection_pipeline", nil) == "two_stage"
+  end
+
   def status_json
     {
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
-      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model"),
+      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline"),
+      collection_review: AiMaterials::CollectionReview.status(id),
+      browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
       **(processing_options ? analysis_progress : {})
     }
   end
   def organizing_in_progress?
     return false unless processing_options
+    return false if browser_run_state == "ended"
     return true if state_queued? || state_running?
     return false unless state_completed?
 
     progress = analysis_progress
     progress.fetch(:analysis_running) ||
+      %w[waiting running applying].include?(AiMaterials::CollectionReview.status(id)&.fetch("state")) ||
       (processing_options["transcription"] == "browser" && progress.fetch(:transcribed_count) < progress.fetch(:generated_count))
   end
 
@@ -54,7 +90,9 @@ class AiAudioJob < ApplicationRecord
       generated_count: segments.size, analyzed_count: finished, failed_count: failed,
       transcribed_count: analyses.count { |row| row.transcription_state == "succeeded" },
       naming_count: analyses.count { |row| row.summary_state == "succeeded" },
-      analysis_running: analyses.any?(&:active?)
+      analysis_running: analyses.any? do |row|
+        two_stage_collection? ? %w[queued running].include?(row.transcription_state) : row.active?
+      end
     }
   end
 end
