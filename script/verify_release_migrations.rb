@@ -31,8 +31,8 @@ module ReleaseMigrationVerification
     raise message unless condition
   end
 
-  def self.run!(*args)
-    output, error, status = Open3.capture3(CLI_ENV, *args, unsetenv_others: true)
+  def self.run!(*args, env: CLI_ENV, **options)
+    output, error, status = Open3.capture3(env, *args, unsetenv_others: true, **options)
     raise "#{args.first} failed: #{error}" unless status.success?
 
     output
@@ -240,10 +240,8 @@ module ReleaseMigrationVerification
       ReleaseMigrationApplicationProbe.verify_legacy!
     RUBY
     Bundler.with_unbundled_env do
-      output, error, status = Open3.capture3(env, "bin/rails", "runner", "-e", "test",
-        "script/release_migrations/legacy_probe.rb", chdir: main.to_s)
-      raise "Main app compatibility failed: #{output}#{error}" unless status.success?
-      puts output
+      puts run!("bin/rails", "runner", "-e", "test", "script/release_migrations/legacy_probe.rb",
+        env: ENV.to_h.merge(env), chdir: main.to_s)
     end
   end
 end
