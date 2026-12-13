@@ -52,37 +52,28 @@ module AiMaterials
     end
 
     def reserve!(analysis, operation)
-      # The enqueue transaction holds this lock through both the limit check and insert.
-      AiAudioAnalysisUsage.connection.execute("SELECT pg_advisory_xact_lock(1734026881)")
-      job = analysis.ai_audio_segment.ai_audio_job
-      now = Time.current.utc
+      lock_accounting!
       charge = estimate(analysis, operation)
-      usage = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES)
-      month = usage.where(created_at: now.beginning_of_month..)
-      day = usage.where(created_at: now.beginning_of_day..)
-      # 月額予算はWorkers AIの音声認識に限る。Geminiは下の回数上限とGatewayの上限で管理する。
-      if operation == "transcription"
-        month_cap = Integer(ENV.fetch("MITSUBACHI_AI_MONTHLY_MICRO_USD", MAX_MONTHLY_WORKERS_AI_COST.to_s), exception: false) || MAX_MONTHLY_WORKERS_AI_COST
-        reject_if_exceeds!(month.where(operation: "transcription"), :estimated_cost_micro_usd, charge, month_cap,
-          scope: :system, period: :monthly)
-      end
-
-      attribute = operation == "transcription" ? :audio_ms : :request_count
-      prefix, suffix = operation == "transcription" ? [ "cloud_audio", "ms" ] : [ "summary", "requests" ]
-      organization = job.organization
-      membership = job.organization_membership
-      organization_limits = self.class.limits(organization.ai_material_tenant_setting)
-      windows = { daily: day, monthly: month }
-      windows.each do |period, relation|
-        matching = relation.where(organization: organization, operation: operation)
-        limit = "#{prefix}_#{period}_#{suffix}"
-        reject_if_exceeds!(matching, attribute, charge, organization_limits.fetch(limit),
-          scope: :organization, period: period)
-      end
+      check_limits!(analysis, operation, charge, Time.current.utc)
+      job = analysis.ai_audio_segment.ai_audio_job
       analysis.ai_audio_analysis_usages.create!(
         **charge, operation: operation, state: "reserved",
-        organization: organization, organization_membership: membership
+        organization: job.organization, organization_membership: job.organization_membership
       )
+    end
+
+    # Callers hold the analysis lock. Later chunks keep the period of the
+    # first admission even if a single logical attempt crosses midnight.
+    def admit!(usage)
+      return if usage.admitted_at?
+
+      lock_accounting!
+      now = Time.current.utc
+      if usage.created_at.utc.to_date != now.to_date
+        charge = usage.attributes.symbolize_keys
+        check_limits!(usage.ai_audio_analysis, usage.operation, charge, now, exclude_id: usage.id)
+      end
+      usage.update!(admitted_at: now)
     end
 
     def self.cloud_cost(duration)
@@ -94,6 +85,37 @@ module AiMaterials
     end
 
     private
+
+    def lock_accounting!
+      # The caller's transaction holds this lock until the reservation update commits.
+      AiAudioAnalysisUsage.connection.execute("SELECT pg_advisory_xact_lock(1734026881)")
+    end
+
+    def check_limits!(analysis, operation, charge, now, exclude_id: nil)
+      job = analysis.ai_audio_segment.ai_audio_job
+      usage = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES)
+      usage = usage.where.not(id: exclude_id) if exclude_id
+      month = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_month)
+      day = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_day)
+      # 月額予算はWorkers AIの音声認識に限る。Geminiは下の回数上限とGatewayの上限で管理する。
+      if operation == "transcription"
+        month_cap = Integer(ENV.fetch("MITSUBACHI_AI_MONTHLY_MICRO_USD", MAX_MONTHLY_WORKERS_AI_COST.to_s), exception: false) || MAX_MONTHLY_WORKERS_AI_COST
+        reject_if_exceeds!(month.where(operation: "transcription"), :estimated_cost_micro_usd, charge, month_cap,
+          scope: :system, period: :monthly)
+      end
+
+      attribute = operation == "transcription" ? :audio_ms : :request_count
+      prefix, suffix = operation == "transcription" ? [ "cloud_audio", "ms" ] : [ "summary", "requests" ]
+      organization = job.organization
+      organization_limits = self.class.limits(organization.ai_material_tenant_setting)
+      windows = { daily: day, monthly: month }
+      windows.each do |period, relation|
+        matching = relation.where(organization: organization, operation: operation)
+        limit = "#{prefix}_#{period}_#{suffix}"
+        reject_if_exceeds!(matching, attribute, charge, organization_limits.fetch(limit),
+          scope: :organization, period: period)
+      end
+    end
 
     def reject_if_exceeds!(usage, attribute, charge, limit, scope:, period:)
       used = usage.sum(attribute)

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_003400) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -54,6 +54,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_003400) do
     t.bigint "estimated_cost_micro_usd", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "admitted_at"
+    t.index "COALESCE(admitted_at, created_at)", name: "index_ai_audio_analysis_usages_on_accounting_time"
     t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
     t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
     t.index [ "organization_id", "created_at" ], name: "idx_audio_analysis_usage_org_time"

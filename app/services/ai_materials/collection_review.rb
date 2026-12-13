@@ -78,7 +78,14 @@ module AiMaterials
 
     def input(id, token)
       with_review(id, token, "running") do |job, _review|
-        snapshot(job).fetch(:input)
+        data = snapshot(job)
+        if job.two_stage_collection?
+          data.fetch(:analyses).each_value do |analysis|
+            usage = analysis.ai_audio_analysis_usages.find_by(operation: "summary", state: "reserved")
+            UsageBudget.new.admit!(usage) if usage
+          end
+        end
+        data.fetch(:input)
       end
     end
 

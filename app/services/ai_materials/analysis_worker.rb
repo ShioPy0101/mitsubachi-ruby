@@ -56,7 +56,8 @@ module AiMaterials
     def permit(id:, token:)
       with_lease(id, token) do |analysis, operation|
         authorized_source!(analysis, operation)
-        raise Unavailable unless reserved_usage(analysis, operation)
+        usage = reserved_usage(analysis, operation) || raise(Unavailable)
+        UsageBudget.new.admit!(usage)
       end
     end
 
