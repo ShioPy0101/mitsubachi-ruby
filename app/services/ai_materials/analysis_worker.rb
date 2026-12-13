@@ -54,10 +54,15 @@ module AiMaterials
     end
 
     def permit(id:, token:)
-      with_lease(id, token) do |analysis, operation|
+      result = with_lease(id, token) do |analysis, operation|
         authorized_source!(analysis, operation)
-        raise Unavailable unless reserved_usage(analysis, operation)
+        usage = reserved_usage(analysis, operation) || raise(Unavailable)
+        UsageBudget.new.admit!(usage)
+      rescue UsageBudget::Limit => error
+        AnalysisLog.record(analysis, "usage_rejected", operation, reason: "analysis_limit", **error.details)
+        error
       end
+      raise result if result.is_a?(UsageBudget::Limit)
     end
 
     def complete(id:, token:, result:)

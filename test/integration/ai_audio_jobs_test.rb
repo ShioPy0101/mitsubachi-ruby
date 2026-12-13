@@ -267,6 +267,33 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal segments, summary_job[:segments]
   end
 
+  test "UTC日付をまたいだ予約は初回推論前に新しい日次枠を確認する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    settings = @organization.ai_material_tenant_setting
+    settings.update!(summary_daily_requests: 1)
+    segment = create_analysis_segment!
+    analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
+    old = nil
+    today = Time.utc(2026, 12, 10, 0, 1)
+    budget = AiMaterials::UsageBudget.new
+    travel_to(today - 2.minutes) { analysis.with_lock { old = budget.reserve!(analysis, "summary") } }
+    travel_to(today) do
+      current = analysis.with_lock { budget.reserve!(analysis, "summary") }
+      assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.admit!(old) } }
+      assert_nil old.reload.admitted_at
+      current.update!(state: "released")
+      analysis.with_lock { budget.admit!(old) }
+      assert_equal today, old.reload.admitted_at
+      assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.reserve!(analysis, "summary") } }
+    end
+
+    travel_to(today + 1.day) do
+      analysis.with_lock { budget.admit!(old.reload) }
+      assert_equal today, old.reload.admitted_at
+    end
+  end
+
   test "提供元の制限を組織の使用量制限と区別して監査に記録する" do
     @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
