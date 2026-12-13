@@ -136,13 +136,17 @@ class Api::V1::AiAudioJobsController < ApplicationController
       return render_api_error(:forbidden, "音声素材の分割を再試行できません", status: :forbidden)
     end
 
-    current_membership.with_lock do
-      if job.reload.state_failed? && jobs_for_membership.where(state: %w[queued running]).count < MAX_SOURCES
-        job.update!(state: "queued", error_code: nil)
+    changed = current_membership.with_lock do
+      job.with_lock do
+        next false unless job.split_retryable? && jobs_for_membership.where(state: %w[queued running]).count < MAX_SOURCES
+
+        job.update!(state: "queued", error_code: nil, split_stage: nil)
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user, audio_job_id: job.id,
           event: "queued", operation: "split", details: { retry: true })
       end
     end
+    return render_api_error(:conflict, "この分割処理は再試行できません", status: :conflict) unless changed
+
     render json: { data: job.status_json }, status: :accepted
   end
 
@@ -189,6 +193,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
       if failed
         job.update!(state: "failed", error_code: "browser_vad_failed")
+        AiMaterials::BrowserRun.record_failure(job, { "stage" => "vad", "code" => "worker_error" })
       else
         job.update!(browser_vad: AiMaterials::BrowserVad.validate!(result, source))
         if job.processing_options["transcription"] != "browser" && AiMaterials::BrowserRun.lease(job)
@@ -214,6 +219,8 @@ class Api::V1::AiAudioJobsController < ApplicationController
     changed = job.with_lock do
       next false unless job.browser_work_pending?
       if %w[resume heartbeat].include?(action)
+        next false if job.state_failed? && !job.split_retryable?
+
         policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
         next false unless policy.allowed?(:split) && (!job.browser_vad_pending? || policy.options["detection"] == "browser_vad")
         transcription = job.processing_options["transcription"]
@@ -240,11 +247,13 @@ class Api::V1::AiAudioJobsController < ApplicationController
       end
       if applied && action == "pause" && body["failure"].is_a?(Hash)
         AiMaterials::BrowserRun.record_failure(job, body["failure"])
+        job.update!(error_code: "browser_processing_failed") unless job.state_failed?
       end
       if applied && action == "resume"
         changes = {}
         changes[:processing_options] = job.processing_options.merge(options) if options
-        changes.merge!(state: "queued", error_code: nil) if job.state_failed?
+        changes[:error_code] = nil if job.error_code == "browser_processing_failed"
+        changes.merge!(state: "queued", error_code: nil, split_stage: nil) if job.state_failed?
         job.update!(changes) if changes.any?
         analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id))
         analyses.where(transcription_state: "queued").or(analyses.where(summary_state: "queued"))
