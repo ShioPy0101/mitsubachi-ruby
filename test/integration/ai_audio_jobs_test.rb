@@ -1,0 +1,800 @@
+require "test_helper"
+
+class AiAudioJobsTest < ActionDispatch::IntegrationTest
+  setup do
+    @actor = users(:one)
+    @organization = organizations(:one)
+    @path = "/api/v1/organizations/#{@organization.id}/ai_audio_jobs"
+    @membership = @actor.active_membership_for(@organization)
+    @membership.create_ai_material_membership_setting!(enabled: true, can_split: true)
+    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
+    @saved_paths = []
+    sign_in_with_magic_link(@actor)
+  end
+
+  teardown do
+    @saved_paths.each { |path| FileUtils.rm_f(path) }
+  end
+
+  test "複数の既存素材を保存し直さず一括登録し、同じ送信IDでは重複させない" do
+    audio = create_audio!(organization: @organization)
+    second = create_audio!(organization: @organization)
+    body = { source_ids: [ audio.id, second.id ], submission_id: SecureRandom.uuid }
+    assert_no_difference "DriveItem.count" do
+      assert_difference "AiAudioJob.count", 2 do
+        post @path, params: body, as: :json
+        assert_response :accepted
+      end
+      assert_no_difference "AiAudioJob.count" do
+        post @path, params: body, as: :json
+        assert_response :accepted
+      end
+    end
+    assert_equal [ audio.id, second.id ].sort, response.parsed_body.fetch("data").pluck("source_id").sort
+    get @path, params: { submission_id: body[:submission_id] }
+    assert_response :ok
+    assert_equal 2, response.parsed_body.fetch("data").length
+    assert_equal wav, audio.absolute_storage_path.binread
+  end
+
+  test "音声整理は組織の設定を使い、分割完了時にクラウド文字起こしを予約する" do
+    audio = create_audio!(organization: @organization)
+    parent = @organization.drive_items.create!(name: "source folder", owner_user: @actor, item_type: :directory)
+    audio.update!(parent: parent)
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
+    @organization.ai_material_tenant_setting.update!(processing_options: {})
+    post @path, params: body, as: :json
+    assert_response :forbidden
+    @organization.ai_material_tenant_setting.update!(processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
+    post @path, params: body, as: :json
+    assert_response :accepted
+    prepared_folder_id = response.parsed_body.fetch("data").sole.fetch("output_folder_id")
+    assert_equal prepared_folder_id, audio.reload.parent_id
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
+      mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+      mp3.rewind
+      worker.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [ [ 0, 1000 ] ], files: [ { tempfile: mp3 } ])
+    end
+    job = AiAudioJob.find(lease[:id])
+    segment = job.ai_audio_segments.first
+    @saved_paths << segment.drive_item.absolute_storage_path
+    assert_equal parent, job.output_folder.parent
+    assert_equal job.output_folder, audio.reload.parent
+    assert_equal prepared_folder_id, job.output_folder_id
+    analysis = segment.ai_audio_analysis
+    assert_equal "queued", analysis.transcription_state
+    assert analysis.correction_requested
+    assert_equal "reserved", analysis.ai_audio_analysis_usages.sole.state
+    get "/api/v1/organizations/#{@organization.id}/drive_items/#{segment.drive_item_id}/ai_analysis"
+    assert_response :ok
+    assert_equal "queued", response.parsed_body.dig("data", "transcription_state")
+  end
+
+  test "処理中の同じ音声は再登録できる別の音声とは区別する" do
+    first = create_audio!(organization: @organization)
+    second = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ first.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+    post @path, params: { source_ids: [ first.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :conflict
+    post @path, params: { source_ids: [ second.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+  end
+
+  test "元音声を格納してからブラウザ発話検出結果を待ち、同じフォルダで分割する" do
+    audio = create_audio!(organization: @organization)
+    original_name = audio.filename
+    original_path = audio.absolute_storage_path
+    audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    @organization.ai_material_tenant_setting.update!(
+      processing_options: { "enabled" => true, "detection" => "browser_vad" }
+    )
+    body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
+
+    assert_difference "DriveItem.count", 1 do
+      post @path, params: body, as: :json
+      assert_response :accepted
+    end
+    job = response.parsed_body.fetch("data").sole
+    assert job.fetch("browser_vad_pending")
+    assert_equal job.fetch("output_folder_id"), audio.reload.parent_id
+    assert_equal "000-#{original_name}", audio.filename
+    assert_equal original_path, audio.absolute_storage_path
+    assert_equal wav, original_path.binread
+    worker = AiMaterials::WorkerJobs.new
+    assert_nil worker.claim
+
+    browser_vad_path = "#{@path}/#{job.fetch('id')}/complete_browser_vad"
+    post browser_vad_path, params: { failed: true }, as: :json
+    assert_response :accepted
+    assert_equal "browser_vad_failed", response.parsed_body.dig("data", "error_code")
+    assert_equal job.fetch("output_folder_id"), audio.reload.parent_id
+    post "#{@path}/#{job.fetch('id')}/retry_split"
+    assert_response :accepted
+    assert response.parsed_body.dig("data", "browser_vad_pending")
+    assert_nil worker.claim
+
+    vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy",
+      duration_ms: 10, speech_ms: 0, segment_count: 0, segments: [], source_sha256: audio.file_hash }
+    post browser_vad_path, params: { browser_vad: vad }, as: :json
+    assert_response :accepted
+    refute response.parsed_body.dig("data", "browser_vad_pending")
+    lease = worker.claim
+    assert_equal job.fetch("id"), lease.fetch(:id)
+    assert_equal original_path.to_s, lease.fetch(:source_path)
+    assert_no_difference "DriveItem.count" do
+      worker.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [], files: [])
+    end
+    assert_equal job.fetch("output_folder_id"), AiAudioJob.find(lease[:id]).output_folder_id
+  end
+
+  test "別組織のIDや偽の音声が混ざる場合は一件も登録しない" do
+    own = create_audio!(organization: @organization)
+    foreign = create_audio!(organization: organizations(:two))
+    fake = create_audio!(organization: @organization, content: "not audio")
+    assert_no_difference "AiAudioJob.count" do
+      post @path, params: { source_ids: [ own.id, foreign.id ], submission_id: SecureRandom.uuid }, as: :json
+      assert_response :not_found
+      post @path, params: { source_ids: [ own.id, fake.id ], submission_id: SecureRandom.uuid }, as: :json
+      assert_response :unsupported_media_type
+    end
+  end
+
+  test "処理開始前に権限が取り消されると素材のパスを渡さない" do
+    audio = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+    @membership.ai_material_membership_setting.update!(can_split: false)
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    assert_equal "failed", job.reload.state
+    assert_equal "source_unavailable", job.error_code
+  end
+
+  test "Workerは元音声を変更せず保存先にMP3のDriveItemを登録する" do
+    audio = create_audio!(organization: @organization)
+    destination = @organization.drive_items.create!(name: "destination", owner_user: @actor, item_type: :directory)
+    post @path, params: { source_ids: [ audio.id ], destination_id: destination.id, submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    assert_equal audio.absolute_storage_path.to_s, lease[:source_path]
+    Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
+      mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+      mp3.flush
+      rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+      internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+      internal.header("X-AI-Lease", lease[:lease_token])
+      assert_difference "DriveItem.count", 2 do
+        internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/complete", {
+          intervals: "[[100,500]]", files: [ Rack::Test::UploadedFile.new(mp3.path, "audio/mpeg") ]
+        })
+        assert_equal 200, internal.last_response.status, internal.last_response.body
+      end
+    end
+    job = AiAudioJob.find(lease[:id])
+    segment = job.ai_audio_segments.first
+    @saved_paths << segment.drive_item.absolute_storage_path
+    assert_equal "completed", job.state
+    assert_equal destination, job.output_folder.parent
+    assert_equal "segment_001.mp3", segment.drive_item.filename
+    assert_equal [ 100, 500 ], [ segment.start_ms, segment.end_ms ]
+    assert_equal wav, audio.reload.absolute_storage_path.binread
+    assert_nil audio.parent_id
+  end
+
+  test "ブラウザの結果を保存し、要約を重複予約せず専用監査に記録する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    item = segment.drive_item
+    item.parent.children.create!(organization: @organization, owner_user: @actor, item_type: :file,
+      name: "001_東京行き の案内", extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    segments = [ { "start" => 0.1, "end" => 0.9, "text" => "次は東経です" } ]
+    turbo_model = "onnx-community/whisper-large-v3-turbo"
+    post endpoint, params: { operation: "browser_transcription", segment_id: segment.id, correct_transcription: true,
+      schema_version: 1, model: turbo_model, transcription: "次は東経です",
+      transcription_segments: segments, duration_ms: 1000, source_sha256: segment.drive_item.file_hash }, as: :json
+    assert_response :accepted
+    assert_equal "queued", response.parsed_body.dig("data", "summary_state")
+    assert_equal "browser", response.parsed_body.dig("data", "transcription_method")
+    assert_equal turbo_model, segment.ai_audio_analysis.transcription_model
+    assert_no_difference "AiAudioAnalysisUsage.count" do
+      post endpoint, params: { operation: "browser_transcription", segment_id: segment.id,
+        schema_version: 1, model: "onnx-community/whisper-base", transcription: "次は東京です",
+        duration_ms: 1000, source_sha256: "a" * 64 }, as: :json
+      assert_response :unprocessable_content
+    end
+    assert_no_difference "AiAudioAnalysisUsage.count" do
+      2.times do
+        post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+        assert_response :accepted
+      end
+    end
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    assert_equal "summary", job[:operation]
+    assert_equal "次は東経です", job[:transcription]
+    assert_equal segments, job[:segments]
+    worker.permit(id: job[:id], token: job[:lease_token])
+    worker.complete(id: job[:id], token: job[:lease_token], result: {
+      "summary" => "東京への案内", "model" => "mock", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
+      "keywords" => [ "東京" ], "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
+      "correction_status" => "applied", "estimated_cost_micro_usd" => 200_000
+    })
+    get endpoint
+    assert_response :ok
+    assert_equal "東京への案内", response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal "次は東京です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
+    assert_equal "次は東経です", response.parsed_body.dig("data", 0, "analysis", "transcription")
+    assert_equal item.id, response.parsed_body.dig("data", 0, "drive_item_id")
+    assert_equal "001_東京行き の案内 (2).mp3", item.reload.filename
+    assert_equal "consumed", segment.ai_audio_analysis.ai_audio_analysis_usages.sole.state
+    assert_equal 200_000, segment.ai_audio_analysis.ai_audio_analysis_usages.sole.estimated_cost_micro_usd
+    events = AiAuditEvent.where(analysis_id: job[:id]).pluck(:event)
+    assert_includes events, "saved"
+    assert_includes events, "completed"
+    refute AiAuditEvent.where(analysis_id: job[:id]).any? { |event| event.details.to_json.include?("東京") }
+    assert_equal turbo_model, AiAuditEvent.find_by!(analysis_id: job[:id], event: "saved").details.fetch("model")
+  end
+
+  test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    path = segment.drive_item.absolute_storage_path
+    FileUtils.mkdir_p(path.dirname)
+    path.binwrite("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+    @saved_paths << path
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: {
+      operation: "transcription", segment_id: segment.id, correct_transcription: true
+    }, as: :json
+    assert_response :accepted
+    worker = AiMaterials::AnalysisWorker.new
+    transcription_job = worker.claim
+    assert_equal "transcription", transcription_job[:operation]
+    segments = [ { "start" => 0, "end" => 0.8, "text" => "新宿行きです。" } ]
+    worker.complete(id: transcription_job[:id], token: transcription_job[:lease_token], result: {
+      "transcription" => "新宿行きです。", "model" => "mock", "audio_ms" => 1000, "request_count" => 1,
+      "segments" => segments
+    })
+
+    summary_job = worker.claim
+    assert_equal "summary", summary_job[:operation]
+    assert_equal "新宿行きです。", summary_job[:transcription]
+    assert_equal segments, summary_job[:segments]
+  end
+
+  test "提供元の制限を組織の使用量制限と区別して監査に記録する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    provider_post = { "destination" => "https://generativelanguage.googleapis.com/v1beta/models/test:generateContent",
+      "sent_at" => "2026-12-06T00:00:00Z", "status" => 429, "gateway_request_id" => "request-id",
+      "body" => { "contents" => [ { "parts" => [ { "text" => "テスト用の原文" } ] } ] } }
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "gemini", "failure_code" => "provider_limit", "provider_status" => 429,
+      "gateway_status" => 502, "error_body" => "private provider response", "provider_posts" => [ provider_post ]
+    })
+    event = AiAuditEvent.find_by!(analysis_id: job[:id], event: "usage_rejected")
+    assert_equal "gemini", event.details.fetch("failure_source")
+    assert_equal 429, event.details.fetch("provider_status")
+    assert_not event.details.key?("limit_scope")
+    assert_not event.details.key?("error_body")
+    assert_equal [ provider_post ], event.provider_posts
+  end
+
+  test "開発用Gatewayの上限値と拒否理由をシステム監査に表示する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @membership.update!(role: :organization_admin)
+    segment = create_analysis_segment!
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "テスト原文", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "gateway", "failure_code" => "development_limit",
+      "gateway_status" => 429, "limit_maximum" => 20, "limit_used" => 20
+    })
+    entry = AiAuditEvent.find_by!(analysis_id: job[:id], event: "usage_rejected")
+    assert_equal 20, entry.details.fetch("limit_used")
+    @actor.update!(role: :system_admin)
+    get "/api/v1/system_admin/ai_audit_events", params: { event: "usage_rejected" }
+    assert_response :ok
+    details = response.parsed_body.fetch("data").sole.fetch("details")
+    assert_equal "development_limit", details.fetch("failure_code")
+    assert_equal "process", details.fetch("limit_period")
+    assert_equal 20, details.fetch("limit_maximum")
+    assert_equal 20, details.fetch("limit_used")
+  end
+
+  test "AIの命名前に手動で変更された素材名を保持する" do
+    segment = create_analysis_segment!
+    item = segment.drive_item
+    travel 1.second do
+      item.update!(name: "手動で指定した名前")
+      item.update!(name: "segment_001")
+    end
+    item.with_lock { refute AiMaterials::SegmentFilename.apply(item, segment, "行先の案内") }
+    assert_equal "segment_001.mp3", item.reload.filename
+  end
+
+  test "異常なブラウザ文字起こしを保存せず、保存済みの異常結果もGeminiに送らない" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    broken = "Washreu의 fest Bom safer par españ。" * 5
+    payload = { operation: "browser_transcription", segment_id: segment.id,
+      schema_version: 1, model: "onnx-community/whisper-base", transcription: broken,
+      duration_ms: 1000, source_sha256: segment.drive_item.file_hash }
+
+    assert_no_difference "AiAudioAnalysis.count" do
+      post endpoint, params: payload, as: :json
+      assert_response :unprocessable_content
+      post endpoint, params: payload.merge(model: "unknown", transcription: "次は東京です。"), as: :json
+      assert_response :unprocessable_content
+    end
+
+    post endpoint, params: payload.merge(transcription: "次は東京です。", language: "ja"), as: :json
+    assert_response :ok
+    assert_equal "ja", response.parsed_body.dig("data", "language")
+    post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    analysis = segment.ai_audio_analysis
+    analysis.update!(transcription: broken)
+
+    get endpoint
+    assert_equal true, response.parsed_body.dig("data", 0, "analysis", "transcription_invalid")
+    assert_nil response.parsed_body.dig("data", 0, "analysis", "transcription")
+    assert_no_difference "AiAudioAnalysisUsage.count" do
+      post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+      assert_response :unprocessable_content
+    end
+    assert_nil AiMaterials::AnalysisWorker.new.claim
+    assert_equal "released", analysis.ai_audio_analysis_usages.sole.state
+    assert_equal "invalid_transcript", analysis.reload.error_code
+    assert_equal "segment_001.mp3", segment.drive_item.reload.filename
+  end
+
+  test "外部POSTの本文はシステム管理者の監査詳細でのみ取得できる" do
+    @membership.update!(role: :organization_admin)
+    post_data = { destination: "https://generativelanguage.googleapis.com/v1beta/models/test:generateContent",
+      sent_at: "2026-12-06T00:00:00Z", status: 503, gateway_request_id: "gateway-id",
+      provider_request_id: "provider-id", body: { contents: [ { parts: [ { text: "監査テスト用の原文" } ] } ] } }
+    event = AiAuditEvent.create!(organization: @organization, actor_user: @actor, event: "failed",
+      operation: "summary", details: { provider_posts: [ post_data ] })
+    foreign = Organization.create!(name: "別組織")
+    AiAuditEvent.create!(organization: foreign, event: "failed", operation: "summary",
+      details: { provider_posts: [ post_data ] })
+    path = "/api/v1/system_admin/ai_audit_events"
+    get "#{path}/#{event.id}"
+    assert_response :forbidden
+
+    @actor.update!(role: :system_admin)
+    get path, params: { organization_id: @organization.id }
+    assert_response :ok
+    assert_equal [ event.id ], response.parsed_body.fetch("data").pluck("id")
+    row = response.parsed_body.fetch("data").sole
+    assert_equal 503, row.dig("provider_posts", 0, "status")
+    refute_includes response.body, "監査テスト用の原文"
+    assert_nil row.dig("details", "provider_posts")
+
+    get "#{path}/#{event.id}"
+    assert_response :ok
+    assert_includes response.headers.fetch("Cache-Control"), "no-store"
+    assert_equal post_data.deep_stringify_keys, response.parsed_body.fetch("data").sole
+  end
+
+  test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
+    segment = create_analysis_segment!
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    assert_no_difference "AiAudioAnalysisUsage.count" do
+      post endpoint, params: { operation: "transcription", segment_id: segment.id }, as: :json
+      assert_response :too_many_requests
+    end
+    assert_includes AiAuditEvent.where(audio_job_id: segment.ai_audio_job_id).pluck(:event), "usage_rejected"
+  end
+
+  test "システムの月額上限はWorkers AIだけに適用し、Geminiは別の回数上限を使う" do
+    key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
+    previous = ENV[key]
+    ENV[key] = "0"
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    settings = @organization.ai_material_tenant_setting
+    settings.update!(summary_daily_requests: 0)
+    segment = create_analysis_segment!
+    endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+
+    post endpoint, params: { operation: "transcription", segment_id: segment.id }, as: :json
+    assert_response :too_many_requests
+    post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :too_many_requests
+
+    rejections = AiAuditEvent.where(audio_job_id: segment.ai_audio_job_id, event: "usage_rejected")
+    assert_equal({ "limit_scope" => "system", "limit_period" => "monthly", "limit_unit" => "estimated_cost_micro_usd" },
+      rejections.find_by!(operation: "transcription").details.slice("limit_scope", "limit_period", "limit_unit"))
+    assert_equal({ "limit_scope" => "organization", "limit_period" => "daily", "limit_unit" => "request_count", "limit_maximum" => 0, "limit_used" => 0, "limit_requested" => 1 },
+      rejections.find_by!(operation: "summary").details.except("reason"))
+
+    @membership.update!(role: :organization_admin)
+    @actor.update!(role: :system_admin)
+    get "/api/v1/system_admin/ai_audit_events", params: { event: "usage_rejected", audio_job_id: segment.ai_audio_job_id }
+    assert_response :ok
+    events = response.parsed_body.fetch("data").index_by { |event| event.fetch("operation") }
+    assert_equal 0, events.fetch("transcription").fetch("details").fetch("limit_used")
+    assert_equal 0, events.fetch("summary").fetch("details").fetch("limit_used")
+
+    settings.update!(summary_daily_requests: 1)
+    post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    assert_equal "summary", segment.ai_audio_analysis.ai_audio_analysis_usages.sole.operation
+  ensure
+    ENV[key] = previous
+  end
+
+  test "既存のGeminiの見積額はWorkers AIの月額使用量に加算しない" do
+    key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
+    previous = ENV[key]
+    ENV[key] = "1000"
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    segment = create_analysis_segment!
+    analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash)
+    analysis.ai_audio_analysis_usages.create!(organization: @organization, organization_membership: @membership,
+      operation: "summary", state: "unknown", model: AiMaterials::UsageBudget::SUMMARY_MODEL,
+      request_count: 1, estimated_cost_micro_usd: AiMaterials::UsageBudget::SUMMARY_RESERVATION_MICRO_USD)
+
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "transcription", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    assert analysis.ai_audio_analysis_usages.exists?(operation: "transcription", state: "reserved")
+  ensure
+    ENV[key] = previous
+  end
+
+  test "全体補正を音声の再生成なしで反映し、失敗時は既存の名前と文章を保つ" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    root = @organization.drive_items.create!(name: "放送", owner_user: @actor, item_type: :directory)
+    candidate = @organization.drive_items.create!(name: "到着案内", parent: root, owner_user: @actor, item_type: :directory)
+    conflicting_folder = @organization.drive_items.create!(name: "新得 駅放送", parent: candidate,
+      owner_user: @actor, item_type: :directory)
+    job.output_folder.update!(parent: root)
+    job.update!(destination: root, processing_options: { "gemini" => true, "transcription" => "browser", "routing" => true })
+    original_path = job.source.absolute_storage_path
+    original_name = job.source.filename
+    original_folder_id = job.output_folder_id
+    segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "新徳到着です。",
+      summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内", entities: [ "新得" ] })
+    untouched = @organization.drive_items.create!(name: "002_発車案内", parent: job.output_folder,
+      owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", file_hash: "c" * 64)
+    second = job.ai_audio_segments.create!(drive_item: untouched, position: 2, start_ms: 1000, end_ms: 2200)
+    second.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: untouched.file_hash, transcription: "新得から発車します。", summary_state: "succeeded",
+      summary: { correction_status: "applied", corrected_transcription: "新得駅から発車します。", filename_title: "発車案内" })
+    intervals = job.ai_audio_segments.order(:position).pluck(:id, :position, :start_ms, :end_ms)
+    untouched_timestamp = untouched.reload.updated_at
+    AiMaterials::CollectionReview.enqueue(job)
+    ordinary = @organization.drive_items.create!(name: "別の音声", parent: job.output_folder,
+      owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3")
+    drive_path = "/api/v1/organizations/#{@organization.id}/drive_items"
+    get drive_path, params: { parent_id: original_folder_id }
+    assert_response :ok
+    listings = response.parsed_body.index_by { |row| row.fetch("id") }
+    assert_equal true, listings.fetch(segment.drive_item_id)["ai_collection_pending"]
+    assert_nil listings.fetch(ordinary.id)["ai_collection_pending"]
+    token = "a" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    input = review.input(job.id, token)
+    assert_equal [
+      { "id" => candidate.id, "path" => candidate.name },
+      { "id" => conflicting_folder.id, "path" => "#{candidate.name} / #{conflicting_folder.name}" }
+    ], input.fetch(:destinations)
+    assert_equal [ segment.id, second.id ], input.fetch(:items).pluck(:id)
+    assert_equal [ "新徳到着です。", "新得から発車します。" ], input.fetch(:items).pluck(:raw)
+    assert_equal [ "新得到着です。", "新得駅から発車します。" ], input.fetch(:items).pluck(:corrected)
+    assert_equal "002_発車案内.mp3", input.fetch(:items).last.fetch(:filename)
+    assert_equal "発車案内", input.fetch(:items).last.fetch(:proposed_filename)
+    plan = { folder_title: "../outside", items: [
+      { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" },
+      { id: second.id, title: nil, text: nil }
+    ] }
+    save_plan = -> {
+      connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
+    }
+    save_plan.call
+    assert_no_difference -> { AiAuditEvent.where(audio_job_id: job.id, operation: "collection_review", event: "completed").count } do
+      assert_raises(AiMaterials::CollectionReview::InvalidOutput) { review.apply(job.id, token) }
+    end
+    assert_equal "segment_001", segment.drive_item.reload.name
+    assert_nil job.source.reload.parent_id
+    assert_equal "新得到着です。", segment.ai_audio_analysis.reload.result_json.fetch(:corrected_transcription)
+
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='failed', lease_token=NULL, lease_expires_at=NULL")
+    post "#{@path}/#{job.id}/retry_collection_review"
+    assert_response :accepted
+    assert_equal "waiting", response.parsed_body.dig("data", "collection_review", "state")
+
+    plan[:folder_title] = "新得 駅放送"
+    plan[:destination_id] = candidate.id
+    save_plan.call
+    assert_no_difference "DriveItem.count" do
+      review.apply(job.id, token)
+      assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
+    end
+    assert_equal "001-まもなく到着.mp3", segment.drive_item.reload.filename
+    assert_equal "002_発車案内.mp3", untouched.reload.filename
+    assert_equal untouched_timestamp, untouched.updated_at
+    assert_equal intervals, job.ai_audio_segments.order(:position).pluck(:id, :position, :start_ms, :end_ms)
+    audit = AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole
+    assert_equal @actor.id, audit.actor_user_id
+    assert_equal({ "source_id" => job.source_id, "output_folder_id" => original_folder_id, "segment_count" => 2,
+      "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true }, audit.details)
+    assert_nil job.source.reload.parent_id
+    assert_equal original_name, job.source.filename
+    assert_equal "別の音声.mp3", ordinary.reload.filename
+    assert_equal original_folder_id, ordinary.parent_id
+    assert_equal "新得 駅放送", conflicting_folder.reload.name
+    assert_equal candidate.id, conflicting_folder.parent_id
+    assert_equal original_path, job.source.absolute_storage_path
+    assert_equal wav, original_path.binread
+    assert_equal "新得 駅放送 (1)", job.output_folder.reload.name
+    assert_equal candidate.id, job.output_folder.parent_id
+    assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
+    get drive_path, params: { parent_id: original_folder_id }
+    assert_response :ok
+    listings = response.parsed_body.index_by { |row| row.fetch("id") }
+    assert_nil listings.fetch(segment.drive_item_id)["ai_collection_pending"]
+    get "#{@path}/#{job.id}/analyses"
+    assert_response :ok
+    assert_equal "まもなく新得に到着します。", response.parsed_body.dig("data", 0, "analysis", "collection_transcription")
+    assert_equal "新得到着です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
+    assert_nil response.parsed_body.dig("data", 1, "analysis", "collection_transcription")
+    assert_equal "新得駅から発車します。", response.parsed_body.dig("data", 1, "analysis", "corrected_transcription")
+  end
+
+  test "二段階の素材整理は個別補正を呼ばず、保存した構文補正を経て命名を反映する" do
+    schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の二段階補正スキーマが必要です" unless File.file?(schema)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(schema))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: {
+      "enabled" => true, "gemini" => true, "transcription" => "browser"
+    })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser", "collection_pipeline" => "two_stage" })
+    analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded",
+      transcription_method: "browser", transcription: "新徳です。", source_sha256: segment.drive_item.file_hash)
+    AiMaterials::SegmentAnalyses.new.enqueue(segment, "summary")
+    AiMaterials::CollectionReview.enqueue(job)
+
+    assert AiMaterials::CollectionReview.two_stage_available?
+    assert_nil AiMaterials::AnalysisWorker.new.claim
+    assert_equal "queued", analysis.reload.summary_state
+    assert_equal false, job.status_json.fetch(:analysis_running)
+    assert_equal 1, job.status_json.fetch(:transcribed_count)
+
+    token = "a" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    snapshot = review.input(job.id, token)
+    assert_equal "新徳です。", snapshot.fetch(:items).sole.fetch(:raw)
+    revised = { id: segment.id, text: "新得です。" }
+    progress = { syntax: [ revised ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET stage_progress=#{connection.quote(progress.to_json)}")
+    assert_equal({ segment.id => "新得です。" }, AiMaterials::CollectionReview.syntax_texts(job.id))
+    assert_equal 1, job.status_json.dig(:collection_review, "syntax_count")
+
+    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内") ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(snapshot.to_json)}, result=#{connection.quote(plan.to_json)}")
+    review.apply(job.id, token)
+
+    assert_equal "新得放送", job.output_folder.reload.name
+    assert_equal "001-到着.mp3", segment.drive_item.reload.filename
+    assert_equal "新徳です。", analysis.reload.transcription
+    assert_equal "新得です。", analysis.summary.fetch("corrected_transcription")
+    assert_equal "新得です。", analysis.summary.fetch("formatted_transcription")
+    assert_equal "到着案内", analysis.summary.fetch("summary")
+    assert_equal "consumed", analysis.ai_audio_analysis_usages.sole.state
+    assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
+  end
+
+  test "個別補正を適用できなかった場合も保存した原文で全体補正へ進める" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマが必要です" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser" })
+    analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "案内の原文。",
+      summary_state: "succeeded", summary: { correction_status: "not_applied", summary: "案内" })
+    AiMaterials::CollectionReview.enqueue(job)
+    token = "b" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+
+    get "#{@path}/#{job.id}"
+    assert_response :ok
+    assert_equal 0, response.parsed_body.dig("data", "failed_count")
+    input = AiMaterials::CollectionReview.new.input(job.id, token).fetch(:items).sole
+    assert_equal "案内の原文。", input.fetch(:raw)
+    assert_nil input.fetch(:corrected)
+
+    analysis.update!(summary_state: "failed")
+    assert_equal 1, job.reload.status_json.fetch(:failed_count)
+    assert_raises(AiMaterials::CollectionReview::Unavailable) { AiMaterials::CollectionReview.new.input(job.id, token) }
+  end
+
+  test "指定フォルダと処理範囲を記録し、ブラウザ処理を明示的に再開する" do
+    migrations = Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations")
+    migration = migrations.join("0002_browser_audio_runs.sql")
+    skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    tenant = @organization.ai_material_tenant_setting
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
+    audio = create_audio!(organization: @organization)
+    audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    root = @organization.drive_items.create!(name: "保存先", owner_user: @actor, item_type: :directory)
+    token = SecureRandom.uuid
+    body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true,
+      destination_id: root.id, browser_lease: token, settings: { scope: "transcription", mode: "fast", model: "large" } }
+    post @path, params: body.deep_merge(settings: { mode: "server", model: "auto" }), as: :json
+    assert_response :unprocessable_content
+    post @path, params: body, as: :json
+    assert_response :accepted
+    data = response.parsed_body.fetch("data").sole
+    job = AiAudioJob.find(data.fetch("id"))
+    folder_id = job.output_folder_id
+    assert_equal root.id, job.output_folder.parent_id
+    assert_equal folder_id, audio.reload.parent_id
+    assert_equal false, job.processing_options["gemini"]
+    assert_equal "active", data["browser_run_state"]
+    assert data.fetch("browser_vad_pending")
+    assert_nil AiMaterials::WorkerJobs.new.claim
+
+    run_path = "#{@path}/#{job.id}/browser_run"
+    audit = AiAuditEvent.where(audio_job_id: job.id)
+    failure = { stage: "model", code: "no_progress", attempt: "webgpu-turbo", text: "保存しない情報" }
+    assert_no_difference -> { audit.where(event: "failed").count } do
+      post run_path, params: { transition: "pause", browser_lease: SecureRandom.uuid, failure: failure }, as: :json
+      assert_response :conflict
+    end
+    assert_difference -> { audit.where(event: "failed").count } do
+      post run_path, params: { transition: "pause", browser_lease: token, failure: failure }, as: :json
+      assert_response :ok
+    end
+    assert_equal "interrupted", response.parsed_body.dig("data", "browser_run_state")
+    assert_equal({ "source_id" => audio.id, "stage" => "model", "reason" => "no_progress",
+      "execution_mode" => "fast", "configured_mode" => "fast", "attempt" => "webgpu-turbo",
+      "model" => "onnx-community/whisper-large-v3-turbo" }, audit.where(event: "failed").sole.details)
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
+    new_token = SecureRandom.uuid
+    post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
+    assert_response :conflict
+    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser" })
+    assert_no_difference "DriveItem.count" do
+      post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
+      assert_response :ok
+    end
+    assert_equal "standard", job.reload.processing_options["mode"]
+    assert_equal folder_id, job.output_folder_id
+    post run_path, params: { transition: "heartbeat", browser_lease: token }, as: :json
+    assert_response :conflict
+    vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy",
+      duration_ms: 10, speech_ms: 0, segment_count: 0, segments: [], source_sha256: audio.file_hash }
+    vad_path = "#{@path}/#{job.id}/complete_browser_vad"
+    post vad_path, params: { browser_vad: vad, browser_lease: token }, as: :json
+    assert_response :conflict
+    post vad_path, params: { browser_vad: vad, browser_lease: new_token }, as: :json
+    assert_response :accepted
+    refute response.parsed_body.dig("data", "browser_vad_pending")
+    assert AiAudioJob.ready_to_split.exists?(job.id)
+    legacy = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+      source: audio, submission_id: SecureRandom.uuid, state: "queued", processing_options: job.processing_options)
+    newer = 20.times.map do
+      AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+        source: audio, submission_id: SecureRandom.uuid, state: "completed")
+    end
+    get @path
+    data = response.parsed_body.fetch("data")
+    assert_equal "active", data.find { |entry| entry["id"] == job.id }["browser_run_state"]
+    assert_equal "interrupted", data.find { |entry| entry["id"] == legacy.id }["browser_run_state"]
+    assert_equal newer.size + 2, data.size
+
+    connection.execute("UPDATE ai_browser_audio_runs SET expires_at=now()-interval '1 second' WHERE audio_job_id=#{job.id}")
+    job.update!(state: "failed", error_code: "split_failed")
+    assert_difference -> { audit.where(event: "interrupted").count } do
+      assert_nil AiMaterials::WorkerJobs.new.claim
+      assert_nil AiMaterials::WorkerJobs.new.claim
+    end
+    interruption = audit.where(event: "interrupted").sole
+    assert_equal "browser_lease_expired", interruption.details.fetch("reason")
+    assert_equal "split", interruption.details.fetch("stage")
+    assert_nil AiMaterials::BrowserRun.lease(job)["lease_token"]
+    get @path
+    assert_equal "interrupted", response.parsed_body.fetch("data").find { |entry| entry["id"] == job.id }["browser_run_state"]
+    assert_equal "failed", job.reload.state
+    resumed_token = SecureRandom.uuid
+    post run_path, params: { transition: "resume", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    assert_equal "queued", job.reload.state
+    assert_nil job.error_code
+    assert_equal vad.stringify_keys, job.browser_vad
+    assert AiAudioJob.ready_to_split.exists?(job.id)
+
+    post run_path, params: { transition: "pause", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    post run_path, params: { transition: "end", browser_lease: resumed_token }, as: :json
+    assert_response :ok
+    assert_equal "ended", response.parsed_body.dig("data", "browser_run_state")
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    assert_equal folder_id, audio.reload.parent_id
+  end
+
+  private
+
+  def create_analysis_segment!
+    original = create_audio!(organization: @organization)
+    folder = @organization.drive_items.create!(name: "分割済み", owner_user: @actor, item_type: :directory)
+    item = @organization.drive_items.create!(name: "segment_001", owner_user: @actor, item_type: :file,
+      parent: folder, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", content_type: "audio/mpeg", file_hash: "b" * 64)
+    job = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+      source: original, output_folder: folder, submission_id: SecureRandom.uuid, state: "completed")
+    job.ai_audio_segments.create!(drive_item: item, position: 1, start_ms: 0, end_ms: 1000)
+  end
+
+  def create_audio!(organization:, content: wav)
+    file = organization.drive_items.create!(name: SecureRandom.hex(8), owner_user: @actor, item_type: :file,
+                                          extension: "wav", storage_key: "#{SecureRandom.uuid}.wav", content_type: "audio/wav")
+    path = file.absolute_storage_path
+    FileUtils.mkdir_p(path.dirname)
+    path.binwrite(content)
+    @saved_paths << path
+    file
+  end
+
+  def wav
+    samples = "\0" * 160
+    "RIFF" + [ 36 + samples.bytesize ].pack("V") + "WAVEfmt " +
+      [ 16, 1, 1, 8000, 16000, 2, 16 ].pack("VvvVVvv") + "data" + [ samples.bytesize ].pack("V") + samples
+  end
+end
