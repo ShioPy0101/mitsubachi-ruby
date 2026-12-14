@@ -10,6 +10,7 @@ module AiMaterials
 
       connection.select_one(<<~SQL, "AI collection status", [ job_id_bind(job_id) ])
         SELECT state, error_code,
+          CASE WHEN state = 'waiting' AND error_code = 'quota_waiting' THEN to_jsonb(review)->>'next_attempt_at' END AS resumes_at,
           jsonb_array_length(COALESCE(NULLIF(to_jsonb(review)->'stage_progress'->'syntax', 'null'::jsonb), '[]'::jsonb)) AS syntax_count
         FROM ai_audio_collection_reviews AS review WHERE audio_job_id = $1
       SQL

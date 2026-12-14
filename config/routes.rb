@@ -153,7 +153,7 @@ Rails.application.routes.draw do
         get "upload_metrics/summary", to: "upload_metrics#summary"
         get "upload_metrics/timeseries", to: "upload_metrics#timeseries"
         resources :upload_metrics, only: %i[index show]
-        resource :ai_gateway_settings, only: %i[show update], controller: :ai_gateway_settings
+        resource :ai_provider_quota, only: :show, controller: :ai_provider_quota
       end
 
       post "auth/create", to: "email_authentications#create"
