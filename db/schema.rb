@@ -10,56 +10,144 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_17_060000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
-  create_table "admin_audit_logs", force: :cascade do |t|
-    t.string "action", null: false
-    t.bigint "actor_user_id", null: false
-    t.jsonb "change_set", default: {}, null: false
+  create_table "ai_audio_analyses", force: :cascade do |t|
+    t.bigint "ai_audio_segment_id", null: false
+    t.string "source_sha256", null: false
+    t.string "transcription_state", default: "idle", null: false
+    t.string "summary_state", default: "idle", null: false
+    t.string "transcription_method"
+    t.string "transcription_model"
+    t.string "language"
+    t.text "transcription"
+    t.jsonb "summary"
+    t.string "summary_model"
+    t.string "error_code"
+    t.uuid "lease_token"
+    t.datetime "lease_expires_at"
     t.datetime "created_at", null: false
-    t.string "ip_address"
-    t.bigint "organization_id", null: false
-    t.bigint "target_id", null: false
-    t.string "target_type", null: false
     t.datetime "updated_at", null: false
-    t.text "user_agent"
-    t.index [ "action" ], name: "index_admin_audit_logs_on_action"
-    t.index [ "actor_user_id" ], name: "index_admin_audit_logs_on_actor_user_id"
-    t.index [ "created_at" ], name: "index_admin_audit_logs_on_created_at"
-    t.index [ "organization_id" ], name: "index_admin_audit_logs_on_organization_id"
-    t.index [ "target_type", "target_id" ], name: "index_admin_audit_logs_on_target_type_and_target_id"
+    t.boolean "correction_requested", default: false, null: false
+    t.jsonb "transcription_segments"
+    t.datetime "transcribed_at"
+    t.datetime "summarized_at"
+    t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
+    t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
+    t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
+    t.check_constraint "summary_state::text = ANY (ARRAY['idle'::character varying, 'queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_analyses_summary_state"
+    t.check_constraint "transcription_state::text = ANY (ARRAY['idle'::character varying, 'queued'::character varying, 'running'::character varying, 'succeeded'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_analyses_transcription_state"
   end
 
-  create_table "audit_events", force: :cascade do |t|
-    t.string "action", null: false
-    t.bigint "actor_user_id"
-    t.jsonb "change_set", default: {}, null: false
+  create_table "ai_audio_analysis_usages", force: :cascade do |t|
+    t.bigint "ai_audio_analysis_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "organization_membership_id", null: false
+    t.string "operation", null: false
+    t.string "model", null: false
+    t.string "state", null: false
+    t.bigint "audio_ms", default: 0, null: false
+    t.integer "request_count", null: false
+    t.bigint "estimated_neurons"
+    t.bigint "estimated_cost_micro_usd", null: false
     t.datetime "created_at", null: false
-    t.string "ip_address"
-    t.jsonb "metadata", default: {}, null: false
-    t.datetime "occurred_at", null: false
-    t.bigint "organization_id"
-    t.string "outcome", default: "success", null: false
-    t.string "request_id"
-    t.bigint "target_id"
-    t.string "target_type"
     t.datetime "updated_at", null: false
-    t.text "user_agent"
-    t.index [ "action" ], name: "index_audit_events_on_action"
-    t.index [ "actor_user_id", "occurred_at" ], name: "index_audit_events_on_actor_user_id_and_occurred_at"
-    t.index [ "actor_user_id" ], name: "index_audit_events_on_actor_user_id"
-    t.index [ "occurred_at" ], name: "index_audit_events_on_occurred_at"
-    t.index [ "organization_id", "occurred_at" ], name: "index_audit_events_on_organization_id_and_occurred_at"
-    t.index [ "organization_id" ], name: "index_audit_events_on_organization_id"
-    t.index [ "target_type", "target_id" ], name: "index_audit_events_on_target_type_and_target_id"
+    t.datetime "admitted_at"
+    t.index "COALESCE(admitted_at, created_at)", name: "index_ai_audio_analysis_usages_on_accounting_time"
+    t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
+    t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
+    t.index [ "organization_id", "created_at" ], name: "idx_audio_analysis_usage_org_time"
+    t.index [ "organization_membership_id", "created_at" ], name: "idx_audio_analysis_usage_membership_time"
+    t.check_constraint "state::text = ANY (ARRAY['reserved'::character varying, 'consumed'::character varying, 'released'::character varying, 'unknown'::character varying]::text[])", name: "ai_audio_analysis_usages_state"
+  end
+
+  create_table "ai_audio_jobs", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.bigint "destination_id"
+    t.string "error_code"
+    t.datetime "lease_expires_at"
+    t.uuid "lease_token"
+    t.bigint "organization_id", null: false
+    t.bigint "organization_membership_id", null: false
+    t.bigint "output_folder_id"
+    t.bigint "source_id", null: false
+    t.string "state", default: "queued", null: false
+    t.uuid "submission_id", null: false
+    t.datetime "updated_at", null: false
+    t.jsonb "browser_vad"
+    t.jsonb "processing_options"
+    t.string "split_stage"
+    t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
+    t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
+    t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
+    t.index [ "organization_membership_id" ], name: "index_ai_audio_jobs_on_organization_membership_id"
+    t.index [ "output_folder_id" ], name: "index_ai_audio_jobs_on_output_folder_id"
+    t.index [ "source_id" ], name: "index_ai_audio_jobs_on_source_id"
+    t.index [ "state", "id" ], name: "index_ai_audio_jobs_on_state_and_id"
+    t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_jobs_state"
+  end
+
+  create_table "ai_audio_segments", force: :cascade do |t|
+    t.bigint "ai_audio_job_id", null: false
+    t.datetime "created_at", null: false
+    t.bigint "drive_item_id", null: false
+    t.bigint "end_ms", null: false
+    t.integer "position", null: false
+    t.bigint "start_ms", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_job_id", "position" ], name: "index_ai_audio_segments_on_ai_audio_job_id_and_position", unique: true
+    t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
+    t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
+    t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
+  end
+
+  create_table "ai_audit_events", force: :cascade do |t|
+    t.bigint "organization_id"
+    t.bigint "actor_user_id"
+    t.bigint "audio_job_id"
+    t.bigint "analysis_id"
+    t.string "event", null: false
+    t.string "operation", null: false
+    t.jsonb "details", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index [ "analysis_id" ], name: "index_ai_audit_events_on_analysis_id"
+    t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
+    t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
+  end
+
+  create_table "ai_material_membership_settings", force: :cascade do |t|
+    t.boolean "can_analyze", default: false, null: false
+    t.boolean "can_split", default: false, null: false
+    t.boolean "can_upload", default: false, null: false
+    t.datetime "created_at", null: false
+    t.boolean "enabled", default: false, null: false
+    t.bigint "organization_membership_id", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_membership_id" ], name: "idx_ai_material_settings_membership", unique: true
+  end
+
+  create_table "ai_material_tenant_settings", force: :cascade do |t|
+    t.boolean "analysis_paused", default: false, null: false
+    t.jsonb "processing_options", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.bigint "organization_id", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "cloud_audio_daily_ms"
+    t.bigint "cloud_audio_monthly_ms"
+    t.integer "summary_daily_requests"
+    t.integer "summary_monthly_requests"
+    t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
   end
 
   create_table "drive_item_access_logs", force: :cascade do |t|
     t.string "action"
+    t.string "actor_kind", default: "user", null: false
+    t.string "batch_id"
     t.datetime "created_at", null: false
     t.bigint "drive_item_id"
+    t.bigint "external_share_id"
     t.string "ip_address", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "occurred_at"
@@ -67,13 +155,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_060000) do
     t.string "request_id", null: false
     t.datetime "updated_at", null: false
     t.text "user_agent"
-    t.bigint "user_id", null: false
+    t.bigint "user_id"
+    t.index [ "actor_kind", "occurred_at" ], name: "index_drive_item_access_logs_on_actor_kind_and_occurred_at"
+    t.index [ "batch_id" ], name: "index_drive_item_access_logs_on_batch_id"
     t.index [ "drive_item_id", "occurred_at" ], name: "index_access_logs_on_item_and_accessed_at"
     t.index [ "drive_item_id" ], name: "index_drive_item_access_logs_on_drive_item_id"
+    t.index [ "external_share_id" ], name: "index_drive_item_access_logs_on_external_share_id"
     t.index [ "organization_id", "user_id", "drive_item_id", "action", "occurred_at" ], name: "index_drive_item_access_logs_on_stream_dedupe_lookup"
     t.index [ "organization_id" ], name: "index_drive_item_access_logs_on_organization_id"
+    t.index [ "request_id", "action" ], name: "index_drive_item_access_logs_on_request_id_and_action"
     t.index [ "user_id", "occurred_at" ], name: "index_access_logs_on_user_and_accessed_at"
     t.index [ "user_id" ], name: "index_drive_item_access_logs_on_user_id"
+    t.check_constraint "actor_kind::text = 'user'::text AND user_id IS NOT NULL AND external_share_id IS NULL OR actor_kind::text = 'external_share'::text AND user_id IS NULL OR actor_kind::text = 'anonymous'::text AND user_id IS NULL AND external_share_id IS NULL", name: "drive_item_access_logs_actor_consistency"
   end
 
   create_table "drive_items", force: :cascade do |t|
@@ -89,14 +182,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_060000) do
     t.bigint "organization_id", null: false
     t.bigint "owner_user_id", null: false
     t.bigint "parent_id"
+    t.datetime "purged_at"
+    t.bigint "purged_by_user_id"
     t.string "storage_key"
+    t.string "trash_batch_id"
+    t.bigint "trashed_by_ancestor_id"
     t.datetime "updated_at", null: false
     t.string "upload_ip_address"
     t.index [ "deleted_at" ], name: "index_drive_items_on_deleted_at"
-    t.index [ "organization_id", "parent_id", "name", "extension" ], name: "index_active_drive_items_on_org_parent_name_extension", unique: true, where: "(deleted_at IS NULL)"
+    t.index [ "organization_id", "file_hash" ], name: "index_non_purged_drive_items_on_org_and_hash", where: "(purged_at IS NULL)"
+    t.index [ "organization_id", "parent_id", "name", "extension" ], name: "index_active_drive_items_on_org_parent_name_extension", unique: true, where: "((deleted_at IS NULL) AND (purged_at IS NULL))"
     t.index [ "organization_id" ], name: "index_drive_items_on_organization_id"
     t.index [ "owner_user_id" ], name: "index_drive_items_on_owner_user_id"
     t.index [ "parent_id" ], name: "index_drive_items_on_parent_id"
+    t.index [ "purged_at" ], name: "index_drive_items_on_purged_at"
+    t.index [ "purged_by_user_id" ], name: "index_drive_items_on_purged_by_user_id"
+    t.index [ "trash_batch_id" ], name: "index_drive_items_on_trash_batch_id"
+    t.index [ "trashed_by_ancestor_id" ], name: "index_drive_items_on_trashed_by_ancestor_id"
   end
 
   create_table "drive_permissions", force: :cascade do |t|
@@ -111,45 +213,249 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_060000) do
 
   create_table "email_authentications", force: :cascade do |t|
     t.datetime "created_at", null: false
+    t.text "delivery_token_ciphertext"
     t.string "email"
     t.datetime "expires_at"
     t.bigint "organization_invite_id"
+    t.string "purpose", default: "login", null: false
     t.string "token"
     t.datetime "updated_at", null: false
     t.datetime "used_at"
     t.index [ "organization_invite_id" ], name: "index_email_authentications_on_organization_invite_id"
+    t.index [ "purpose" ], name: "index_email_authentications_on_purpose"
     t.index [ "token" ], name: "index_email_authentications_on_token", unique: true
+  end
+
+  create_table "external_share_items", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.bigint "drive_item_id", null: false
+    t.bigint "external_share_id", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "drive_item_id" ], name: "index_external_share_items_on_drive_item_id"
+    t.index [ "external_share_id", "drive_item_id" ], name: "idx_on_external_share_id_drive_item_id_9e200af3a2", unique: true
+    t.index [ "external_share_id" ], name: "index_external_share_items_on_external_share_id"
+  end
+
+  create_table "external_shares", force: :cascade do |t|
+    t.boolean "allow_bulk_download", default: false, null: false
+    t.boolean "allow_download", default: true, null: false
+    t.datetime "created_at", null: false
+    t.bigint "created_by_user_id", null: false
+    t.datetime "expires_at"
+    t.string "folder_share_mode", default: "snapshot", null: false
+    t.string "name", null: false
+    t.bigint "organization_id", null: false
+    t.string "password_digest"
+    t.datetime "revoked_at"
+    t.string "token_digest", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "created_by_user_id" ], name: "index_external_shares_on_created_by_user_id"
+    t.index [ "organization_id", "created_by_user_id" ], name: "idx_on_organization_id_created_by_user_id_4049a50bf2"
+    t.index [ "organization_id" ], name: "index_external_shares_on_organization_id"
+    t.index [ "token_digest" ], name: "index_external_shares_on_token_digest", unique: true
+    t.check_constraint "folder_share_mode::text = ANY (ARRAY['snapshot'::character varying::text, 'dynamic'::character varying::text])", name: "external_shares_folder_share_mode_check"
+  end
+
+  create_table "operation_logs", force: :cascade do |t|
+    t.bigint "actor_external_share_id"
+    t.string "actor_kind", default: "anonymous", null: false
+    t.bigint "actor_user_id"
+    t.jsonb "change_set", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.string "ip_address"
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "occurred_at", null: false
+    t.string "operation_type", null: false
+    t.bigint "organization_id"
+    t.string "request_id"
+    t.string "result", default: "success", null: false
+    t.bigint "target_id"
+    t.string "target_type"
+    t.datetime "updated_at", null: false
+    t.text "user_agent"
+    t.index [ "actor_external_share_id" ], name: "index_operation_logs_on_actor_external_share_id"
+    t.index [ "actor_kind", "occurred_at" ], name: "index_operation_logs_on_actor_kind_and_occurred_at"
+    t.index [ "actor_user_id", "occurred_at" ], name: "index_operation_logs_on_actor_user_id_and_occurred_at"
+    t.index [ "actor_user_id" ], name: "index_operation_logs_on_actor_user_id"
+    t.index [ "occurred_at" ], name: "index_operation_logs_on_occurred_at"
+    t.index [ "operation_type" ], name: "index_operation_logs_on_operation_type"
+    t.index [ "organization_id", "occurred_at" ], name: "index_operation_logs_on_organization_id_and_occurred_at"
+    t.index [ "organization_id" ], name: "index_operation_logs_on_organization_id"
+    t.index [ "target_type", "target_id" ], name: "index_operation_logs_on_target_type_and_target_id"
+    t.check_constraint "actor_kind::text = 'user'::text AND actor_user_id IS NOT NULL AND actor_external_share_id IS NULL OR actor_kind::text = 'external_share'::text AND actor_user_id IS NULL AND actor_external_share_id IS NOT NULL OR actor_kind::text = 'anonymous'::text AND actor_user_id IS NULL AND actor_external_share_id IS NULL", name: "operation_logs_actor_consistency"
   end
 
   create_table "organization_invites", force: :cascade do |t|
     t.string "code", null: false
     t.datetime "created_at", null: false
+    t.string "email"
     t.datetime "expires_at", null: false
+    t.bigint "invited_by_user_id"
     t.bigint "organization_id", null: false
+    t.datetime "revoked_at"
+    t.integer "role", default: 0, null: false
     t.datetime "stand_by_at"
     t.bigint "stand_by_user_id"
     t.datetime "updated_at", null: false
     t.datetime "used_at"
     t.bigint "used_by_user_id"
+    t.index "lower((email)::text)", name: "index_organization_invites_on_lower_email"
     t.index [ "code" ], name: "index_organization_invites_on_code", unique: true
+    t.index [ "invited_by_user_id" ], name: "index_organization_invites_on_invited_by_user_id"
     t.index [ "organization_id" ], name: "index_organization_invites_on_organization_id"
+    t.index [ "revoked_at" ], name: "index_organization_invites_on_revoked_at"
     t.index [ "stand_by_user_id" ], name: "index_organization_invites_on_stand_by_user_id"
     t.index [ "used_by_user_id" ], name: "index_organization_invites_on_used_by_user_id"
   end
 
-  create_table "organizations", force: :cascade do |t|
+  create_table "organization_memberships", force: :cascade do |t|
     t.datetime "created_at", null: false
+    t.datetime "joined_at"
+    t.bigint "organization_id", null: false
+    t.integer "role", default: 0, null: false
+    t.integer "status", default: 1, null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index [ "organization_id", "user_id" ], name: "index_organization_memberships_on_organization_id_and_user_id", unique: true
+    t.index [ "organization_id" ], name: "index_organization_memberships_on_organization_id"
+    t.index [ "user_id" ], name: "index_organization_memberships_on_user_id"
+  end
+
+  create_table "organizations", force: :cascade do |t|
+    t.boolean "audio_only_uploads", default: false, null: false
+    t.datetime "created_at", null: false
+    t.text "description"
     t.string "name"
     t.datetime "updated_at", null: false
   end
 
+  create_table "system_events", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "error_class"
+    t.text "error_message"
+    t.string "event_type", null: false
+    t.string "job_id"
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "occurred_at", null: false
+    t.bigint "organization_id"
+    t.bigint "related_user_id"
+    t.string "request_id"
+    t.string "severity", null: false
+    t.string "source", null: false
+    t.bigint "target_id"
+    t.string "target_type"
+    t.string "trace_id"
+    t.datetime "updated_at", null: false
+    t.index [ "event_type", "occurred_at" ], name: "index_system_events_on_event_type_and_occurred_at"
+    t.index [ "job_id" ], name: "index_system_events_on_job_id"
+    t.index [ "organization_id", "occurred_at" ], name: "index_system_events_on_organization_id_and_occurred_at"
+    t.index [ "organization_id" ], name: "index_system_events_on_organization_id"
+    t.index [ "related_user_id" ], name: "index_system_events_on_related_user_id"
+    t.index [ "request_id" ], name: "index_system_events_on_request_id"
+    t.index [ "severity", "occurred_at" ], name: "index_system_events_on_severity_and_occurred_at"
+    t.index [ "source", "occurred_at" ], name: "index_system_events_on_source_and_occurred_at"
+    t.index [ "target_type", "target_id" ], name: "index_system_events_on_target_type_and_target_id"
+    t.index [ "trace_id" ], name: "index_system_events_on_trace_id"
+  end
+
+  create_table "upload_attempts", force: :cascade do |t|
+    t.string "block_reason"
+    t.string "client_upload_id", null: false
+    t.datetime "created_at", null: false
+    t.bigint "drive_item_id"
+    t.string "error_code"
+    t.string "file_hash"
+    t.datetime "last_transition_at"
+    t.jsonb "metadata", default: {}, null: false
+    t.bigint "organization_id", null: false
+    t.bigint "retry_count", default: 0, null: false
+    t.string "staging_path"
+    t.string "state", null: false
+    t.string "storage_key"
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index [ "drive_item_id" ], name: "index_upload_attempts_on_drive_item_id"
+    t.index [ "file_hash" ], name: "index_upload_attempts_on_file_hash"
+    t.index [ "organization_id", "client_upload_id" ], name: "index_upload_attempts_on_org_and_client_upload_id", unique: true
+    t.index [ "organization_id" ], name: "index_upload_attempts_on_organization_id"
+    t.index [ "state", "updated_at" ], name: "index_upload_attempts_on_state_and_updated_at"
+    t.index [ "user_id" ], name: "index_upload_attempts_on_user_id"
+  end
+
+  create_table "upload_metrics", force: :cascade do |t|
+    t.bigint "average_file_size_bytes", default: 0, null: false
+    t.string "backend_version"
+    t.bigint "background_duration_ms", default: 0, null: false
+    t.bigint "between_100mb_and_1gb_count", default: 0, null: false
+    t.bigint "between_1mb_and_100mb_count", default: 0, null: false
+    t.bigint "cancelled_files", default: 0, null: false
+    t.datetime "completed_at"
+    t.bigint "completed_bytes", default: 0, null: false
+    t.bigint "completed_files", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.bigint "effective_throughput_bytes_per_second", default: 0, null: false
+    t.bigint "elapsed_ms", default: 0, null: false
+    t.jsonb "error_code_counts", default: {}, null: false
+    t.bigint "failed_files", default: 0, null: false
+    t.string "frontend_version"
+    t.jsonb "http_status_counts", default: {}, null: false
+    t.datetime "last_observed_at", null: false
+    t.bigint "long_task_count", default: 0, null: false
+    t.bigint "long_task_max_duration_ms", default: 0, null: false
+    t.bigint "long_task_total_duration_ms", default: 0, null: false
+    t.integer "max_concurrency", default: 1, null: false
+    t.bigint "max_file_size_bytes", default: 0, null: false
+    t.integer "max_relative_depth", default: 0, null: false
+    t.jsonb "metadata", default: {}, null: false
+    t.bigint "min_file_size_bytes", default: 0, null: false
+    t.bigint "organization_id", null: false
+    t.bigint "over_1gb_count", default: 0, null: false
+    t.bigint "progress_stall_count", default: 0, null: false
+    t.jsonb "request_ids", default: [], null: false
+    t.bigint "retried_files", default: 0, null: false
+    t.bigint "retry_count", default: 0, null: false
+    t.datetime "started_at", null: false
+    t.string "status", default: "in_progress", null: false
+    t.bigint "total_bytes", default: 0, null: false
+    t.bigint "total_files", default: 0, null: false
+    t.bigint "under_1mb_count", default: 0, null: false
+    t.datetime "updated_at", null: false
+    t.string "upload_kind", default: "single", null: false
+    t.uuid "upload_session_id", null: false
+    t.bigint "user_id", null: false
+    t.index [ "organization_id", "started_at" ], name: "index_upload_metrics_on_organization_id_and_started_at"
+    t.index [ "organization_id" ], name: "index_upload_metrics_on_organization_id"
+    t.index [ "started_at" ], name: "index_upload_metrics_on_started_at"
+    t.index [ "status", "last_observed_at" ], name: "index_upload_metrics_on_status_and_last_observed_at"
+    t.index [ "status", "started_at" ], name: "index_upload_metrics_on_status_and_started_at"
+    t.index [ "upload_session_id" ], name: "index_upload_metrics_on_upload_session_id", unique: true
+    t.index [ "user_id", "started_at" ], name: "index_upload_metrics_on_user_id_and_started_at"
+    t.index [ "user_id" ], name: "index_upload_metrics_on_user_id"
+  end
+
+  create_table "user_email_changes", force: :cascade do |t|
+    t.datetime "cancelled_at"
+    t.datetime "created_at", null: false
+    t.datetime "expires_at", null: false
+    t.string "new_email", null: false
+    t.string "token_digest", null: false
+    t.datetime "updated_at", null: false
+    t.datetime "used_at"
+    t.bigint "user_id", null: false
+    t.index "lower((new_email)::text)", name: "index_active_email_changes_on_lower_new_email", unique: true, where: "((used_at IS NULL) AND (cancelled_at IS NULL))"
+    t.index [ "token_digest" ], name: "index_user_email_changes_on_token_digest", unique: true
+    t.index [ "user_id" ], name: "index_active_email_changes_on_user_id", unique: true, where: "((used_at IS NULL) AND (cancelled_at IS NULL))"
+    t.index [ "user_id" ], name: "index_user_email_changes_on_user_id"
+  end
+
   create_table "users", force: :cascade do |t|
     t.datetime "created_at", null: false
+    t.string "display_name"
     t.string "email", null: false
     t.string "encrypted_password", default: "", null: false
     t.datetime "last_sign_in_at"
     t.string "name"
-    t.bigint "organization_id", null: false
+    t.bigint "organization_id"
     t.datetime "remember_created_at"
     t.datetime "reset_password_sent_at"
     t.string "reset_password_token"
@@ -158,27 +464,59 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_060000) do
     t.datetime "updated_at", null: false
     t.index "lower((email)::text)", name: "index_users_on_lower_email_unique", unique: true
     t.index [ "last_sign_in_at" ], name: "index_users_on_last_sign_in_at"
+    t.index [ "organization_id", "display_name" ], name: "index_users_on_org_id_and_display_name", unique: true, where: "(display_name IS NOT NULL)"
     t.index [ "organization_id" ], name: "index_users_on_organization_id"
     t.index [ "reset_password_token" ], name: "index_users_on_reset_password_token", unique: true
     t.index [ "role" ], name: "index_users_on_role"
     t.index [ "suspended_at" ], name: "index_users_on_suspended_at"
   end
 
-  add_foreign_key "admin_audit_logs", "organizations"
-  add_foreign_key "admin_audit_logs", "users", column: "actor_user_id"
-  add_foreign_key "audit_events", "organizations"
-  add_foreign_key "audit_events", "users", column: "actor_user_id"
+  add_foreign_key "ai_audio_analyses", "ai_audio_segments"
+  add_foreign_key "ai_audio_analysis_usages", "ai_audio_analyses"
+  add_foreign_key "ai_audio_analysis_usages", "organization_memberships"
+  add_foreign_key "ai_audio_analysis_usages", "organizations"
+  add_foreign_key "ai_audio_jobs", "drive_items", column: "destination_id"
+  add_foreign_key "ai_audio_jobs", "drive_items", column: "output_folder_id"
+  add_foreign_key "ai_audio_jobs", "drive_items", column: "source_id"
+  add_foreign_key "ai_audio_jobs", "organization_memberships"
+  add_foreign_key "ai_audio_jobs", "organizations"
+  add_foreign_key "ai_audio_segments", "ai_audio_jobs"
+  add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audit_events", "organizations"
+  add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
+  add_foreign_key "ai_material_membership_settings", "organization_memberships"
+  add_foreign_key "ai_material_tenant_settings", "organizations"
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
+  add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "organizations"
   add_foreign_key "drive_item_access_logs", "users"
   add_foreign_key "drive_items", "drive_items", column: "parent_id"
   add_foreign_key "drive_items", "organizations"
   add_foreign_key "drive_items", "users", column: "owner_user_id"
+  add_foreign_key "drive_items", "users", column: "purged_by_user_id"
   add_foreign_key "drive_permissions", "drive_items"
   add_foreign_key "drive_permissions", "users"
   add_foreign_key "email_authentications", "organization_invites"
+  add_foreign_key "external_share_items", "drive_items"
+  add_foreign_key "external_share_items", "external_shares"
+  add_foreign_key "external_shares", "organizations"
+  add_foreign_key "external_shares", "users", column: "created_by_user_id"
+  add_foreign_key "operation_logs", "external_shares", column: "actor_external_share_id", on_delete: :nullify
+  add_foreign_key "operation_logs", "organizations"
+  add_foreign_key "operation_logs", "users", column: "actor_user_id"
   add_foreign_key "organization_invites", "organizations"
+  add_foreign_key "organization_invites", "users", column: "invited_by_user_id"
   add_foreign_key "organization_invites", "users", column: "stand_by_user_id"
   add_foreign_key "organization_invites", "users", column: "used_by_user_id"
+  add_foreign_key "organization_memberships", "organizations"
+  add_foreign_key "organization_memberships", "users"
+  add_foreign_key "system_events", "organizations"
+  add_foreign_key "system_events", "users", column: "related_user_id"
+  add_foreign_key "upload_attempts", "drive_items"
+  add_foreign_key "upload_attempts", "organizations"
+  add_foreign_key "upload_attempts", "users"
+  add_foreign_key "upload_metrics", "organizations"
+  add_foreign_key "upload_metrics", "users"
+  add_foreign_key "user_email_changes", "users"
   add_foreign_key "users", "organizations"
 end

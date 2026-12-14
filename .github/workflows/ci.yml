@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [ main ]
 
 jobs:
   scan_ruby:
@@ -20,10 +20,10 @@ jobs:
 
       - name: Scan for common Rails security vulnerabilities using static analysis
         run: bin/brakeman --no-pager
-
+      
       - name: Scan for known security vulnerabilities in gems used
         run: bin/bundler-audit
-
+      
   lint:
     runs-on: ubuntu-latest
     env:
@@ -50,7 +50,7 @@ jobs:
       - name: Lint code for consistent style
         run: bin/rubocop -f github
 
-  tenant_lint:
+  tenant_scope:
     runs-on: ubuntu-latest
 
     steps:
@@ -62,26 +62,13 @@ jobs:
         with:
           bundler-cache: true
 
-      - name: Check tenant-scoped DriveItem queries
-        shell: bash
+      - name: Test tenant scope analyzer without a database
         run: |
-          mapfile -d '' files < <(
-            find app/controllers app/services \
-              -type f \
-              -name '*.rb' \
-              -print0
-          )
+          bundle exec ruby test/lib/tenant_scope_checker_test.rb
+          bundle exec ruby test/lib/tenant_scope_runner_test.rb
 
-          if (( ${#files[@]} == 0 )); then
-            echo "No Ruby files found"
-            exit 0
-          fi
-
-          for file in "${files[@]}"; do
-            bundle exec ruby \
-              script/lint_tenant_input.rb \
-              "$file"
-          done
+      - name: Check tenant-scoped DriveItem queries
+        run: bin/check-tenant-scope
 
   test:
     runs-on: ubuntu-latest

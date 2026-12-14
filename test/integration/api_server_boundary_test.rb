@@ -30,6 +30,17 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "removed Flower endpoints are not routed" do
+    get "/flower/activate"
+    assert_response :not_found
+
+    post "/api/v1/flower/device_authorizations"
+    assert_response :not_found
+
+    get "/api/v1/flower/drive_items"
+    assert_response :not_found
+  end
+
   test "csrf token endpoint returns a token for same origin frontend" do
     get api_v1_csrf_token_url
 
@@ -49,8 +60,22 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
         "organization_id" => @user.organization_id,
         "organization_name" => @user.organization.name,
         "email" => @user.email,
+        "pending_email" => nil,
         "name" => @user.name,
+        "display_name" => @user.display_name,
         "role" => @user.role,
+        "system_admin" => false,
+        "memberships" => [
+          {
+            "organization" => {
+              "id" => @user.organization.id,
+              "name" => @user.organization.name
+            },
+            "role" => "member",
+            "status" => "active",
+            "joined_at" => organization_memberships(:one_member).joined_at.iso8601(3)
+          }
+        ],
         "suspended" => false,
         "suspended_at" => nil,
         "last_sign_in_at" => @user.last_sign_in_at&.iso8601(3),
@@ -73,7 +98,12 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     assert_response :not_found
     assert_equal "http://localhost:5173", response.headers["Access-Control-Allow-Origin"]
     assert_equal "true", response.headers["Access-Control-Allow-Credentials"]
+    assert_equal "Content-Disposition, X-Request-ID", response.headers["Access-Control-Expose-Headers"]
     assert_equal "Origin", response.headers["Vary"]
+  end
+
+  test "production の既定 CORS origin は公開 frontend と一致する" do
+    assert_includes ApiCors::PRODUCTION_ORIGINS, "https://mitsubachi.shiosalt.com"
   end
 
   test "security headers are added to api responses" do
@@ -86,18 +116,21 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     assert_equal "camera=(), microphone=(), geolocation=()", response.headers["Permissions-Policy"]
   end
 
-  test "cors preflight succeeds for allowed frontend origin" do
+  test "許可されたフロントエンドからupload headers付きpreflightが成功する" do
     process(
       :options,
       api_v1_me_url,
       headers: {
         "Origin" => "http://localhost:5173",
-        "Access-Control-Request-Method" => "GET"
+        "Access-Control-Request-Method" => "POST",
+        "Access-Control-Request-Headers" => "X-CSRF-Token, X-Upload-Session-ID, X-Upload-ID"
       }
     )
 
     assert_response :no_content
     assert_equal "http://localhost:5173", response.headers["Access-Control-Allow-Origin"]
+    assert_includes response.headers["Access-Control-Allow-Headers"], "X-Upload-Session-ID"
+    assert_includes response.headers["Access-Control-Allow-Headers"], "X-Upload-ID"
   end
 
   test "me endpoint rejects suspended user sessions" do
@@ -107,7 +140,9 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     get api_v1_me_url
 
     assert_response :unauthorized
-    assert_equal({ "error" => "このユーザーは停止されています" }, response.parsed_body)
+    assert_equal "unauthorized", response.parsed_body.dig("error", "code")
+    assert_equal "このユーザーは停止されています", response.parsed_body.dig("error", "message")
+    assert response.parsed_body.dig("error", "request_id").present?
   end
 
   test "state changing requests require csrf when forgery protection is enabled" do
@@ -118,7 +153,9 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     post api_v1_drive_items_url, params: { name: "csrf-check", item_type: "directory" }
 
     assert_response :unprocessable_entity
-    assert_equal({ "error" => "CSRF token が無効です" }, response.parsed_body)
+    assert_equal "validation_failed", response.parsed_body.dig("error", "code")
+    assert_equal "認証情報の確認に失敗しました。再読み込みしてからやり直してください", response.parsed_body.dig("error", "message")
+    assert response.parsed_body.dig("error", "request_id").present?
   ensure
     Rails.configuration.action_controller.allow_forgery_protection = original
   end
@@ -142,7 +179,9 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     get api_v1_drive_items_url
 
     assert_response :unauthorized
-    assert_equal({ "error" => "このユーザーは停止されています" }, response.parsed_body)
+    assert_equal "unauthorized", response.parsed_body.dig("error", "code")
+    assert_equal "このユーザーは停止されています", response.parsed_body.dig("error", "message")
+    assert response.parsed_body.dig("error", "request_id").present?
   end
 
   test "suspended user can still call logout" do
@@ -187,7 +226,7 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     get api_health_url
 
     assert_response :ok
-    assert_equal({ "status" => "ok" }, response.parsed_body)
+    assert_equal({ "status" => "ready" }, response.parsed_body)
 
     get api_health_live_url
 
@@ -197,7 +236,7 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
     get api_health_ready_url
 
     assert_response :ok
-    assert_equal({ "status" => "ok" }, response.parsed_body)
+    assert_equal({ "status" => "ready" }, response.parsed_body)
   end
 
   private

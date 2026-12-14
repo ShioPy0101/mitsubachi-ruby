@@ -24,19 +24,17 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
   end
 
   def create
-    return render_error(:forbidden, "この操作を実行する権限がありません", :forbidden) unless system_admin?
-
     organization = Organization.new(organization_params)
     if organization.save
-      audit_admin_action!(
-        action: "organization.create",
+      record_admin_operation!(
+        operation_type: "organization.created",
         target: organization,
         organization: organization,
         changes: { name: [ nil, organization.name ] }
       )
       render json: { data: organization_json(organization) }, status: :created
     else
-      render json: { errors: organization.errors.full_messages }, status: :unprocessable_entity
+      render json: { errors: organization.errors.full_messages }, status: :unprocessable_content
     end
   end
 
@@ -44,13 +42,13 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
     organization = scoped_organizations.find_by(id: params[:id])
     return render_not_found if organization.nil?
 
-    before = organization.slice("name")
+    before = organization.slice("name", "description")
     if organization.update(organization_params)
-      audit_admin_action!(
-        action: "organization.update",
+      record_admin_operation!(
+        operation_type: "organization.settings_updated",
         target: organization,
         organization: organization,
-        changes: changed_values(before, organization.slice("name"))
+        changes: changed_values(before, organization.slice("name", "description"))
       )
       render json: { data: organization_json(organization) }
     else
@@ -61,7 +59,7 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
   private
 
   def organization_params
-    params.require(:organization).permit(:name)
+    params.require(:organization).permit(:name, :description)
   end
 
   def sort_column
@@ -73,9 +71,10 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
     {
       id: organization.id,
       name: organization.name,
-      users_count: organization.users.count,
+      description: organization.description,
+      users_count: organization.organization_memberships.active.count,
       drive_items_count: drive_items.count,
-      storage_bytes: drive_items.file.sum(:file_size),
+      storage_bytes: drive_items.not_purged.file.sum(:file_size),
       created_at: organization.created_at,
       updated_at: organization.updated_at
     }

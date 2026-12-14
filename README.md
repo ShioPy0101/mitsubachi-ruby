@@ -1,3 +1,14 @@
+# 関係リポジトリ
+
+インフラ（本番環境デプロイを簡単にするツール）
+https://github.com/ShioPy0101/mitsubachi-infra
+
+開発ツール（開発環境を簡単に立てれるツール）
+https://github.com/ShioPy0101/mitsubachi-devkit
+
+フロントエンド
+https://github.com/ShioPy0101/mitsubachi-front
+
 # Mitsubachi Rails API
 
 Rails backend for the drive API. This repository is deployed as an API-only server; the frontend lives in a separate repository and process.
@@ -8,19 +19,19 @@ Rails backend for the drive API. This repository is deployed as an API-only serv
 - Bundler: use the version bundled with the project lockfile
 - Database: PostgreSQL
 - Web server: Puma behind Caddy or Nginx
-- Public frontend origin: `https://drive.shiosalt.com/`
+- Public frontend origin: `https://mitsubachi.shiosalt.com/`
 - Public API origin: `https://mitsubachi-api.shiosalt.com/`
 - API base path: `/api/v1`
 - Health checks: `/api/health/live`, `/api/health/ready`
 
-Rails should bind only to a private interface such as `127.0.0.1:3001`. Do not expose the Rails port directly to the internet.
+Rails should bind only to a private interface such as `127.0.0.1:3000`. Do not expose the Rails port directly to the internet.
 
 ## Required Environment
 
 ```text
 APP_HOST=mitsubachi-api.shiosalt.com
 APP_HOSTS=mitsubachi-api.shiosalt.com
-FRONTEND_ORIGIN=https://drive.shiosalt.com
+FRONTEND_ORIGIN=https://mitsubachi.shiosalt.com
 RAILS_MASTER_KEY=...
 DATABASE_URL=postgres://...
 FILE_STORAGE_ROOT=/srv/mitsubachi/files
@@ -29,7 +40,7 @@ RAILS_LOG_LEVEL=info
 SECRET_KEY_BASE=...
 RESEND_API_KEY=...
 MAIL_FROM=...
-FRONTEND_URL=https://drive.shiosalt.com
+FRONTEND_URL=https://mitsubachi.shiosalt.com
 ```
 
 `FRONTEND_ORIGIN` is a comma-separated allowlist used by API CORS in every environment. Set it to the browser-visible frontend origin, not the API origin.
@@ -37,6 +48,8 @@ FRONTEND_URL=https://drive.shiosalt.com
 ## Setup
 
 ```bash
+sudo service postgresql start
+pg_isready
 bin/setup
 bin/rails db:prepare
 ```
@@ -56,13 +69,13 @@ Use the actual service user instead of `rails` if it differs.
 Development:
 
 ```bash
-bin/rails server -b 127.0.0.1 -p 3001
+bin/rails server -b 127.0.0.1 -p 3000
 ```
 
 Production example:
 
 ```bash
-RAILS_ENV=production bin/rails server -b 127.0.0.1 -p 3001
+RAILS_ENV=production bin/rails server -b 127.0.0.1 -p 3000
 ```
 
 ## Reverse Proxy Contract
@@ -83,7 +96,7 @@ server {
   server_name mitsubachi-api.shiosalt.com;
 
   location /api/ {
-    proxy_pass http://127.0.0.1:3001;
+    proxy_pass http://127.0.0.1:3000;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -95,7 +108,7 @@ server {
     alias /srv/mitsubachi/files/;
   }
 
-  # The frontend is served separately from https://drive.shiosalt.com.
+  # The frontend is served separately from https://mitsubachi.shiosalt.com.
 }
 ```
 
@@ -106,7 +119,7 @@ Caddy can terminate TLS and proxy `/api/*` to Rails, but `X-Accel-Redirect` is N
 - Authentication uses Devise Cookie sessions.
 - Production cookies are `Secure`, `HttpOnly`, and `SameSite=Lax`.
 - Login verification regenerates the session.
-- CSRF protection is enabled for state-changing requests; frontend clients should fetch `/api/v1/csrf_token` and send `X-CSRF-Token`.
+- CSRF protection is enabled for browser state-changing requests.
 - Production Host Authorization allows `APP_HOST` and does not clear host checks.
 - Set `APP_HOSTS` to the comma-separated public API hostnames accepted by Host Authorization.
 - `config.force_ssl` is enabled in production with reverse proxy TLS termination.
