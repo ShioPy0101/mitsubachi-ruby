@@ -49,7 +49,7 @@ class Api::V1::SystemAdmin::OrganizationMembershipsController < Api::V1::SystemA
   def membership_json(membership)
     {
       id: membership.id, user_id: membership.user_id,
-      display_name: membership.user.safe_display_name, email: membership.user.email,
+      display_name: membership.user.safe_display_name, email: nil,
       role: membership.role, status: membership.status, joined_at: membership.joined_at
     }
   end
