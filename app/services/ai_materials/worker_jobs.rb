@@ -60,11 +60,15 @@ module AiMaterials
         source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.path!(source)
         folder ||= create_output_folder!(job, source, destination) if intervals.any?
-        intervals.zip(files).each_with_index do |((start_ms, end_ms), file), index|
+        segments = intervals.zip(files).map.with_index do |((start_ms, end_ms), file), index|
           segment = publish_segment!(job, folder, file, index + 1, published)
           saved = job.ai_audio_segments.create!(drive_item: segment, position: index + 1, start_ms: start_ms, end_ms: end_ms)
-          SegmentAnalyses.new.enqueue_organized_cloud!(saved, job) if job.processing_options&.fetch("transcription") == "cloud"
+          if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
+            SegmentAnalyses.new.enqueue_organized_cloud!(saved, job)
+          end
+          saved
         end
+        BatchTranscription.new.enqueue!(job, segments) if job.batch_transcription?
         job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
         if intervals.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
           BrowserRun.transition(job, "handoff", run.fetch("lease_token"))

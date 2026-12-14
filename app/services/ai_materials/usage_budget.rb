@@ -98,9 +98,9 @@ module AiMaterials
       month = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_month)
       day = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_day)
       # 月額予算はWorkers AIの音声認識に限る。Geminiは下の回数上限とGatewayの上限で管理する。
-      if operation == "transcription"
+      if operation == "transcription" && charge[:model] == TRANSCRIPTION_MODEL
         month_cap = Integer(ENV.fetch("MITSUBACHI_AI_MONTHLY_MICRO_USD", MAX_MONTHLY_WORKERS_AI_COST.to_s), exception: false) || MAX_MONTHLY_WORKERS_AI_COST
-        reject_if_exceeds!(month.where(operation: "transcription"), :estimated_cost_micro_usd, charge, month_cap,
+        reject_if_exceeds!(month.where(operation: "transcription", model: TRANSCRIPTION_MODEL), :estimated_cost_micro_usd, charge, month_cap,
           scope: :system, period: :monthly)
       end
 
@@ -128,6 +128,10 @@ module AiMaterials
     def estimate(analysis, operation)
       if operation == "transcription"
         segment = analysis.ai_audio_segment
+        if segment.ai_audio_job.batch_transcription?
+          return { model: BatchTranscription::MODEL, audio_ms: segment.end_ms - segment.start_ms,
+            request_count: 0, estimated_neurons: 0, estimated_cost_micro_usd: 0 }
+        end
         # Include MP3 frame rounding and one chunk boundary per nominal window.
         duration = segment.end_ms - segment.start_ms
         requests = (duration + CLOUD_CHUNK_MS - 1) / CLOUD_CHUNK_MS

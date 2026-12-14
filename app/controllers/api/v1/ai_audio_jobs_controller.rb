@@ -87,9 +87,11 @@ class Api::V1::AiAudioJobsController < ApplicationController
       else
         options
       end
+      provider = current_organization.ai_material_tenant_setting&.cloud_transcription_provider || "whisper"
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
-          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options)
+          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options,
+          cloud_transcription_provider: provider)
         if lease
           AiMaterials::BrowserRun.register(job, lease)
           AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
@@ -143,6 +145,15 @@ class Api::V1::AiAudioJobsController < ApplicationController
           event: "queued", operation: "split", details: { retry: true })
       end
     end
+    render json: { data: job.status_json }, status: :accepted
+  end
+
+  def retry_transcription
+    job = jobs_for_membership.find(params[:id])
+    unless AiMaterials::BatchTranscription.new.retry(job)
+      return render_api_error(:conflict, "この文字起こしは再試行できません", status: :conflict)
+    end
+
     render json: { data: job.status_json }, status: :accepted
   end
 
@@ -263,6 +274,8 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def recoverable_jobs(jobs)
     recent = jobs.order(id: :desc).limit(MAX_SOURCES)
+    waiting = jobs.where(id: AiAudioTranscriptionBatch.where(state: %w[queued running quota_waiting]).select(:ai_audio_job_id)).limit(MAX_SOURCES)
+    recent = jobs.where(id: (recent.ids + waiting.ids).uniq).order(id: :desc)
     return recent unless AiMaterials::BrowserRun.available?
 
     browser_jobs = jobs.joins("LEFT JOIN ai_browser_audio_runs AS run ON run.audio_job_id = ai_audio_jobs.id")

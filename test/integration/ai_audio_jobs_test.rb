@@ -73,6 +73,71 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "queued", response.parsed_body.dig("data", "transcription_state")
   end
 
+  test "一括文字起こしはプロバイダーを固定し、利用枠待ちの処理を先送りする" do
+    first = create_audio!(organization: @organization)
+    second = create_audio!(organization: @organization)
+    @membership.ai_material_membership_setting.update!(can_analyze: true)
+    settings = @organization.ai_material_tenant_setting
+    settings.update!(cloud_transcription_provider: "gemini_transcribe",
+      processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"))
+    post @path, params: { source_ids: [ first.id, second.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+    jobs = response.parsed_body.fetch("data").map { |entry| AiAudioJob.find(entry.fetch("id")) }
+    assert jobs.all?(&:batch_transcription?)
+    settings.update!(cloud_transcription_provider: "whisper")
+
+    splitter = AiMaterials::WorkerJobs.new
+    2.times do
+      lease = splitter.claim
+      Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
+        mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+        mp3.rewind
+        Tempfile.open([ "segment", ".mp3" ], binmode: true) do |second_mp3|
+          second_mp3.write(mp3.read)
+          [ mp3, second_mp3 ].each(&:rewind)
+          splitter.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [ [ 0, 1000 ], [ 1100, 1800 ] ],
+            files: [ { tempfile: mp3 }, { tempfile: second_mp3 } ])
+        end
+      end
+      @saved_paths.concat(AiAudioJob.find(lease[:id]).ai_audio_segments.map { |segment| segment.drive_item.absolute_storage_path })
+    end
+
+    assert_nil AiMaterials::AnalysisWorker.new.claim, "Whisper must not claim these segments"
+    scheduler = AiMaterials::BatchTranscription.new
+    lease = scheduler.claim
+    assert_equal 2, lease.fetch(:parts).size
+    assert_equal 1950, lease.fetch(:duration_ms)
+    scheduler.permit(lease.fetch(:id), lease.fetch(:lease_token))
+    retry_at = 10.minutes.from_now
+    scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token),
+      { "quota" => true, "reason" => "gateway_transcribe_rpm", "retry_at" => retry_at.iso8601 })
+    waiting = AiAudioTranscriptionBatch.find(lease.fetch(:id))
+    assert_equal "quota_waiting", waiting.state
+    assert_equal 0, waiting.attempts
+    assert_in_delta retry_at.to_i, waiting.available_at.to_i, 1
+    get "#{@path}/#{lease.fetch(:job_id)}"
+    assert_response :ok
+    assert response.parsed_body.dig("data", "analysis_waiting_for_quota")
+    refute response.parsed_body.fetch("data").key?("cloud_transcription_provider")
+
+    # A new scheduler instance represents a different worker or a restart.
+    scheduler = AiMaterials::BatchTranscription.new
+    next_lease = scheduler.claim
+    refute_equal lease.fetch(:id), next_lease.fetch(:id)
+    scheduler.permit(next_lease.fetch(:id), next_lease.fetch(:lease_token))
+    parts = next_lease.fetch(:parts).each_with_index.map do |part, index|
+      part.slice("segment_id", "source_start_ms").merge("text" => index.zero? ? "東京" : "", "silence" => index.positive?,
+        "timestamps" => index.zero? ? [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ] : [])
+    end
+    scheduler.complete(next_lease.fetch(:id), next_lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
+    assert_equal "completed", AiAudioTranscriptionBatch.find(next_lease.fetch(:id)).state
+    assert_nil scheduler.claim
+    completed = jobs.find { |job| job.id == next_lease.fetch(:job_id) }.ai_audio_segments.order(:position).map(&:ai_audio_analysis)
+    assert_equal [ "東京", "" ], completed.map(&:transcription)
+    assert completed.all? { |analysis| analysis.transcription_state == "succeeded" }
+    assert_nil completed.first.result_json.fetch(:transcription_model)
+  end
+
   test "処理中の同じ音声は再登録できる別の音声とは区別する" do
     first = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
