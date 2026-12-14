@@ -184,6 +184,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ "failed", false, 2 ], [ batch.state, batch.retryable, batch.parts.size ]
     assert_nil scheduler.claim
     refute AiAuditEvent.where(audio_job_id: job.id, event: "repacked").exists?
+    get "#{@path}/#{job.id}"
+    # The screen shows a transcription failure without a retry button.
+    assert_equal [ false, nil ], response.parsed_body.fetch("data").values_at("transcription_retryable", "quota_wait")
     post "#{@path}/#{job.id}/retry_transcription"
     assert_response :conflict
   end
