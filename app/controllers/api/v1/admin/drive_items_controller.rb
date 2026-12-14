@@ -21,13 +21,13 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
   end
 
   def destroy
-    drive_item = find_scoped_drive_item
+    drive_item = find_mutable_scoped_drive_item
     return render_not_found if drive_item.nil?
 
     before = drive_item.deleted_at
     if drive_item.update(deleted_at: Time.current)
-      audit_admin_action!(
-        action: "drive_item.delete",
+      record_admin_operation!(
+        operation_type: "drive_item.deleted",
         target: drive_item,
         organization: drive_item.organization,
         changes: { deleted_at: [ before, drive_item.deleted_at ] }
@@ -51,34 +51,32 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
   end
 
   def purge
-    return render_error(:forbidden, "この操作を実行する権限がありません", :forbidden) unless system_admin?
-
-    drive_item = find_scoped_drive_item
+    drive_item = find_mutable_scoped_drive_item
     return render_not_found if drive_item.nil?
 
-    result = Admin::DriveItems::PurgeService.new(drive_item: drive_item).call
+    result = DriveItems::PurgeService.new(drive_item: drive_item, actor_user: current_user).call
     unless result.success?
       render json: { error: result.message }, status: result.status
       return
     end
 
-    audit_admin_action!(
-      action: "drive_item.purge",
+    record_admin_operation!(
+      operation_type: "drive_item.purged",
       target: drive_item,
       organization: drive_item.organization,
-      changes: { purged_at: [ nil, Time.current ] }
+      changes: { purged_at: [ nil, drive_item.purged_at ] }
     )
     render json: { message: result.message }
   end
 
   def restore
-    drive_item = find_scoped_drive_item
+    drive_item = find_mutable_scoped_drive_item
     return render_not_found if drive_item.nil?
 
     before = drive_item.deleted_at
     if drive_item.update(deleted_at: nil)
-      audit_admin_action!(
-        action: "drive_item.restore",
+      record_admin_operation!(
+        operation_type: "drive_item.restored",
         target: drive_item,
         organization: drive_item.organization,
         changes: { deleted_at: [ before, nil ] }
@@ -93,6 +91,10 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
 
   def find_scoped_drive_item
     scoped_drive_items.includes(:organization, :owner_user).find_by(id: params[:id])
+  end
+
+  def find_mutable_scoped_drive_item
+    scoped_drive_items.not_purged.includes(:organization, :owner_user).find_by(id: params[:id])
   end
 
   def find_deliverable_drive_item
@@ -116,11 +118,6 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
       return
     end
 
-    audit_admin_action!(
-      action: "drive_item.#{action}",
-      target: drive_item,
-      organization: drive_item.organization
-    )
     result.headers.each do |key, value|
       response.headers[key] = value
     end
@@ -133,7 +130,7 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
       scope = scope.where("drive_items.name ILIKE ?", query)
     end
 
-    scope = scope.where(organization_id: params[:organization_id]) if system_admin? && params[:organization_id].present?
+    scope = scope.where(organization_id: params[:organization_id]) if params[:organization_id].present?
     scope = scope.where(owner_user_id: params[:user_id]) if params[:user_id].present?
     scope = scope.where(item_type: params[:item_type]) if params[:item_type].present? && DriveItem.item_types.key?(params[:item_type])
     scope = scope.where(content_type: params[:content_type]) if params[:content_type].present?
@@ -172,6 +169,8 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
       upload_ip_address: drive_item.upload_ip_address,
       uploaded_at: drive_item.created_at,
       deleted_at: drive_item.deleted_at,
+      purged_at: drive_item.purged_at,
+      purged_by_user_id: drive_item.purged_by_user_id,
       created_at: drive_item.created_at,
       updated_at: drive_item.updated_at
     }

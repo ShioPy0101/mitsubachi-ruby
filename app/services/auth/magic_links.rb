@@ -4,17 +4,18 @@ module Auth
     AUTHENTICATION_TOKEN_TTL = 15.minutes
 
     Failure = Class.new(StandardError) do
-      attr_reader :message, :status
+      attr_reader :message, :status, :code
 
-      def initialize(message, status)
+      def initialize(message, status, code: :authentication_failed)
         @message = message
         @status = status
+        @code = code
         super(message)
       end
     end
 
     VerificationResult = Data.define(:user, :organization_invite, :purpose)
-    RequestResult = Data.define(:email, :token, :user, :organization, :organization_invite, :authentication)
+    RequestResult = Data.define(:email, :token, :user, :organization, :organizations, :organization_invite, :authentication)
 
     def self.normalize_email(email)
       email.to_s.strip.downcase
@@ -30,7 +31,7 @@ module Auth
 
       raise Failure.new("email は必須です", :bad_request) if email.blank?
       raise Failure.new("invite_code は必須です", :bad_request) if invite_code.blank?
-      raise Failure.new("表示名は50文字以内で入力してください", :bad_request) if display_name&.length.to_i > 50
+      raise Failure.new("表示名は100文字以内で入力してください", :bad_request) if display_name&.length.to_i > 100
 
       build_registration_request!(email:, invite_code:, display_name:)
     end
@@ -67,9 +68,8 @@ module Auth
         validate_display_name_for_registration!(display_name, invite, existing_user)
         clear_stale_stand_by!(existing_user, now) if existing_user.present?
 
-        stand_by_user = existing_user || User.new(email: email)
-        stand_by_user.organization = invite.organization
-        stand_by_user.display_name = display_name if display_name.present?
+        stand_by_user = existing_user || User.new(email: email, organization: invite.organization)
+        stand_by_user.display_name = display_name if display_name.present? && stand_by_user.display_name.blank?
         stand_by_user.password = SecureRandom.base64(32) unless stand_by_user.persisted?
         stand_by_user.save!
         expire_active_registration_authentications!(invite, now)
@@ -85,7 +85,15 @@ module Auth
         )
       end
 
-      RequestResult.new(email, raw_token, stand_by_user, invite.organization, invite, authentication)
+      RequestResult.new(
+        email:,
+        token: raw_token,
+        user: stand_by_user,
+        organization: invite.organization,
+        organizations: [ invite.organization ],
+        organization_invite: invite,
+        authentication:
+      )
     end
 
     def build_login_request!(email:)
@@ -97,10 +105,10 @@ module Auth
 
       ActiveRecord::Base.transaction do
         user = find_user_by_email(email)
-        validate_user_for_login!(user)
+        validate_user_for_login!(user, now:)
         user.lock!
         user.reload
-        validate_user_for_login!(user)
+        validate_user_for_login!(user, now:)
         expire_active_login_authentications!(email, now)
 
         authentication = EmailAuthentication.create!(
@@ -112,7 +120,16 @@ module Auth
         )
       end
 
-      RequestResult.new(email, raw_token, user, user.organization, nil, authentication)
+      organizations = login_organizations_for(user)
+      RequestResult.new(
+        email:,
+        token: raw_token,
+        user:,
+        organization: organizations.first,
+        organizations:,
+        organization_invite: nil,
+        authentication:
+      )
     end
 
     def verify_token!(raw_token, expected_purpose:)
@@ -142,7 +159,8 @@ module Auth
         if authentication.login?
           raise Failure.new("ログイン用リンクが正しくありません", :unauthorized) if invite.present?
 
-          reject_provisional_login_user!(user)
+          reject_pending_registration_verification!(user, now)
+          reject_user_without_active_membership!(user)
           mark_authentication_used!(authentication, now)
           verified_user = user
           next
@@ -153,6 +171,7 @@ module Auth
         invite.lock!
         invite.reload
         validate_invite_for_verification!(invite, user, now)
+        create_membership_from_invite!(invite, user, now)
         invite.update!(used_at: now, used_by_user: user, stand_by_at: nil, stand_by_user: nil)
         mark_authentication_used!(authentication, now)
         verified_user = user
@@ -165,7 +184,7 @@ module Auth
 
     def validate_invite_for_registration!(invite, now)
       raise Failure.new("invite_code が正しくありません", :unauthorized) if invite.nil?
-      raise Failure.new("invite_code の有効期限が切れています", :unauthorized) if invite.expires_at <= now
+      raise Failure.new("招待リンクの有効期限が切れています", :unauthorized, code: :invitation_expired) if invite.expires_at <= now
       raise Failure.new("この invite_code は既に使用されています", :unauthorized) if invite.used_at.present?
       raise Failure.new("この invite_code は現在検証中です", :conflict) if invite_stand_by_active?(invite, now)
     end
@@ -173,15 +192,15 @@ module Auth
     def validate_user_for_registration!(user, invite)
       return if user.nil?
       raise Failure.new("このユーザーは停止されています", :unauthorized) if user.suspended?
-      raise Failure.new("このメールアドレスはすでに登録されています", :conflict) unless provisional_user?(user)
+      raise Failure.new("このメールアドレスはすでにこのorganizationへ参加しています", :conflict) if user.organization_memberships.active.exists?(organization: invite.organization)
       raise Failure.new("このメールアドレスは現在検証中です", :conflict) if active_stand_by_invite_for(user).present?
-      raise Failure.new("このメールアドレスはすでに登録されています", :conflict) if user.organization_id != invite.organization_id && !stale_provisional_user?(user)
     end
 
-    def validate_user_for_login!(user)
+    def validate_user_for_login!(user, now:)
       validate_user_presence!(user)
-      raise Failure.new("このユーザーは停止されています", :unauthorized) if user.suspended?
-      reject_provisional_login_user!(user)
+      raise Failure.new("このユーザーは停止されています", :unauthorized, code: :user_suspended) if user.suspended?
+      reject_pending_registration_verification!(user, now)
+      reject_user_without_active_membership!(user)
     end
 
     def validate_display_name_for_registration!(display_name, invite, existing_user)
@@ -195,11 +214,20 @@ module Auth
     end
 
     def validate_user_presence!(user)
-      raise Failure.new("ユーザーが存在しません", :unauthorized) if user.nil?
+      raise Failure.new("ユーザーが存在しません", :unauthorized, code: :user_not_found) if user.nil?
     end
 
-    def reject_provisional_login_user!(user)
-      raise Failure.new("登録用リンクでメール認証を完了してください", :unauthorized) if provisional_user?(user)
+    def reject_pending_registration_verification!(user, now)
+      return unless pending_registration_verification?(user, now)
+
+      raise Failure.new("メール認証を完了してください", :unauthorized, code: :email_verification_required)
+    end
+
+    def reject_user_without_active_membership!(user)
+      return if user.system_admin?
+      return if user.organization_memberships.active.exists?
+
+      raise Failure.new("所属する組織がありません", :forbidden, code: :organization_membership_required)
     end
 
     def validate_authentication!(authentication, now)
@@ -217,13 +245,25 @@ module Auth
 
     def validate_invite_for_verification!(invite, user, now)
       raise Failure.new("この invite_code は既に使用されています", :unauthorized) if invite.used_at.present?
-      raise Failure.new("この invite_code の有効期限が切れています", :unauthorized) if invite.expires_at <= now
+      raise Failure.new("招待リンクの有効期限が切れています", :unauthorized, code: :invitation_expired) if invite.expires_at <= now
       raise Failure.new("このユーザーは stand-by ではありません", :unauthorized) if invite.stand_by_user_id != user.id
       raise Failure.new("この invite_code は現在検証中ではありません", :unauthorized) unless invite_stand_by_active?(invite, now)
     end
 
     def mark_authentication_used!(authentication, now)
       authentication.update!(used_at: now)
+    end
+
+    def create_membership_from_invite!(invite, user, now)
+      OrganizationMembership.create!(
+        user: user,
+        organization: invite.organization,
+        role: :member,
+        status: :active,
+        joined_at: now
+      )
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      raise Failure.new("このメールアドレスはすでにこのorganizationへ参加しています", :conflict)
     end
 
     def expire_active_login_authentications!(email, now)
@@ -250,15 +290,19 @@ module Auth
         invite.stand_by_at > REGISTRATION_STAND_BY_WINDOW.ago(now)
     end
 
-    def provisional_user?(user)
-      OrganizationInvite.where(stand_by_user: user, used_at: nil).exists? &&
-        !OrganizationInvite.where(used_by_user: user).exists?
+    def pending_registration_verification?(user, now)
+      active_invites = OrganizationInvite.where(stand_by_user: user, used_at: nil)
+                                         .where("stand_by_at > ?", REGISTRATION_STAND_BY_WINDOW.ago(now))
+      return false unless active_invites.exists?
+
+      EmailAuthentication.where(organization_invite: active_invites, purpose: "registration", used_at: nil)
+                         .where("expires_at > ?", now)
+                         .where("LOWER(email) = ?", user.email.downcase)
+                         .exists?
     end
 
-    def stale_provisional_user?(user)
-      OrganizationInvite.where(stand_by_user: user, used_at: nil)
-                        .where("stand_by_at IS NULL OR stand_by_at <= ?", REGISTRATION_STAND_BY_WINDOW.ago)
-                        .exists?
+    def login_organizations_for(user)
+      user.organization_memberships.active.includes(:organization).order(:organization_id).map(&:organization)
     end
 
     def active_stand_by_invite_for(user)

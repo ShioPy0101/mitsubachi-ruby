@@ -5,8 +5,13 @@ class User < ApplicationRecord
     system_admin: 2
   }
 
-  # このユーザーは1つのOrganizationに所属する
-  belongs_to :organization
+  has_many :organization_memberships,
+           dependent: :destroy
+  has_many :organizations,
+           through: :organization_memberships
+
+  # users.organization_id は organization_memberships への段階的移行中の互換カラムとして残す
+  belongs_to :organization, optional: true
 
   # このユーザーに付与されたDrivePermission
   has_many :drive_permissions, dependent: :restrict_with_error
@@ -19,12 +24,11 @@ class User < ApplicationRecord
            foreign_key: :used_by_user_id,
            dependent: :restrict_with_error
 
-  has_many :admin_audit_logs,
-           foreign_key: :actor_user_id,
+  has_many :user_email_changes, dependent: :restrict_with_error
+  has_many :created_external_shares,
+           class_name: "ExternalShare",
+           foreign_key: :created_by_user_id,
            dependent: :restrict_with_error
-
-  has_many :flower_device_authorizations, dependent: :restrict_with_error
-  has_many :flower_access_tokens, dependent: :restrict_with_error
 
   scope :active, -> { where(suspended_at: nil) }
   scope :suspended, -> { where.not(suspended_at: nil) }
@@ -40,12 +44,20 @@ class User < ApplicationRecord
 
   validates :email, uniqueness: { case_sensitive: false }
   validates :display_name,
-            length: { maximum: 50 },
+            length: { maximum: 100 },
             uniqueness: { scope: :organization_id, allow_blank: true }
   validate :display_name_has_no_control_characters
 
   def safe_display_name
     display_name.presence || name.presence || "未設定ユーザー"
+  end
+
+  def pending_email_change
+    user_email_changes.active.order(created_at: :desc).first
+  end
+
+  def active_membership_for(organization)
+    organization_memberships.active.find_by(organization: organization)
   end
 
   def suspended?

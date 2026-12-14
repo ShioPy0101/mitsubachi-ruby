@@ -14,9 +14,180 @@ tags:
   - name: Health
   - name: Session
   - name: DriveItems
-  - name: Flower
   - name: Admin
 paths:
+  /api/v1/organization_management/organizations:
+    get:
+      operationId: listManagedOrganizations
+      summary: 管理可能な組織の ID と名称を取得する
+      responses:
+        '200':
+          description: システム管理者は全組織、組織管理者は管理者として有効な所属がある組織
+  /api/v1/organization_management/organizations/{organization_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: getManagedOrganization
+      summary: 組織管理の対象組織を取得する
+      responses:
+        '200':
+          description: 組織 ID、名称、説明
+        '404':
+          description: 対象組織を管理できない
+    patch:
+      operationId: renameManagedOrganization
+      summary: 組織名を変更する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization]
+              properties:
+                organization:
+                  type: object
+                  required: [name]
+                  properties:
+                    name:
+                      type: string
+      responses:
+        '200':
+          description: 更新後の組織情報
+        '404':
+          description: 対象組織を管理できない
+        '422':
+          description: 入力エラー
+  /api/v1/organization_management/organizations/{organization_id}/members:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listManagedOrganizationMembers
+      summary: 所属メンバーの表示名、所属ロール、所属状態を取得する
+      responses:
+        '200':
+          description: メールアドレスやアカウント状態を含まないメンバー一覧
+  /api/v1/organization_management/organizations/{organization_id}/operation_logs:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listManagedOrganizationOperations
+      summary: 対象組織の公開可能な操作履歴を取得する
+      responses:
+        '200':
+          description: アカウント・認証関連イベントや内部メタデータを除いた操作履歴
+  /api/v1/organization_management/organizations/{organization_id}/drive_item_access_logs:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listManagedOrganizationFileAccesses
+      summary: 対象組織のファイルアクセス履歴を取得する
+      responses:
+        '200':
+          description: IP アドレス、リクエスト情報、内部メタデータを除いたアクセス履歴
+
+  /api/v1/system_admin/organizations/{organization_id}/memberships:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listSystemOrganizationMemberships
+      summary: システム管理者が対象組織の所属を取得する
+      responses:
+        '200':
+          description: 所属ロール・所属状態を含むメンバーシップ一覧
+  /api/v1/system_admin/organizations/{organization_id}/memberships/{id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      operationId: updateSystemOrganizationMembership
+      summary: システム管理者が所属ロールまたは所属状態を変更する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [membership]
+              properties:
+                membership:
+                  type: object
+                  properties:
+                    role:
+                      type: string
+                      enum: [member, organization_admin]
+                    status:
+                      type: string
+                      enum: [active, suspended]
+      responses:
+        '200':
+          description: 更新後の所属
+        '403':
+          description: システム管理権限がない
+        '404':
+          description: 指定された組織に対象の所属がない
+        '422':
+          description: 不正なロール、状態、または変更できない所属
+
+  /api/v1/system_admin/ai_gateway_settings:
+    get:
+      operationId: readAiGatewaySettings
+      summary: Read system administrator managed AI Gateway limits.
+      responses:
+        "200":
+          description: Development request limit and optional production limits. Null production values retain deployment defaults.
+        "404":
+          description: Go-managed Gateway settings are unavailable.
+    patch:
+      operationId: updateAiGatewaySettings
+      summary: Update AI Gateway limits as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                request_limit: { type: integer, minimum: 0, maximum: 2147483647 }
+                monthly_limit_micro_usd: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+                daily_audio_ms_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                daily_gemini_call_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                requests_per_minute: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                maximum_concurrency: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Updated AI Gateway limits.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: A limit is outside the supported integer range.
+    put:
+      operationId: replaceAiGatewaySettings
+      summary: Update AI Gateway limits as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                request_limit: { type: integer, minimum: 0, maximum: 2147483647 }
+                monthly_limit_micro_usd: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+                daily_audio_ms_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                daily_gemini_call_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                requests_per_minute: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                maximum_concurrency: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Updated AI Gateway limits.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: A limit is outside the supported integer range.
   /api/health:
     get:
       operationId: getApiHealth
@@ -65,164 +236,6 @@ paths:
                 properties:
                   csrf_token:
                     type: string
-  /api/v1/flower/device_authorizations:
-    post:
-      operationId: postApiV1FlowerDeviceAuthorizations
-      tags: [Flower]
-      summary: Start flower device authorization.
-      security: []
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                client_name:
-                  type: string
-                client_version:
-                  type: string
-                device_name:
-                  type: string
-      responses:
-        "200":
-          description: Device and user code.
-        "429":
-          $ref: "#/components/responses/FlowerError"
-  /api/v1/flower/device_authorizations/approve:
-    post:
-      operationId: postApiV1FlowerDeviceAuthorizationsApprove
-      tags: [Flower]
-      summary: Approve a pending flower device authorization from an authenticated browser session.
-      security:
-        - cookieSession: []
-      responses:
-        "200":
-          description: Approved.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-  /api/v1/flower/device_authorizations/deny:
-    post:
-      operationId: postApiV1FlowerDeviceAuthorizationsDeny
-      tags: [Flower]
-      summary: Deny a pending flower device authorization from an authenticated browser session.
-      security:
-        - cookieSession: []
-      responses:
-        "200":
-          description: Denied.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "422":
-          $ref: "#/components/responses/ValidationError"
-  /api/v1/flower/device_authorizations/{device_code}:
-    get:
-      operationId: getApiV1FlowerDeviceAuthorization
-      tags: [Flower]
-      summary: Read device authorization status by device code.
-      security: []
-      parameters:
-        - name: device_code
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Authorization status.
-        "404":
-          $ref: "#/components/responses/FlowerError"
-  /api/v1/flower/tokens:
-    post:
-      operationId: postApiV1FlowerTokens
-      tags: [Flower]
-      summary: Exchange an approved device code for a short-lived bearer token.
-      security: []
-      responses:
-        "200":
-          description: Bearer access token.
-        "400":
-          $ref: "#/components/responses/FlowerError"
-        "429":
-          $ref: "#/components/responses/FlowerError"
-  /api/v1/flower/me:
-    get:
-      operationId: getApiV1FlowerMe
-      tags: [Flower]
-      summary: Return the authenticated flower user.
-      security:
-        - flowerBearer: []
-      responses:
-        "200":
-          description: Flower user.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-  /api/v1/flower/drive_items:
-    get:
-      operationId: getApiV1FlowerDriveItems
-      tags: [Flower]
-      summary: List active image and video files for flower.
-      security:
-        - flowerBearer: []
-      parameters:
-        - $ref: "#/components/parameters/ParentId"
-        - name: query
-          in: query
-          schema:
-            type: string
-        - name: cursor
-          in: query
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 100
-      responses:
-        "200":
-          description: DriveItems.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/FlowerError"
-  /api/v1/flower/drive_items/{id}:
-    get:
-      operationId: getApiV1FlowerDriveItem
-      tags: [Flower]
-      summary: Return one active DriveItem for flower.
-      security:
-        - flowerBearer: []
-      parameters:
-        - $ref: "#/components/parameters/Id"
-      responses:
-        "200":
-          description: DriveItem.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-  /api/v1/flower/drive_items/{id}/download:
-    get:
-      operationId: getApiV1FlowerDriveItemDownload
-      tags: [Flower]
-      summary: Deliver a flower DriveItem download through X-Accel-Redirect.
-      security:
-        - flowerBearer: []
-      parameters:
-        - $ref: "#/components/parameters/Id"
-      responses:
-        "200":
-          $ref: "#/components/responses/AccelRedirect"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/FlowerError"
-        "404":
-          $ref: "#/components/responses/NotFound"
   /api/v1/me:
     get:
       operationId: getApiV1Me
@@ -241,6 +254,121 @@ paths:
                     $ref: "#/components/schemas/User"
         "401":
           $ref: "#/components/responses/Unauthorized"
+    patch:
+      operationId: patchApiV1Me
+      tags: [Session]
+      summary: Update the authenticated user's profile.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name:
+                  type: string
+                  maxLength: 100
+      responses:
+        "200":
+          description: Updated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1Me
+      tags: [Session]
+      summary: Update the authenticated user's profile.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name:
+                  type: string
+                  maxLength: 100
+      responses:
+        "200":
+          description: Updated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/me/email_change:
+    post:
+      operationId: postApiV1MeEmailChange
+      tags: [Session]
+      summary: Request an email address change for the authenticated user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Confirmation mail sent.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    delete:
+      operationId: deleteApiV1MeEmailChange
+      tags: [Session]
+      summary: Cancel the authenticated user's pending email address change.
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/me/email_change/verify:
+    post:
+      operationId: postApiV1MeEmailChangeVerify
+      tags: [Session]
+      summary: Confirm a pending email address change token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "410":
+          $ref: "#/components/responses/ValidationError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
   /api/v1/group:
     get:
       operationId: getApiV1Group
@@ -460,6 +588,65 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/organization_invitations/{token}:
+    get:
+      operationId: getApiV1OrganizationInvitation
+      tags: [Session]
+      summary: Return public organization invitation details.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Organization invitation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invitation]
+                properties:
+                  invitation:
+                    $ref: "#/components/schemas/OrganizationInvitation"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organization_invitations/{token}/accept:
+    post:
+      operationId: postApiV1OrganizationInvitationAccept
+      tags: [Session]
+      summary: Accept an organization invitation for the current user.
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Joined organization.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, membership]
+                properties:
+                  message:
+                    type: string
+                  membership:
+                    $ref: "#/components/schemas/OrganizationMembership"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Error"
+        "410":
+          $ref: "#/components/responses/Error"
   /api/v1/logout:
     delete:
       operationId: deleteApiV1Logout
@@ -516,6 +703,41 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "409":
           $ref: "#/components/responses/Error"
+  /api/v1/drive_items/check_name:
+    get:
+      operationId: getApiV1DriveItemsCheckName
+      tags: [DriveItems]
+      summary: Check a file or directory name before uploading or creating it.
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: item_type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [file, directory]
+        - $ref: "#/components/parameters/ParentId"
+        - name: extension
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Name availability and an optional conflict suggestion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveItemNameCheck"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
   /api/v1/drive_items/search:
     get:
       operationId: getApiV1DriveItemsSearch
@@ -602,16 +824,50 @@ paths:
           $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/ValidationError"
+  /api/v1/drive_items/bulk_purge:
+    delete:
+      operationId: deleteApiV1DriveItemsBulkPurge
+      tags: [DriveItems]
+      summary: Permanently purge multiple deleted drive items.
+      requestBody:
+        $ref: "#/components/requestBodies/BulkIds"
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
   /api/v1/drive_items/bulk_restore:
     post:
       operationId: postApiV1DriveItemsBulkRestore
       tags: [DriveItems]
       summary: Restore multiple deleted drive items.
       requestBody:
-        $ref: "#/components/requestBodies/BulkIds"
+        $ref: "#/components/requestBodies/RestoreExecution"
       responses:
         "200":
           $ref: "#/components/responses/Message"
+        "409":
+          $ref: "#/components/responses/RestorePreviewStale"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/drive_items/bulk_restore_preview:
+    post:
+      operationId: postApiV1DriveItemsBulkRestorePreview
+      tags: [DriveItems]
+      summary: Preview restore results for multiple deleted drive items.
+      requestBody:
+        $ref: "#/components/requestBodies/RestorePreview"
+      responses:
+        "200":
+          description: Restore preview.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestorePreview"
         "404":
           $ref: "#/components/responses/Error"
         "422":
@@ -711,6 +967,24 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /api/v1/drive_items/{id}/thumbnail:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1DriveItemThumbnail
+      tags: [DriveItems]
+      summary: Generate or reuse a lightweight media thumbnail and deliver it through X-Accel-Redirect.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "304":
+          description: Browser cache is fresh for the current DriveItem version.
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /api/v1/drive_items/{id}/download:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -746,13 +1020,53 @@ paths:
       operationId: postApiV1DriveItemRestore
       tags: [DriveItems]
       summary: Restore one deleted drive item.
+      requestBody:
+        $ref: "#/components/requestBodies/RestoreExecution"
       responses:
         "200":
           description: Restored drive item.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DriveItem"
+                oneOf:
+                  - $ref: "#/components/schemas/DriveItem"
+                  - $ref: "#/components/schemas/RestoreExecutionResult"
+        "409":
+          $ref: "#/components/responses/RestorePreviewStale"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/drive_items/{id}/restore_preview:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: postApiV1DriveItemRestorePreview
+      tags: [DriveItems]
+      summary: Preview restore results for one deleted drive item.
+      requestBody:
+        $ref: "#/components/requestBodies/RestorePreview"
+      responses:
+        "200":
+          description: Restore preview.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestorePreview"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/drive_items/{id}/purge:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    delete:
+      operationId: deleteApiV1DriveItemPurge
+      tags: [DriveItems]
+      summary: Permanently purge one deleted drive item.
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "404":
+          $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/ValidationError"
   /api/v1/drive_items/{id}/move:
@@ -760,6 +1074,475 @@ paths:
       - $ref: "#/components/parameters/Id"
     patch:
       operationId: patchApiV1DriveItemMove
+      tags: [DriveItems]
+      summary: Move one active drive item to another folder.
+      requestBody:
+        $ref: "#/components/requestBodies/DriveItemMove"
+      responses:
+        "200":
+          description: Moved drive item.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/DriveItem"
+                  request_id:
+                    type: string
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationDriveItems
+      tags: [DriveItems]
+      summary: List active drive items for an organization.
+      parameters:
+        - $ref: "#/components/parameters/ParentId"
+      responses:
+        "200":
+          description: Drive item list.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DriveItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: postApiV1OrganizationDriveItems
+      tags: [DriveItems]
+      summary: Create a file or directory for an organization.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/DriveItemCreateRequest"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DriveItemCreateRequest"
+      responses:
+        "201":
+          description: Created drive item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/check_name:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationDriveItemsCheckName
+      tags: [DriveItems]
+      summary: Check a file or directory name before uploading or creating it for an organization.
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: item_type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [file, directory]
+        - $ref: "#/components/parameters/ParentId"
+        - name: extension
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Name availability and an optional conflict suggestion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveItemNameCheck"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/search:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationDriveItemsSearch
+      tags: [DriveItems]
+      summary: Search active drive items within an organization.
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [current, organization]
+        - $ref: "#/components/parameters/ParentId"
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Search results.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DriveItem"
+                  meta:
+                    $ref: "#/components/schemas/PaginationMeta"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/trash:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationDriveItemsTrash
+      tags: [DriveItems]
+      summary: List deleted drive items for an organization.
+      responses:
+        "200":
+          description: Deleted drive item list.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DriveItem"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_move:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkMove
+      tags: [DriveItems]
+      summary: Move multiple drive items to a directory.
+      requestBody:
+        $ref: "#/components/requestBodies/BulkMove"
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_delete:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkDelete
+      tags: [DriveItems]
+      summary: Move multiple drive items to trash.
+      requestBody:
+        $ref: "#/components/requestBodies/BulkIds"
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_purge:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    delete:
+      operationId: deleteApiV1OrganizationDriveItemsBulkPurge
+      tags: [DriveItems]
+      summary: Permanently purge multiple deleted drive items.
+      requestBody:
+        $ref: "#/components/requestBodies/BulkIds"
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_restore:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkRestore
+      tags: [DriveItems]
+      summary: Restore multiple deleted drive items.
+      requestBody:
+        $ref: "#/components/requestBodies/RestoreExecution"
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "409":
+          $ref: "#/components/responses/RestorePreviewStale"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_restore_preview:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkRestorePreview
+      tags: [DriveItems]
+      summary: Preview restore results for multiple deleted drive items.
+      requestBody:
+        $ref: "#/components/requestBodies/RestorePreview"
+      responses:
+        "200":
+          description: Restore preview.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestorePreview"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_download:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkDownload
+      tags: [DriveItems]
+      summary: Download multiple drive items as a ZIP archive.
+      requestBody:
+        $ref: "#/components/requestBodies/BulkIds"
+      responses:
+        "200":
+          description: ZIP archive.
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Return one active drive item for an organization.
+      responses:
+        "200":
+          description: Drive item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveItem"
+        "404":
+          $ref: "#/components/responses/Error"
+    patch:
+      operationId: patchApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Update drive item name or parent.
+      requestBody:
+        $ref: "#/components/requestBodies/DriveItemUpdate"
+      responses:
+        "200":
+          description: Updated drive item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveItem"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Update drive item name or parent.
+      requestBody:
+        $ref: "#/components/requestBodies/DriveItemUpdate"
+      responses:
+        "200":
+          description: Updated drive item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriveItem"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Move a drive item to trash.
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/preview:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemPreview
+      tags: [DriveItems]
+      summary: Deliver a file inline through X-Accel-Redirect.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/thumbnail:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemThumbnail
+      tags: [DriveItems]
+      summary: Generate or reuse an organization-scoped media thumbnail and deliver it through X-Accel-Redirect.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "304":
+          description: Browser cache is fresh for the current DriveItem version.
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemDownload
+      tags: [DriveItems]
+      summary: Deliver a file as an attachment through X-Accel-Redirect.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/stream:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemStream
+      tags: [DriveItems]
+      summary: Deliver a file inline for streaming through X-Accel-Redirect.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: postApiV1OrganizationDriveItemRestore
+      tags: [DriveItems]
+      summary: Restore one deleted drive item.
+      requestBody:
+        $ref: "#/components/requestBodies/RestoreExecution"
+      responses:
+        "200":
+          description: Restored drive item.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/DriveItem"
+                  - $ref: "#/components/schemas/RestoreExecutionResult"
+        "409":
+          $ref: "#/components/responses/RestorePreviewStale"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/restore_preview:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: postApiV1OrganizationDriveItemRestorePreview
+      tags: [DriveItems]
+      summary: Preview restore results for one deleted drive item.
+      requestBody:
+        $ref: "#/components/requestBodies/RestorePreview"
+      responses:
+        "200":
+          description: Restore preview.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestorePreview"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/purge:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    delete:
+      operationId: deleteApiV1OrganizationDriveItemPurge
+      tags: [DriveItems]
+      summary: Permanently purge one deleted drive item.
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/move:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: patchApiV1OrganizationDriveItemMove
       tags: [DriveItems]
       summary: Move one active drive item to another folder.
       requestBody:
@@ -1189,125 +1972,1658 @@ paths:
                 properties:
                   data:
                     $ref: "#/components/schemas/AdminDriveItem"
-  /api/v1/admin/audit_logs:
+  /api/v1/admin/operation_logs:
     get:
-      operationId: getApiV1AdminAuditLogs
+      operationId: getApiV1AdminOperationLogs
       tags: [Admin]
-      summary: List admin audit logs.
+      summary: List human operation history across authorized organizations.
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
-        - name: actor_user_id
-          in: query
-          schema:
-            type: integer
-        - name: organization_id
-          in: query
-          schema:
-            type: integer
-        - name: action
-          in: query
-          schema:
-            type: string
-        - name: target_type
-          in: query
-          schema:
-            type: string
-        - name: created_from
-          in: query
-          schema:
-            type: string
-            format: date-time
-        - name: created_to
-          in: query
-          schema:
-            type: string
-            format: date-time
+        - { name: organization_id, in: query, schema: { type: integer } }
+        - { name: actor_kind, in: query, schema: { type: string, enum: [user, external_share, anonymous] } }
+        - { name: actor_user_id, in: query, schema: { type: integer } }
+        - { name: operation_type, in: query, schema: { type: string } }
+        - { name: result, in: query, schema: { type: string, enum: [success, failure, denied] } }
+        - { name: request_id, in: query, schema: { type: string } }
       responses:
-        "200":
-          $ref: "#/components/responses/Paginated"
-  /api/v1/admin/audit_logs/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
+        "200": { $ref: "#/components/responses/Paginated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/admin/operation_logs/{id}:
     get:
-      operationId: getApiV1AdminAuditLog
+      operationId: getApiV1AdminOperationLog
       tags: [Admin]
-      summary: Return one admin audit log.
+      summary: Return one operation log.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Operation log. }
+  /api/v1/organizations/{organization_id}/admin/operation_logs:
+    get:
+      operationId: getApiV1OrganizationAdminOperationLogs
+      tags: [Admin]
+      summary: List operation history scoped to one managed organization.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200": { $ref: "#/components/responses/Paginated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/organizations/{organization_id}/admin/operation_logs/{id}:
+    get:
+      operationId: getApiV1OrganizationAdminOperationLog
+      tags: [Admin]
+      summary: Return one organization-scoped operation log.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200": { description: Operation log. }
+  /api/v1/admin/drive_item_access_logs:
+    get:
+      operationId: getApiV1AdminDriveItemAccessLogs
+      tags: [Admin]
+      summary: List actual file access history across authorized organizations.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+        - { name: organization_id, in: query, schema: { type: integer } }
+        - { name: user_id, in: query, schema: { type: integer } }
+        - { name: external_share_id, in: query, schema: { type: integer } }
+        - { name: action, in: query, schema: { type: string, enum: [preview, stream, download, bulk_download, download_folder] } }
+        - { name: filename, in: query, schema: { type: string } }
+        - { name: request_id, in: query, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Paginated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/admin/drive_item_access_logs/{id}:
+    get:
+      operationId: getApiV1AdminDriveItemAccessLog
+      tags: [Admin]
+      summary: Return one file access log.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: File access log. }
+  /api/v1/organizations/{organization_id}/admin/drive_item_access_logs:
+    get:
+      operationId: getApiV1OrganizationAdminDriveItemAccessLogs
+      tags: [Admin]
+      summary: List file access history scoped to one managed organization.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { $ref: "#/components/responses/Paginated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/organizations/{organization_id}/admin/drive_item_access_logs/{id}:
+    get:
+      operationId: getApiV1OrganizationAdminDriveItemAccessLog
+      tags: [Admin]
+      summary: Return one organization-scoped file access log.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200": { description: File access log. }
+  /api/v1/organizations/{organization_id}/admin/system_events:
+    get:
+      operationId: getApiV1OrganizationAdminSystemEvents
+      tags: [Admin]
+      summary: List redacted system events for one managed organization.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+        - { name: severity, in: query, schema: { type: string, enum: [info, warning, error, critical] } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: event_type, in: query, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Paginated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/organizations/{organization_id}/admin/system_events/{id}:
+    get:
+      operationId: getApiV1OrganizationAdminSystemEvent
+      tags: [Admin]
+      summary: Return one redacted organization system event.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200": { description: Redacted system event. }
+  /api/v1/system_admin/system_events:
+    get:
+      operationId: getApiV1SystemAdminSystemEvents
+      tags: [Admin]
+      summary: List full system event details for system administrators.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+        - { name: organization_id, in: query, schema: { type: integer } }
+        - { name: severity, in: query, schema: { type: string, enum: [info, warning, error, critical] } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: event_type, in: query, schema: { type: string } }
+        - { name: request_id, in: query, schema: { type: string } }
+        - { name: job_id, in: query, schema: { type: string } }
+        - { name: trace_id, in: query, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Paginated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/system_admin/system_events/{id}:
+    get:
+      operationId: getApiV1SystemAdminSystemEvent
+      tags: [Admin]
+      summary: Return one full system event.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: System event with internal details. }
+  /api/v1/external_shares:
+    get:
+      operationId: getApiV1ExternalShares
+      tags: [DriveItems]
+      summary: List manageable external shares.
+      security:
+        - cookieSession: []
       responses:
         "200":
-          description: Admin audit log.
+          description: External shares.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: postApiV1ExternalShares
+      tags: [DriveItems]
+      summary: Create one external share for selected DriveItems.
+      security:
+        - cookieSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "201":
+          description: Created external share. Includes share_url once and generated_password once when password_protected is true.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/external_shares/{id}:
+    get:
+      operationId: getApiV1ExternalShare
+      tags: [DriveItems]
+      summary: Read one manageable external share without raw token.
+      security:
+        - cookieSession: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: External share.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchApiV1ExternalShare
+      tags: [DriveItems]
+      summary: Update external share settings.
+      security:
+        - cookieSession: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Updated external share.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1ExternalShare
+      tags: [DriveItems]
+      summary: Update external share settings.
+      security:
+        - cookieSession: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Updated external share.
+    delete:
+      operationId: deleteApiV1ExternalShare
+      tags: [DriveItems]
+      summary: Revoke an external share.
+      security:
+        - cookieSession: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Revoked external share.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/external_shares/{id}/regenerate_password:
+    post:
+      operationId: postApiV1ExternalShareRegeneratePassword
+      tags: [DriveItems]
+      summary: Regenerate the password for an external share. Returns generated_password once.
+      security:
+        - cookieSession: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: External share with generated_password.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/public/shares/{token}:
+    get:
+      operationId: getApiV1PublicShare
+      tags: [DriveItems]
+      summary: Read a public external share by raw token.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Public share or password_required response.
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/public/shares/{token}/unlock:
+    post:
+      operationId: postApiV1PublicShareUnlock
+      tags: [DriveItems]
+      summary: Unlock a password-protected public share.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Unlock status.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/public/shares/{token}/items:
+    get:
+      operationId: getApiV1PublicShareItems
+      tags: [DriveItems]
+      summary: List public share items.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: parent_id
+          in: query
+          schema:
+            type: integer
+            nullable: true
+      responses:
+        "200":
+          description: Public share items.
           content:
             application/json:
               schema:
                 type: object
-  /api/v1/admin/audit_events:
+                properties:
+                  current_folder:
+                    oneOf:
+                      - $ref: "#/components/schemas/PublicShareItem"
+                      - type: "null"
+                  breadcrumbs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PublicShareItem"
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PublicShareItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/public/shares/{token}/items/{drive_item_id}:
     get:
-      operationId: getApiV1AdminAuditEvents
-      tags: [Admin]
-      summary: List general audit events.
+      operationId: getApiV1PublicShareItem
+      tags: [DriveItems]
+      summary: Read one public share item.
+      security: []
       parameters:
-        - $ref: "#/components/parameters/Page"
-        - $ref: "#/components/parameters/PerPage"
-        - name: actor_user_id
-          in: query
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: drive_item_id
+          in: path
+          required: true
           schema:
             type: integer
-        - name: organization_id
-          in: query
-          schema:
-            type: integer
-        - name: action
-          in: query
-          schema:
-            type: string
-        - name: outcome
-          in: query
-          schema:
-            type: string
-            enum: [success, failure, denied]
-        - name: target_type
-          in: query
-          schema:
-            type: string
-        - name: occurred_from
-          in: query
-          schema:
-            type: string
-            format: date-time
-        - name: occurred_to
-          in: query
-          schema:
-            type: string
-            format: date-time
       responses:
         "200":
-          $ref: "#/components/responses/Paginated"
-  /api/v1/admin/audit_events/{id}:
-    parameters:
-      - $ref: "#/components/parameters/Id"
-    get:
-      operationId: getApiV1AdminAuditEvent
-      tags: [Admin]
-      summary: Return one general audit event.
-      responses:
-        "200":
-          description: Audit event.
+          description: Public share item.
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  item:
+                    $ref: "#/components/schemas/PublicShareItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/public/shares/{token}/items/{drive_item_id}/preview:
+    get:
+      operationId: getApiV1PublicShareItemPreview
+      tags: [DriveItems]
+      summary: Preview a safe public share file through X-Accel-Redirect.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: drive_item_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/public/shares/{token}/items/{drive_item_id}/thumbnail:
+    get:
+      operationId: getApiV1PublicShareItemThumbnail
+      tags: [DriveItems]
+      summary: Deliver a lightweight media thumbnail after public share authorization.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: drive_item_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "304":
+          description: Browser cache is fresh for the current DriveItem version.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/public/shares/{token}/items/{drive_item_id}/download:
+    get:
+      operationId: getApiV1PublicShareItemDownload
+      tags: [DriveItems]
+      summary: Download an allowed public share file through X-Accel-Redirect.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: drive_item_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/public/shares/{token}/bulk_download:
+    post:
+      operationId: postApiV1PublicShareBulkDownload
+      tags: [DriveItems]
+      summary: Download an allowed public share ZIP.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ZIP file.
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/system_admin/organizations/{organization_id}/members/{user_id}/ai_material_settings:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: user_id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getOrganizationAiMaterialMembershipSettings
+      summary: Return the user's AI material permissions and available features.
+      responses:
+        "200":
+          description: Permissions and availability.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateOrganizationAiMaterialMembershipSettings
+      summary: Change user permissions within the features provided to the organization. Usage limits are configured per organization.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                can_upload: { type: boolean }
+                can_split: { type: boolean }
+                can_analyze: { type: boolean }
+      responses:
+        "200":
+          description: Updated permissions and availability.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/upload_policy:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationUploadPolicy
+      summary: Read the file format policy for ordinary uploads.
+      responses:
+        "200": { description: Organization upload policy. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/organizations/{organization_id}/upload_policy:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readSystemOrganizationUploadPolicy
+      responses:
+        "200": { description: Organization upload policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateSystemOrganizationUploadPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [audio_only_uploads]
+              properties:
+                audio_only_uploads: { type: boolean }
+      responses:
+        "200": { description: Saved upload policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid upload policy. }
+  /api/v1/organizations/{organization_id}/audio_preferences:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationAudioPreferences
+      summary: Read upload format restrictions, AI member permissions, and organization processing preferences.
+      responses:
+        "200": { description: Organization preferences and member capabilities. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/organizations/{organization_id}/ai_audio_settings:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationAudioOrganizingSettings
+      summary: Read processing settings, models, and usage limits as a system administrator.
+      responses:
+        "200": { description: Audio organizing settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateOrganizationAudioOrganizingSettings
+      summary: Update the organization processing settings as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                materials_allowed: { type: boolean, description: Allow audio organizing for eligible memberships. }
+                audio_only_uploads: { type: boolean, deprecated: true }
+                analysis_paused: { type: boolean, deprecated: true }
+                processing_options:
+                  type: object
+                  properties:
+                    enabled: { type: boolean, deprecated: true }
+                    detection: { type: string, enum: [silence, browser_vad] }
+                    transcription: { type: string, enum: [none, browser, cloud] }
+                    gemini: { type: boolean }
+                    bitrate_kbps: { type: integer, enum: [64, 96, 128, 192] }
+                    minimum_silence_ms: { type: integer, minimum: 100, maximum: 5000 }
+                    noise_db: { type: integer, minimum: -80, maximum: -10 }
+                    padding_ms: { type: integer, minimum: 0, maximum: 1000 }
+                limits:
+                  type: object
+                  additionalProperties: { type: integer, minimum: 0, nullable: true }
+      responses:
+        "200": { description: Saved settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid processing settings or usage limits. }
+  /api/v1/organizations/{organization_id}/drive_items/{id}/ai_analysis:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getDriveItemAudioAnalysis
+      summary: Read the authorized DriveItem's saved AI analysis.
+      responses:
+        "200":
+          description: Analysis, or a null data value for a file without analysis.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    nullable: true
+                    properties:
+                      transcription: { type: string, nullable: true }
+                      corrected_transcription: { type: string, nullable: true }
+                      transcription_model: { type: string, nullable: true }
+                      summary_model: { type: string, nullable: true }
+                      transcription_state: { type: string }
+                      summary_state: { type: string }
+                      transcribed_at: { type: string, format: date-time, nullable: true }
+                      summarized_at: { type: string, format: date-time, nullable: true }
+                      summary:
+                        type: object
+                        nullable: true
+                        properties:
+                          summary: { type: string }
+                          filename_title: { type: string, nullable: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_split:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioSplit
+      summary: Retry the failed splitting stage for the current member's job.
+      responses:
+        "202": { description: Job and current state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/complete_browser_vad:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: completeOrganizationBrowserVad
+      summary: Save speech intervals for the prepared source or report a detection failure.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browser_lease: { type: string, format: uuid }
+                failed: { type: boolean }
+                browser_vad: { type: object }
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job or browser session no longer accepts results. }
+        "422": { description: Invalid speech intervals or source version. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_collection_review:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioCollectionReview
+      summary: Retry the final review without regenerating materials.
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job has no retryable review. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/browser_run:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: transitionOrganizationBrowserAudioRun
+      summary: Pause, resume, end, or renew the browser session for one audio job.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transition, browser_lease]
+              properties:
+                transition: { type: string, enum: [pause, resume, end, heartbeat] }
+                browser_lease: { type: string, format: uuid }
+                mode: { type: string, enum: [standard, fast], description: Optional replacement on resume. }
+                model: { type: string, enum: [auto, small, medium, large] }
+                failure:
+                  type: object
+                  description: Browser failure metadata recorded when a pause is accepted.
+                  required: [stage, code]
+                  properties:
+                    stage: { type: string, enum: [worker, adapter, model, inference, vad, audio, segments, save, lease] }
+                    code: { type: string, enum: [worker_error, message_error, no_progress, deadline, model_error, inference_error, invalid_output, audio_error, request_failed, incomplete_segments, lease_rejected] }
+                    attempt: { type: string, enum: [webgpu-turbo, webgpu-base, webgpu-tiny, wasm, wasm-tiny] }
+                    segment_id: { type: integer }
+      responses:
+        "200": { description: Updated job and browser session state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The browser session or tenant policy no longer permits the transition. }
+        "422": { description: Invalid browser session or settings. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: listSubmittedOrganizationAudioJobs
+      summary: Read the current user's audio jobs in a submission.
+      parameters:
+        - { name: submission_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Jobs and their output directories.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: submitOrganizationAudioJobs
+      summary: Queue MP3 splitting for up to twenty existing audio DriveItems.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_ids, submission_id]
+              properties:
+                source_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items: { type: integer, minimum: 1 }
+                organize:
+                  type: boolean
+                  description: Prepare a folder for each source and move its original audio into it.
+                destination_id: { type: integer, nullable: true }
+                submission_id: { type: string, format: uuid }
+                settings:
+                  type: object
+                  required: [scope]
+                  properties:
+                    scope: { type: string, enum: [split, transcription, full] }
+                    mode: { type: string, nullable: true, enum: [standard, fast, server, null] }
+                    model: { type: string, nullable: true, enum: [auto, small, medium, large, null] }
+                    routing: { type: boolean, description: Use destination_id as the root for automatic filing after full review. }
+                browser_lease: { type: string, format: uuid }
+                start_paused: { type: boolean, description: Register browser work in the interrupted state. }
+                browser_vad:
+                  type: object
+                  description: Optional speech detection result keyed by source DriveItem ID. When supplied, an entry is required for every source.
+                  maxProperties: 20
+                  additionalProperties:
+                    type: object
+                    additionalProperties: false
+                    required: [schema_version, method, model, duration_ms, speech_ms, segment_count, segments, source_sha256]
+                    properties:
+                      schema_version: { type: integer, enum: [1] }
+                      method: { type: string, enum: [browser] }
+                      model: { type: string, enum: [silero-vad-legacy] }
+                      duration_ms: { type: integer, minimum: 1, maximum: 300000 }
+                      speech_ms: { type: integer, minimum: 0 }
+                      segment_count: { type: integer, minimum: 0, maximum: 100 }
+                      source_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+                      segments:
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: array
+                          description: Start and end milliseconds on the original source timeline.
+                          minItems: 2
+                          maxItems: 2
+                          items: { type: integer, minimum: 0 }
+      responses:
+        "202":
+          description: Queued jobs. Repeating the same submission returns the existing jobs.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          description: At least one source is not supported audio.
+        "422":
+          description: The selected processing settings or browser VAD metadata are invalid.
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getSubmittedOrganizationAudioJob
+      summary: Read an audio job owned by the current membership.
+      responses:
+        "200":
+          description: Job state and output directory.
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{ai_audio_job_id}/analyses:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: ai_audio_job_id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getDriveAudioAnalyses
+      summary: Read owned split audio results, available methods, and usage.
+      responses:
+        "200":
+          description: Segments with persisted analysis and available operations.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createDriveAudioAnalysis
+      summary: Save browser transcription or queue cloud transcription or Gemini summarization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [segment_id, operation]
+              properties:
+                segment_id: { type: integer }
+                operation: { type: string, enum: [transcription, browser_transcription, summary] }
+                browser_lease: { type: string, format: uuid }
+                schema_version: { type: integer }
+                model: { type: string }
+                transcription: { type: string, maxLength: 12000 }
+                correct_transcription: { type: boolean, description: Queue Agent railway correction following successful transcription. }
+                transcription_segments:
+                  type: array
+                  maxItems: 256
+                  items:
+                    type: object
+                    required: [start, end, text]
+                    properties:
+                      start: { type: number, minimum: 0 }
+                      end: { type: number, minimum: 0 }
+                      text: { type: string }
+                duration_ms: { type: integer }
+                source_sha256: { type: string }
+      responses:
+        "200":
+          description: Recorded result.
+        "202":
+          description: Cloud operation queued.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: Invalid analysis input.
+        "429":
+          description: An AI usage limit was reached.
+  /api/v1/organizations/{organization_id}/ai_audio_uploads:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: createOrganizationAiAudioUpload
+      summary: Register an MP3, WAV, or FLAC original in the organization's Drive.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, name]
+              properties:
+                file: { type: string, format: binary }
+                name: { type: string }
+                parent_id: { type: integer }
+      responses:
+        "201":
+          description: Original DriveItem.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Audio exceeds the upload size limit.
+        "415":
+          description: Unsupported audio file.
+  /api/v1/system_admin/ai_audit_events:
+    get:
+      operationId: listSystemAiAuditEvents
+      summary: Read AI audit entries across organizations and system settings.
+      parameters:
+        - name: organization_id
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Paginated AI audit events with external POST metadata. Request bodies are available from the event detail endpoint.
+  /api/v1/system_admin/ai_audit_events/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      operationId: readSystemAiAuditProviderPosts
+      summary: Read recorded external provider POST bodies for one AI audit event.
+      responses:
+        "200":
+          description: Recorded provider POST metadata and JSON bodies.
+        "404":
+          description: The audit event was not found in the permitted scope.
+  /api/v1/organizations/{organization_id}/group:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationGroup
+      tags: [Session]
+      summary: Return group data for an explicit organization.
+      responses:
+        "200":
+          description: Group dashboard.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchApiV1OrganizationGroup
+      tags: [Session]
+      summary: Update an explicit organization group profile.
+      responses:
+        "200":
+          description: Updated group.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1OrganizationGroup
+      tags: [Session]
+      summary: Update an explicit organization group profile.
+      responses:
+        "200":
+          description: Updated group.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/external_shares:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationExternalShares
+      tags: [DriveItems]
+      summary: List external shares for an explicit organization.
+      responses:
+        "200":
+          description: External shares.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: postApiV1OrganizationExternalShares
+      tags: [DriveItems]
+      summary: Create an external share for an explicit organization.
+      responses:
+        "201":
+          description: External share created.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/external_shares/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationExternalShare
+      tags: [DriveItems]
+      summary: Return an external share for an explicit organization.
+      responses:
+        "200":
+          description: External share.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchApiV1OrganizationExternalShare
+      tags: [DriveItems]
+      summary: Update an external share for an explicit organization.
+      responses:
+        "200":
+          description: External share updated.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1OrganizationExternalShare
+      tags: [DriveItems]
+      summary: Update an external share for an explicit organization.
+      responses:
+        "200":
+          description: External share updated.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteApiV1OrganizationExternalShare
+      tags: [DriveItems]
+      summary: Revoke an external share for an explicit organization.
+      responses:
+        "200":
+          description: External share revoked.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/external_shares/{id}/regenerate_password:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: postApiV1OrganizationExternalShareRegeneratePassword
+      tags: [DriveItems]
+      summary: Regenerate an external share password for an explicit organization.
+      responses:
+        "200":
+          description: Password regenerated.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationDriveItems
+      tags: [DriveItems]
+      summary: List DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: postApiV1OrganizationDriveItems
+      tags: [DriveItems]
+      summary: Create a DriveItem for an explicit organization.
+      responses:
+        "201":
+          description: DriveItem created.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/search:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationDriveItemsSearch
+      tags: [DriveItems]
+      summary: Search DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/trash:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationDriveItemsTrash
+      tags: [DriveItems]
+      summary: List trashed DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_move:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkMove
+      tags: [DriveItems]
+      summary: Bulk move DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems moved.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_delete:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkDelete
+      tags: [DriveItems]
+      summary: Bulk trash DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems trashed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_purge:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    delete:
+      operationId: deleteApiV1OrganizationDriveItemsBulkPurge
+      tags: [DriveItems]
+      summary: Bulk purge DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems purged.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_restore:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkRestore
+      tags: [DriveItems]
+      summary: Bulk restore DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems restored.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_restore_preview:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkRestorePreview
+      tags: [DriveItems]
+      summary: Preview bulk restore for an explicit organization.
+      responses:
+        "200":
+          description: Restore preview.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_download:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkDownload
+      tags: [DriveItems]
+      summary: Bulk download DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: ZIP download.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Return a DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Update a DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem updated.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Update a DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem updated.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteApiV1OrganizationDriveItem
+      tags: [DriveItems]
+      summary: Trash a DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem trashed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/preview:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemPreview
+      tags: [DriveItems]
+      summary: Preview a DriveItem for an explicit organization.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemDownload
+      tags: [DriveItems]
+      summary: Download a DriveItem for an explicit organization.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/stream:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemStream
+      tags: [DriveItems]
+      summary: Stream a DriveItem for an explicit organization.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: postApiV1OrganizationDriveItemRestore
+      tags: [DriveItems]
+      summary: Restore a DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem restored.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/restore_preview:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: postApiV1OrganizationDriveItemRestorePreview
+      tags: [DriveItems]
+      summary: Preview DriveItem restore for an explicit organization.
+      responses:
+        "200":
+          description: Restore preview.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/purge:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    delete:
+      operationId: deleteApiV1OrganizationDriveItemPurge
+      tags: [DriveItems]
+      summary: Purge a DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem purged.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/move:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: patchApiV1OrganizationDriveItemMove
+      tags: [DriveItems]
+      summary: Move a DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem moved.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/admin/dashboard:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationAdminDashboard
+      tags: [Admin]
+      summary: Return admin dashboard for an explicit organization.
+      responses:
+        "200":
+          description: Dashboard.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/organization_invites:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationAdminOrganizationInvites
+      tags: [Admin]
+      summary: Create an invite for an explicit organization.
+      responses:
+        "201":
+          description: Invite created.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/admin/users:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationAdminUsers
+      tags: [Admin]
+      summary: List users for an explicit organization.
+      responses:
+        "200":
+          description: Users.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationAdminUser
+      tags: [Admin]
+      summary: Return a user for an explicit organization.
+      responses:
+        "200":
+          description: User.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchApiV1OrganizationAdminUser
+      tags: [Admin]
+      summary: Update a user or membership role for an explicit organization.
+      responses:
+        "200":
+          description: User updated.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1OrganizationAdminUser
+      tags: [Admin]
+      summary: Update a user or membership role for an explicit organization.
+      responses:
+        "200":
+          description: User updated.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+  /api/v1/organizations/{organization_id}/admin/users/{id}/suspend:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: patchApiV1OrganizationAdminUserSuspend
+      tags: [Admin]
+      summary: Suspend a user from an explicit organization admin context.
+      responses:
+        "200":
+          description: User suspended.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/users/{id}/unsuspend:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: patchApiV1OrganizationAdminUserUnsuspend
+      tags: [Admin]
+      summary: Unsuspend a user from an explicit organization admin context.
+      responses:
+        "200":
+          description: User unsuspended.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/drive_items:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationAdminDriveItems
+      tags: [Admin]
+      summary: List admin DriveItems for an explicit organization.
+      responses:
+        "200":
+          description: DriveItems.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/drive_items/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationAdminDriveItem
+      tags: [Admin]
+      summary: Return an admin DriveItem for an explicit organization.
+      responses:
+        "200":
+          description: DriveItem.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteApiV1OrganizationAdminDriveItem
+      tags: [Admin]
+      summary: Trash a DriveItem from an explicit organization admin context.
+      responses:
+        "200":
+          description: DriveItem trashed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/drive_items/{id}/preview:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationAdminDriveItemPreview
+      tags: [Admin]
+      summary: Preview a DriveItem from an explicit organization admin context.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/drive_items/{id}/download:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationAdminDriveItemDownload
+      tags: [Admin]
+      summary: Download a DriveItem from an explicit organization admin context.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/drive_items/{id}/stream:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationAdminDriveItemStream
+      tags: [Admin]
+      summary: Stream a DriveItem from an explicit organization admin context.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/drive_items/{id}/purge:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    delete:
+      operationId: deleteApiV1OrganizationAdminDriveItemPurge
+      tags: [Admin]
+      summary: Purge a DriveItem from an explicit organization admin context.
+      responses:
+        "200":
+          description: DriveItem purged.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/admin/drive_items/{id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    patch:
+      operationId: patchApiV1OrganizationAdminDriveItemRestore
+      tags: [Admin]
+      summary: Restore a DriveItem from an explicit organization admin context.
+      responses:
+        "200":
+          description: DriveItem restored.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/upload_metrics:
+    post:
+      operationId: createUploadMetric
+      tags: [DriveItems]
+      summary: Start an aggregated upload metric session.
+      responses:
+        "200": { description: Idempotent existing metric. }
+        "201": { description: Metric created. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/upload_metrics/{upload_session_id}:
+    patch:
+      operationId: updateUploadMetric
+      tags: [DriveItems]
+      summary: Idempotently update an aggregated upload metric.
+      parameters:
+        - { name: upload_session_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Metric updated. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /api/v1/organizations/{organization_id}/upload_metrics:
+    post:
+      operationId: createOrganizationUploadMetric
+      tags: [DriveItems]
+      summary: Start an upload metric in the selected organization.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "201": { description: Metric created. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/organizations/{organization_id}/upload_metrics/{upload_session_id}:
+    patch:
+      operationId: updateOrganizationUploadMetric
+      tags: [DriveItems]
+      summary: Update an upload metric in the selected organization.
+      parameters:
+        - { name: organization_id, in: path, required: true, schema: { type: integer } }
+        - { name: upload_session_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Metric updated. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/upload_metrics:
+    get:
+      operationId: listSystemAdminUploadMetrics
+      tags: [Admin]
+      summary: List filtered upload metrics with pagination.
+      responses:
+        "200": { description: Upload metric page. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/system_admin/upload_metrics/summary:
+    get:
+      operationId: summarizeSystemAdminUploadMetrics
+      tags: [Admin]
+      summary: Summarize upload metrics using the same filters as the list.
+      responses:
+        "200": { description: Upload metric summary. }
+  /api/v1/system_admin/upload_metrics/timeseries:
+    get:
+      operationId: timeseriesSystemAdminUploadMetrics
+      tags: [Admin]
+      summary: Return hourly or daily upload metric buckets.
+      responses:
+        "200": { description: Upload metric time series. }
+  /api/v1/system_admin/upload_metrics/{id}:
+    get:
+      operationId: getSystemAdminUploadMetric
+      tags: [Admin]
+      summary: Return one upload metric without filenames or paths.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Upload metric detail. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
 components:
   securitySchemes:
     cookieSession:
       type: apiKey
       in: cookie
       name: _mitsubachi_ruby_session
-    flowerBearer:
-      type: http
-      scheme: bearer
   parameters:
-    Id:
-      name: id
+    OrganizationId:
+      name: organization_id
+      in: path
+      required: true
+      schema:
+        type: integer
+    OrganizationId:
+      name: organization_id
       in: path
       required: true
       schema:
@@ -1365,6 +3681,39 @@ components:
               parent_id:
                 type: integer
                 nullable: true
+              destination_organization_id:
+                type: integer
+                nullable: true
+    RestorePreview:
+      required: false
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              drive_item_ids:
+                type: array
+                items:
+                  type: integer
+              items:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RestorePreviewResolution"
+    RestoreExecution:
+      required: false
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              drive_item_ids:
+                type: array
+                items:
+                  type: integer
+              items:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RestorePreviewResolution"
     DriveItemUpdate:
       required: true
       content:
@@ -1375,6 +3724,9 @@ components:
               name:
                 type: string
               parent_id:
+                type: integer
+                nullable: true
+              destination_organization_id:
                 type: integer
                 nullable: true
     DriveItemMove:
@@ -1446,36 +3798,20 @@ components:
                 oneOf:
                   - type: string
                   - type: object
-    FlowerError:
-      description: Flower API error response.
+    RestorePreviewStale:
+      description: Restore preview became stale and must be confirmed again.
       content:
         application/json:
           schema:
-            type: object
-            required: [error]
-            properties:
-              error:
-                type: object
-                required: [code, message, request_id]
+            allOf:
+              - $ref: "#/components/schemas/RestorePreview"
+              - type: object
+                required: [error, message]
                 properties:
-                  code:
+                  error:
                     type: string
-                    enum:
-                      - invalid_request
-                      - invalid_grant
-                      - authorization_pending
-                      - slow_down
-                      - access_denied
-                      - expired_token
-                      - invalid_token
-                      - insufficient_scope
-                      - not_found
-                      - conflict
-                      - rate_limited
-                      - internal_error
+                    enum: [restore_preview_stale]
                   message:
-                    type: string
-                  request_id:
                     type: string
     Errors:
       description: Validation errors.
@@ -1561,6 +3897,21 @@ components:
             properties:
               error:
                 type: string
+    TooManyRequests:
+      description: Too many requests.
+      headers:
+        Retry-After:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                oneOf:
+                  - type: string
+                  - type: object
     NotFound:
       description: Resource was not found or is outside the tenant boundary.
       content:
@@ -1696,6 +4047,218 @@ components:
         updated_at:
           type: string
           format: date-time
+    PublicShareItem:
+      type: object
+      description: External-share scoped DriveItem DTO. It intentionally omits tenant, owner, storage, deletion, and authorization internals.
+      properties:
+        id:
+          type: integer
+        parent_id:
+          type: integer
+          nullable: true
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [file, folder]
+        item_type:
+          type: string
+          enum: [file, directory]
+        extension:
+          type: string
+          nullable: true
+        content_type:
+          type: string
+          nullable: true
+        file_size:
+          type: integer
+          nullable: true
+        size:
+          type: integer
+          nullable: true
+        previewable:
+          type: boolean
+        downloadable:
+          type: boolean
+    RestorePreviewResolution:
+      type: object
+      required: [item_id, resolution]
+      properties:
+        item_id:
+          type: integer
+        resolution:
+          type: string
+          enum: [rename, purge_existing, select_destination, restore_to_root, skip]
+        destination_parent_id:
+          type: integer
+          nullable: true
+        expected_name:
+          type: string
+          nullable: true
+        expected_existing_item_id:
+          type: integer
+          nullable: true
+    RestorePreview:
+      type: object
+      required: [items, summary]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RestorePreviewItem"
+        summary:
+          $ref: "#/components/schemas/RestorePreviewSummary"
+    RestorePreviewItem:
+      type: object
+      required:
+        - item_id
+        - item_type
+        - restore_target_id
+        - conflict_type
+        - parent_exists
+        - recommended_resolution
+        - children_count
+        - descendant_conflict_count
+        - before
+        - after
+      properties:
+        item_id:
+          type: integer
+        item_type:
+          type: string
+          enum: [file, directory]
+        restore_target_id:
+          type: integer
+        conflict_type:
+          type: string
+          enum:
+            - none
+            - name_conflict
+            - missing_parent
+            - name_conflict_and_missing_parent
+        parent_exists:
+          type: boolean
+        existing_item_id:
+          type: integer
+          nullable: true
+        existing_item_type:
+          type: string
+          enum: [file, directory]
+          nullable: true
+        recommended_resolution:
+          type: string
+          enum: [rename, purge_existing, select_destination, restore_to_root, skip]
+        auto_renamed_name:
+          type: string
+          nullable: true
+        children_count:
+          type: integer
+        descendant_conflict_count:
+          type: integer
+        before:
+          $ref: "#/components/schemas/RestorePreviewBefore"
+        after:
+          $ref: "#/components/schemas/RestorePreviewAfter"
+    RestorePreviewBefore:
+      type: object
+      required: [name, parent_id, parent_path, state, restorable, reason]
+      properties:
+        name:
+          type: string
+        parent_id:
+          type: integer
+          nullable: true
+        parent_path:
+          type: string
+          nullable: true
+        state:
+          type: string
+        restorable:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+    RestorePreviewAfter:
+      type: object
+      required:
+        - name
+        - parent_id
+        - parent_path
+        - restorable
+        - resolution
+        - existing_item_will_be_purged
+        - state
+        - impact
+      properties:
+        name:
+          type: string
+          nullable: true
+        parent_id:
+          type: integer
+          nullable: true
+        parent_path:
+          type: string
+          nullable: true
+        restorable:
+          type: boolean
+        resolution:
+          type: string
+          enum: [rename, purge_existing, select_destination, restore_to_root, skip]
+        existing_item_will_be_purged:
+          type: boolean
+        existing_item:
+          $ref: "#/components/schemas/RestorePreviewExistingItem"
+        state:
+          type: string
+        impact:
+          type: string
+    RestorePreviewExistingItem:
+      type: object
+      nullable: true
+      properties:
+        id:
+          type: integer
+        item_type:
+          type: string
+          enum: [file, directory]
+        name:
+          type: string
+        parent_path:
+          type: string
+          nullable: true
+        purge_note:
+          type: string
+    RestorePreviewSummary:
+      type: object
+      required:
+        - total_count
+        - conflict_count
+        - restorable_count
+        - skipped_count
+        - rename_count
+        - purge_existing_count
+      properties:
+        total_count:
+          type: integer
+        conflict_count:
+          type: integer
+        restorable_count:
+          type: integer
+        skipped_count:
+          type: integer
+        rename_count:
+          type: integer
+        purge_existing_count:
+          type: integer
+    RestoreExecutionResult:
+      type: object
+      properties:
+        message:
+          type: string
+        restored_item_ids:
+          type: array
+          items:
+            type: integer
     Group:
       type: object
       properties:
@@ -1757,6 +4320,36 @@ components:
         file:
           type: string
           format: binary
+    DriveItemNameCheck:
+      type: object
+      required: [available, name, filename, parent_id, extension, conflict]
+      properties:
+        available:
+          type: boolean
+        name:
+          type: string
+        filename:
+          type: string
+        parent_id:
+          type: integer
+          nullable: true
+        extension:
+          type: string
+          nullable: true
+        conflict:
+          type: object
+          nullable: true
+          properties:
+            field:
+              type: string
+            conflicting_name:
+              type: string
+            duplicate_kind:
+              type: string
+            suggested_name:
+              type: string
+            suggested_filename:
+              type: string
     PaginationMeta:
       type: object
       required: [current_page, per_page, total_pages, total_count]
@@ -1830,6 +4423,68 @@ components:
         updated_at:
           type: string
           format: date-time
+    OrganizationInvitation:
+      type: object
+      properties:
+        token:
+          type: string
+        organization:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+              nullable: true
+        invited_by:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: integer
+            display_name:
+              type: string
+            email:
+              type: string
+              format: email
+        email:
+          type: string
+          format: email
+          nullable: true
+        role:
+          type: string
+          enum: [member, organization_admin]
+        expires_at:
+          type: string
+          format: date-time
+        accepted_at:
+          type: string
+          format: date-time
+          nullable: true
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+    OrganizationMembership:
+      type: object
+      properties:
+        organization:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+        role:
+          type: string
+          enum: [member, organization_admin]
+        status:
+          type: string
+          enum: [invited, active, suspended, left, removed]
+        joined_at:
+          type: string
+          format: date-time
+          nullable: true
     User:
       type: object
       properties:
@@ -1842,6 +4497,10 @@ components:
         email:
           type: string
           format: email
+        pending_email:
+          type: string
+          format: email
+          nullable: true
         name:
           type: string
         display_name:

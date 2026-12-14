@@ -27,8 +27,10 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
   test "system_admin can preview a file from another organization" do
     sign_in @system_admin
 
-    assert_difference "AdminAuditLog.where(action: 'drive_item.preview').count", 1 do
-      get preview_api_v1_admin_drive_item_url(@other_file), headers: request_headers
+    assert_difference "DriveItemAccessLog.where(action: 'preview').count", 1 do
+      assert_no_difference "OperationLog.count" do
+        get preview_api_v1_admin_drive_item_url(@other_file), headers: request_headers
+      end
     end
 
     assert_response :ok
@@ -40,8 +42,10 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
   test "system_admin can download a file from another organization" do
     sign_in @system_admin
 
-    assert_difference "AdminAuditLog.where(action: 'drive_item.download').count", 1 do
-      get download_api_v1_admin_drive_item_url(@other_file), headers: request_headers
+    assert_difference "DriveItemAccessLog.where(action: 'download').count", 1 do
+      assert_no_difference "OperationLog.count" do
+        get download_api_v1_admin_drive_item_url(@other_file), headers: request_headers
+      end
     end
 
     assert_response :ok
@@ -51,8 +55,10 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
   test "system_admin can stream a file from another organization" do
     sign_in @system_admin
 
-    assert_difference "AdminAuditLog.where(action: 'drive_item.stream').count", 1 do
-      get stream_api_v1_admin_drive_item_url(@other_file), headers: request_headers.merge("Range" => "bytes=0-10")
+    assert_difference "DriveItemAccessLog.where(action: 'stream').count", 1 do
+      assert_no_difference "OperationLog.count" do
+        get stream_api_v1_admin_drive_item_url(@other_file), headers: request_headers.merge("Range" => "bytes=0-10")
+      end
     end
 
     assert_response :ok
@@ -64,7 +70,7 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
 
     get preview_api_v1_admin_drive_item_url(@other_file), headers: request_headers
 
-    assert_response :not_found
+    assert_response :forbidden
   end
 
   test "member cannot access admin delivery" do
@@ -129,7 +135,7 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
     )
 
     assert File.exist?(storage_path)
-    assert_difference "AdminAuditLog.where(action: 'drive_item.purge').count", 1 do
+    assert_difference "OperationLog.where(operation_type: 'drive_item.purged').count", 1 do
       assert_no_difference "DriveItemAccessLog.count" do
         delete purge_api_v1_admin_drive_item_url(@deleted_file)
       end
@@ -137,9 +143,9 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
 
     assert_response :ok
     assert_equal({ "message" => "ファイルを完全削除しました" }, response.parsed_body)
-    assert_not DriveItem.exists?(@deleted_file.id)
+    assert @deleted_file.reload.purged_at.present?
     assert_not File.exist?(storage_path)
-    assert_nil access_log.reload.drive_item_id
+    assert_equal @deleted_file.id, access_log.reload.drive_item_id
   end
 
   test "system_admin cannot purge an active file first" do
@@ -173,7 +179,7 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
   end
 
-  test "purge rejects invalid storage_key without deleting arbitrary paths" do
+  test "purge logs invalid storage_key after marking the record as purged" do
     sign_in @system_admin
     safe_path = @deleted_file.absolute_storage_path
     @deleted_file.update_columns(storage_key: "../secret.txt", blob_path: "drive_items/../secret.txt")
@@ -182,11 +188,12 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
       delete purge_api_v1_admin_drive_item_url(@deleted_file)
     end
 
-    assert_response :unprocessable_entity
+    assert_response :ok
+    assert @deleted_file.reload.purged_at.present?
     assert File.exist?(safe_path)
   end
 
-  test "purge rejects symlink storage targets" do
+  test "purge leaves symlink storage targets after marking the record as purged" do
     sign_in @system_admin
     symlink_key = "#{SecureRandom.uuid}.txt"
     symlink_path = DriveItem.storage_root.join(DriveItem.storage_relative_path_for(symlink_key))
@@ -202,20 +209,27 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
       delete purge_api_v1_admin_drive_item_url(@deleted_file)
     end
 
-    assert_response :not_found
+    assert_response :ok
+    assert @deleted_file.reload.purged_at.present?
     assert File.symlink?(symlink_path)
   end
 
   private
 
   def create_user(role:, organization:, email:)
-    User.create!(
+    user = User.create!(
       organization: organization,
       email: email,
       name: email.split("@").first,
       password: "password123",
       role: role
     )
+    user.organization_memberships.create!(
+      organization: organization,
+      role: role == :organization_admin ? :organization_admin : :member,
+      status: :active
+    )
+    user
   end
 
   def prepare_file(drive_item, body)

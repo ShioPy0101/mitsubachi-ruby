@@ -5,6 +5,7 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   AUTH_REQUEST_EMAIL_PERIOD = 15.minutes
   VERIFY_REQUEST_IP_LIMIT = 60
   VERIFY_REQUEST_IP_PERIOD = 10.minutes
+  LOGIN_REQUEST_MESSAGE = "登録済みの場合は認証リンクを送信しました".freeze
 
   before_action :rate_limit_auth_request!, only: %i[create login]
   before_action :rate_limit_verify_request!, only: %i[verify verify_registration verify_login]
@@ -16,42 +17,44 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
       display_name: params[:display_name]
     )
     deliver_magic_link(result)
-    record_audit_event!(
-      action: "auth.registration_link.create",
+    record_operation!(
+      operation_type: "auth.registration_link_requested",
       actor_user: result.user,
       organization: result.organization,
       target: result.organization_invite,
-      metadata: { email: result.email }
+      metadata: { email_identifier: OperationLogs::EmailIdentifier.call(result.email) }
     )
 
     render json: { message: "認証リンクを送信しました" }, status: :ok
   rescue Auth::MagicLinks::Failure => error
-    record_auth_failure!("auth.registration_link.create", email: normalize_email(params[:email]), error: error)
-    render_error(error.message, error.status)
+    record_auth_failure!("auth.registration_link_requested", email: normalize_email(params[:email]), error: error)
+    render_error(error)
   end
 
   def login
     result = auth_magic_links.request_login(email: params[:email])
     deliver_magic_link(result)
-    record_audit_event!(
-      action: "auth.login_link.create",
+    record_operation!(
+      operation_type: "auth.login_link_requested",
       actor_user: result.user,
       organization: result.organization,
       target: result.user,
-      metadata: { email: result.email }
+      metadata: { email_identifier: OperationLogs::EmailIdentifier.call(result.email) }
     )
 
-    render json: { message: "認証リンクを送信しました" }, status: :ok
+    render_login_request_response
   rescue Auth::MagicLinks::Failure => error
-    record_auth_failure!("auth.login_link.create", email: normalize_email(params[:email]), error: error)
-    render_error(error.message, error.status)
+    record_auth_failure!("auth.login_link_requested", email: normalize_email(params[:email]), error: error)
+    # 公開されたログイン入口でaccountの存在・停止・membership状態を応答差から列挙させない。
+    # 詳細な失敗理由は監査ログにだけ残し、入力欠落以外は成功時と同じ応答へ揃える。
+    error.status == :bad_request ? render_error(error) : render_login_request_response
   end
 
   def verify
     render_verified_user(auth_magic_links.verify(params[:token]))
   rescue Auth::MagicLinks::Failure => error
-    record_auth_failure!("auth.verify", error: error)
-    render_error(error.message, error.status)
+    record_auth_failure!("auth.verification_failed", error: error)
+    render_error(error)
   end
 
   def verify_registration
@@ -67,24 +70,25 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   def verify_for_purpose!(purpose)
     render_verified_user(auth_magic_links.verify(params[:token], expected_purpose: purpose))
   rescue Auth::MagicLinks::Failure => error
-    record_auth_failure!("auth.#{purpose}.verify", error: error)
-    render_error(error.message, error.status)
+    record_auth_failure!("auth.#{purpose}_verification_failed", error: error)
+    render_error(error)
   end
 
   def deliver_magic_link(result)
     EmailAuthentications::MagicLinkDelivery.call(
       email: result.email,
       organization: result.organization,
+      organizations: result.organizations,
       authentication: result.authentication
     )
   end
 
   def render_verified_user(result)
-    create_authenticated_session!(result.user, client_type: "web")
-    record_audit_event!(
-      action: "auth.#{result.purpose}.verify",
+    create_authenticated_session!(result.user)
+    record_operation!(
+      operation_type: result.purpose == "login" ? "auth.login_succeeded" : "auth.registration_verified",
       actor_user: result.user,
-      organization: result.user.organization,
+      organization: result.organization_invite&.organization || login_organization_for(result.user),
       target: result.user
     )
 
@@ -98,16 +102,21 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
     }, status: :ok
   end
 
-  def render_error(message, status)
-    render json: { error: message }, status: status
+  def render_error(error)
+    render_api_error(error.code, error.message, status: error.status)
+  end
+
+  def render_login_request_response
+    render json: { message: LOGIN_REQUEST_MESSAGE }, status: :ok
   end
 
   def record_auth_failure!(action, email: nil, error:)
-    record_audit_event!(
-      action: action,
-      outcome: "failure",
+    record_operation!(
+      operation_type: action,
+      result: "failure",
       metadata: {
-        email: email,
+        email_identifier: OperationLogs::EmailIdentifier.call(email),
+        code: error.code,
         status: error.status,
         reason: error.message
       }
@@ -120,6 +129,10 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
 
   def auth_magic_links
     @auth_magic_links ||= Auth::MagicLinks.new
+  end
+
+  def login_organization_for(user)
+    user.organization_memberships.active.includes(:organization).order(:organization_id).first&.organization
   end
 
   def rate_limit_auth_request!
