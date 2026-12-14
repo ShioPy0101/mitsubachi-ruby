@@ -64,8 +64,7 @@ class AiAudioJob < ApplicationRecord
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
-      analysis_waiting_for_quota: batch_transcription? && ai_audio_transcription_batches.exists?(state: "quota_waiting"),
-      transcription_retryable: batch_transcription? ? ai_audio_transcription_batches.exists?(state: "failed", retryable: true) : nil,
+      **batch_transcription_status,
       **(processing_options ? analysis_progress : {})
     }
   end
@@ -82,6 +81,17 @@ class AiAudioJob < ApplicationRecord
   end
 
   private
+
+  def batch_transcription_status
+    return {} unless batch_transcription?
+
+    states = ai_audio_transcription_batches.where(state: %w[failed quota_waiting]).distinct.pluck(:state, :retryable)
+    failed = states.select { |state, _| state == "failed" }
+    {
+      analysis_waiting_for_quota: states.any? { |state, _| state == "quota_waiting" },
+      transcription_retryable: failed.any? ? failed.any?(&:last) : nil
+    }
+  end
 
   def analysis_progress
     segments = ai_audio_segments.to_a
