@@ -168,7 +168,32 @@ class AdminApiTest < ActionDispatch::IntegrationTest
       target_id: organization.id
     )
     assert_equal organization, operation_log.organization
-    assert_equal({ "name" => [ nil, "Acme Inc." ] }, operation_log.change_set)
+    assert_equal({ "name" => [ nil, "Acme Inc." ], "template" => [ nil, "standard" ] }, operation_log.change_set)
+    assert_not organization.audio_only_uploads?
+    assert_nil organization.ai_material_tenant_setting
+  end
+
+  test "音声素材整理テンプレートは変更可能な通常の組織設定を作成する" do
+    sign_in_with_magic_link(@system_admin)
+    post api_v1_admin_organizations_url, params: {
+      organization: { name: "音声運用", template: "audio_materials" }
+    }, as: :json
+    assert_response :created
+    organization = Organization.find(response.parsed_body.dig("data", "id"))
+    assert organization.audio_only_uploads?
+    assert organization.ai_material_tenant_setting.materials_allowed?
+    assert_equal "browser", organization.ai_material_tenant_setting.processing_options["transcription"]
+    patch "/api/v1/system_admin/organizations/#{organization.id}/ai_audio_settings",
+      params: { materials_allowed: false }, as: :json
+    assert_response :ok
+    assert_not organization.reload.ai_material_tenant_setting.materials_allowed?
+
+    assert_no_difference "Organization.count" do
+      post api_v1_admin_organizations_url, params: {
+        organization: { name: "不明なテンプレート", template: "unknown" }
+      }, as: :json
+      assert_response :unprocessable_content
+    end
   end
 
   test "system_admin のorganization作成は入力エラーを返す" do
