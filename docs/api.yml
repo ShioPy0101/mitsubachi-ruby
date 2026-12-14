@@ -16,6 +16,178 @@ tags:
   - name: DriveItems
   - name: Admin
 paths:
+  /api/v1/organization_management/organizations:
+    get:
+      operationId: listManagedOrganizations
+      summary: 管理可能な組織の ID と名称を取得する
+      responses:
+        '200':
+          description: システム管理者は全組織、組織管理者は管理者として有効な所属がある組織
+  /api/v1/organization_management/organizations/{organization_id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: getManagedOrganization
+      summary: 組織管理の対象組織を取得する
+      responses:
+        '200':
+          description: 組織 ID、名称、説明
+        '404':
+          description: 対象組織を管理できない
+    patch:
+      operationId: renameManagedOrganization
+      summary: 組織名を変更する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization]
+              properties:
+                organization:
+                  type: object
+                  required: [name]
+                  properties:
+                    name:
+                      type: string
+      responses:
+        '200':
+          description: 更新後の組織情報
+        '404':
+          description: 対象組織を管理できない
+        '422':
+          description: 入力エラー
+  /api/v1/organization_management/organizations/{organization_id}/members:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listManagedOrganizationMembers
+      summary: 所属メンバーの表示名、所属ロール、所属状態を取得する
+      responses:
+        '200':
+          description: メールアドレスやアカウント状態を含まないメンバー一覧
+  /api/v1/organization_management/organizations/{organization_id}/operation_logs:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listManagedOrganizationOperations
+      summary: 対象組織の公開可能な操作履歴を取得する
+      responses:
+        '200':
+          description: アカウント・認証関連イベントや内部メタデータを除いた操作履歴
+  /api/v1/organization_management/organizations/{organization_id}/drive_item_access_logs:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listManagedOrganizationFileAccesses
+      summary: 対象組織のファイルアクセス履歴を取得する
+      responses:
+        '200':
+          description: IP アドレス、リクエスト情報、内部メタデータを除いたアクセス履歴
+
+  /api/v1/system_admin/organizations/{organization_id}/memberships:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      operationId: listSystemOrganizationMemberships
+      summary: システム管理者が対象組織の所属を取得する
+      responses:
+        '200':
+          description: 所属ロール・所属状態を含むメンバーシップ一覧
+  /api/v1/system_admin/organizations/{organization_id}/memberships/{id}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      operationId: updateSystemOrganizationMembership
+      summary: システム管理者が所属ロールまたは所属状態を変更する
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [membership]
+              properties:
+                membership:
+                  type: object
+                  properties:
+                    role:
+                      type: string
+                      enum: [member, organization_admin]
+                    status:
+                      type: string
+                      enum: [active, suspended]
+      responses:
+        '200':
+          description: 更新後の所属
+        '403':
+          description: システム管理権限がない
+        '404':
+          description: 指定された組織に対象の所属がない
+        '422':
+          description: 不正なロール、状態、または変更できない所属
+
+  /api/v1/system_admin/ai_gateway_settings:
+    get:
+      operationId: readAiGatewaySettings
+      summary: Read system administrator managed AI Gateway limits.
+      responses:
+        "200":
+          description: Development request limit and optional production limits. Null production values retain deployment defaults.
+        "404":
+          description: Go-managed Gateway settings are unavailable.
+    patch:
+      operationId: updateAiGatewaySettings
+      summary: Update AI Gateway limits as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                request_limit: { type: integer, minimum: 0, maximum: 2147483647 }
+                monthly_limit_micro_usd: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+                daily_audio_ms_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                daily_gemini_call_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                requests_per_minute: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                maximum_concurrency: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Updated AI Gateway limits.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: A limit is outside the supported integer range.
+    put:
+      operationId: replaceAiGatewaySettings
+      summary: Update AI Gateway limits as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                request_limit: { type: integer, minimum: 0, maximum: 2147483647 }
+                monthly_limit_micro_usd: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+                daily_audio_ms_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                daily_gemini_call_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                requests_per_minute: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+                maximum_concurrency: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Updated AI Gateway limits.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: A limit is outside the supported integer range.
   /api/health:
     get:
       operationId: getApiHealth
@@ -2260,26 +2432,13 @@ paths:
           description: ZIP file.
         "404":
           $ref: "#/components/responses/NotFound"
-  /api/v1/organizations/{organization_id}/feature_flags:
-    parameters:
-      - $ref: "#/components/parameters/OrganizationId"
-    get:
-      operationId: getOrganizationFeatureFlags
-      summary: Return effective feature flags and the caller's AI material capabilities.
-      responses:
-        "200":
-          description: Effective boolean flags and AI capabilities in data.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-  /api/v1/organizations/{organization_id}/admin/users/{user_id}/ai_material_settings:
+  /api/v1/system_admin/organizations/{organization_id}/members/{user_id}/ai_material_settings:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
       - { name: user_id, in: path, required: true, schema: { type: integer } }
     get:
       operationId: getOrganizationAiMaterialMembershipSettings
-      summary: Return the user's AI material permissions and available features in the organization.
+      summary: Return the user's AI material permissions and available features.
       responses:
         "200":
           description: Permissions and availability.
@@ -2289,7 +2448,7 @@ paths:
           $ref: "#/components/responses/NotFound"
     patch:
       operationId: updateOrganizationAiMaterialMembershipSettings
-      summary: Change user permissions within the features provided to the organization.
+      summary: Change user permissions within the features provided to the organization. Usage limits are configured per organization.
       requestBody:
         content:
           application/json:
@@ -2307,6 +2466,200 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/upload_policy:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationUploadPolicy
+      summary: Read the file format policy for ordinary uploads.
+      responses:
+        "200": { description: Organization upload policy. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/organizations/{organization_id}/upload_policy:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readSystemOrganizationUploadPolicy
+      responses:
+        "200": { description: Organization upload policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateSystemOrganizationUploadPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [audio_only_uploads]
+              properties:
+                audio_only_uploads: { type: boolean }
+      responses:
+        "200": { description: Saved upload policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid upload policy. }
+  /api/v1/organizations/{organization_id}/audio_preferences:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationAudioPreferences
+      summary: Read upload format restrictions, AI member permissions, and organization processing preferences.
+      responses:
+        "200": { description: Organization preferences and member capabilities. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/organizations/{organization_id}/ai_audio_settings:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationAudioOrganizingSettings
+      summary: Read processing settings, models, and usage limits as a system administrator.
+      responses:
+        "200": { description: Audio organizing settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateOrganizationAudioOrganizingSettings
+      summary: Update the organization processing settings as a system administrator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                materials_allowed: { type: boolean, description: Allow audio organizing for eligible memberships. }
+                audio_only_uploads: { type: boolean, deprecated: true }
+                analysis_paused: { type: boolean, deprecated: true }
+                processing_options:
+                  type: object
+                  properties:
+                    enabled: { type: boolean, deprecated: true }
+                    detection: { type: string, enum: [silence, browser_vad] }
+                    transcription: { type: string, enum: [none, browser, cloud] }
+                    gemini: { type: boolean }
+                    bitrate_kbps: { type: integer, enum: [64, 96, 128, 192] }
+                    minimum_silence_ms: { type: integer, minimum: 100, maximum: 5000 }
+                    noise_db: { type: integer, minimum: -80, maximum: -10 }
+                    padding_ms: { type: integer, minimum: 0, maximum: 1000 }
+                limits:
+                  type: object
+                  additionalProperties: { type: integer, minimum: 0, nullable: true }
+      responses:
+        "200": { description: Saved settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid processing settings or usage limits. }
+  /api/v1/organizations/{organization_id}/drive_items/{id}/ai_analysis:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getDriveItemAudioAnalysis
+      summary: Read the authorized DriveItem's saved AI analysis.
+      responses:
+        "200":
+          description: Analysis, or a null data value for a file without analysis.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    nullable: true
+                    properties:
+                      transcription: { type: string, nullable: true }
+                      corrected_transcription: { type: string, nullable: true }
+                      transcription_model: { type: string, nullable: true }
+                      summary_model: { type: string, nullable: true }
+                      transcription_state: { type: string }
+                      summary_state: { type: string }
+                      transcribed_at: { type: string, format: date-time, nullable: true }
+                      summarized_at: { type: string, format: date-time, nullable: true }
+                      summary:
+                        type: object
+                        nullable: true
+                        properties:
+                          summary: { type: string }
+                          filename_title: { type: string, nullable: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_split:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioSplit
+      summary: Retry the failed splitting stage for the current member's job.
+      responses:
+        "202": { description: Job and current state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/complete_browser_vad:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: completeOrganizationBrowserVad
+      summary: Save speech intervals for the prepared source or report a detection failure.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browser_lease: { type: string, format: uuid }
+                failed: { type: boolean }
+                browser_vad: { type: object }
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job or browser session no longer accepts results. }
+        "422": { description: Invalid speech intervals or source version. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_collection_review:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioCollectionReview
+      summary: Retry the final review without regenerating materials.
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job has no retryable review. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/browser_run:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: transitionOrganizationBrowserAudioRun
+      summary: Pause, resume, end, or renew the browser session for one audio job.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transition, browser_lease]
+              properties:
+                transition: { type: string, enum: [pause, resume, end, heartbeat] }
+                browser_lease: { type: string, format: uuid }
+                mode: { type: string, enum: [standard, fast], description: Optional replacement on resume. }
+                model: { type: string, enum: [auto, small, medium, large] }
+                failure:
+                  type: object
+                  description: Browser failure metadata recorded when a pause is accepted.
+                  required: [stage, code]
+                  properties:
+                    stage: { type: string, enum: [worker, adapter, model, inference, vad, audio, segments, save, lease] }
+                    code: { type: string, enum: [worker_error, message_error, no_progress, deadline, model_error, inference_error, invalid_output, audio_error, request_failed, incomplete_segments, lease_rejected] }
+                    attempt: { type: string, enum: [webgpu-turbo, webgpu-base, webgpu-tiny, wasm, wasm-tiny] }
+                    segment_id: { type: integer }
+      responses:
+        "200": { description: Updated job and browser session state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The browser session or tenant policy no longer permits the transition. }
+        "422": { description: Invalid browser session or settings. }
   /api/v1/organizations/{organization_id}/ai_audio_jobs:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2336,8 +2689,21 @@ paths:
                   minItems: 1
                   maxItems: 20
                   items: { type: integer, minimum: 1 }
+                organize:
+                  type: boolean
+                  description: Prepare a folder for each source and move its original audio into it.
                 destination_id: { type: integer, nullable: true }
                 submission_id: { type: string, format: uuid }
+                settings:
+                  type: object
+                  required: [scope]
+                  properties:
+                    scope: { type: string, enum: [split, transcription, full] }
+                    mode: { type: string, nullable: true, enum: [standard, fast, server, null] }
+                    model: { type: string, nullable: true, enum: [auto, small, medium, large, null] }
+                    routing: { type: boolean, description: Use destination_id as the root for automatic filing after full review. }
+                browser_lease: { type: string, format: uuid }
+                start_paused: { type: boolean, description: Register browser work in the interrupted state. }
                 browser_vad:
                   type: object
                   description: Optional speech detection result keyed by source DriveItem ID. When supplied, an entry is required for every source.
@@ -2373,7 +2739,7 @@ paths:
         "415":
           description: At least one source is not supported audio.
         "422":
-          description: Browser VAD metadata is invalid or the source file version changed.
+          description: The selected processing settings or browser VAD metadata are invalid.
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2395,7 +2761,7 @@ paths:
       summary: Read owned split audio results, available methods, and usage.
       responses:
         "200":
-          description: Segments with persisted analysis and usage.
+          description: Segments with persisted analysis and available operations.
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2413,9 +2779,21 @@ paths:
               properties:
                 segment_id: { type: integer }
                 operation: { type: string, enum: [transcription, browser_transcription, summary] }
+                browser_lease: { type: string, format: uuid }
                 schema_version: { type: integer }
                 model: { type: string }
                 transcription: { type: string, maxLength: 12000 }
+                correct_transcription: { type: boolean, description: Queue Agent railway correction following successful transcription. }
+                transcription_segments:
+                  type: array
+                  maxItems: 256
+                  items:
+                    type: object
+                    required: [start, end, text]
+                    properties:
+                      start: { type: number, minimum: 0 }
+                      end: { type: number, minimum: 0 }
+                      text: { type: string }
                 duration_ms: { type: integer }
                 source_sha256: { type: string }
       responses:
@@ -2429,27 +2807,6 @@ paths:
           description: Invalid analysis input.
         "429":
           description: An AI usage limit was reached.
-  /api/v1/organizations/{organization_id}/admin/ai_material_tenant_settings:
-    parameters:
-      - $ref: "#/components/parameters/OrganizationId"
-    get:
-      operationId: getOrganizationAiMaterialLimits
-      summary: Read organization limits and usage.
-      responses:
-        "200":
-          description: Current limits, caps, and usage.
-    patch:
-      operationId: updateOrganizationAiMaterialLimits
-      summary: Update AI usage limits or pause analysis for the organization.
-      responses:
-        "200":
-          description: Current limits, caps, and usage.
-    put:
-      operationId: replaceOrganizationAiMaterialLimits
-      summary: Update AI usage limits or pause analysis for the organization.
-      responses:
-        "200":
-          description: Current limits, caps, and usage.
   /api/v1/organizations/{organization_id}/ai_audio_uploads:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2476,22 +2833,44 @@ paths:
           description: Audio exceeds the upload size limit.
         "415":
           description: Unsupported audio file.
-  /api/v1/organizations/{organization_id}/admin/ai_audit_events:
-    parameters:
-      - $ref: "#/components/parameters/OrganizationId"
-    get:
-      operationId: listOrganizationAiAuditEvents
-      summary: Read AI audit entries for the selected organization.
-      responses:
-        "200":
-          description: Paginated AI audit events.
   /api/v1/system_admin/ai_audit_events:
     get:
       operationId: listSystemAiAuditEvents
       summary: Read AI audit entries across organizations and system settings.
+      parameters:
+        - name: organization_id
+          in: query
+          schema: { type: integer, minimum: 1 }
       responses:
         "200":
-          description: Paginated AI audit events.
+          description: Paginated AI audit events with external POST metadata. Request bodies are available from the event detail endpoint.
+  /api/v1/system_admin/ai_audit_events/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      operationId: readSystemAiAuditProviderPosts
+      summary: Read recorded external provider POST bodies for one AI audit event.
+      responses:
+        "200":
+          description: Recorded provider POST metadata and JSON bodies.
+        "404":
+          description: The audit event was not found in the permitted scope.
+  /api/v1/organizations/{organization_id}/feature_flags:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getOrganizationFeatureFlags
+      summary: Return effective feature flags.
+      responses:
+        "200":
+          description: Effective boolean flags in data.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/system_admin/feature_flags:
     get:
       operationId: listFeatureFlagDefinitions

@@ -24,8 +24,6 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
   end
 
   def create
-    return render_error(:forbidden, "この操作を実行する権限がありません", :forbidden) unless system_admin?
-
     organization = Organization.new(organization_params)
     if organization.save
       record_admin_operation!(
@@ -44,13 +42,13 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
     organization = scoped_organizations.find_by(id: params[:id])
     return render_not_found if organization.nil?
 
-    before = organization.slice("name")
+    before = organization.slice("name", "description")
     if organization.update(organization_params)
       record_admin_operation!(
         operation_type: "organization.settings_updated",
         target: organization,
         organization: organization,
-        changes: changed_values(before, organization.slice("name"))
+        changes: changed_values(before, organization.slice("name", "description"))
       )
       render json: { data: organization_json(organization) }
     else
@@ -61,7 +59,7 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
   private
 
   def organization_params
-    params.require(:organization).permit(:name)
+    params.require(:organization).permit(:name, :description)
   end
 
   def sort_column
@@ -73,7 +71,8 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
     {
       id: organization.id,
       name: organization.name,
-      users_count: organization.users.count,
+      description: organization.description,
+      users_count: organization.organization_memberships.active.count,
       drive_items_count: drive_items.count,
       storage_bytes: drive_items.not_purged.file.sum(:file_size),
       created_at: organization.created_at,

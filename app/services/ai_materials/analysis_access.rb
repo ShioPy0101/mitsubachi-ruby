@@ -1,18 +1,12 @@
 module AiMaterials
-  class AnalysisAccess
-    FLAGS = {
-      "browser_transcription" => "audio_browser_transcription",
-      "transcription" => "audio_cloud_transcription",
-      "summary" => "audio_ai_summary"
-    }.freeze
+  module AnalysisAccess
+    OPERATIONS = %w[browser_transcription transcription summary].freeze
 
     def self.allowed?(membership, operation)
-      return false unless membership&.active?
+      return false unless membership&.active? && OPERATIONS.include?(operation)
 
-      organization = membership.organization
-      policy = AccessPolicy.new(user: membership.user, organization: organization)
-      policy.allowed?(:analyze) && FeatureFlags::Evaluator.new(organization: organization)
-        .enabled?("audio_material_management", FLAGS.fetch(operation))
+      policy = AccessPolicy.new(user: membership.user, organization: membership.organization)
+      policy.allowed?(:analyze)
     end
   end
 end
