@@ -103,7 +103,10 @@ module AiMaterials
         details = metrics(payload).merge(failure_details(payload, code))
         maximum = payload["maximum_audio_ms"]
         if code == "gateway_batch_above_quota" && maximum.is_a?(Integer) && maximum.between?(1_000, batch.duration_ms - 1)
-          repack!(batch, maximum, now)
+          repack!(batch, maximum, now, attempts: batch.attempts - 1)
+        elsif code == "incomplete_transcription" && details.fetch(:request_count, 0).positive? &&
+            (smaller_maximum = smaller_batch_maximum(batch))
+          repack!(batch, smaller_maximum, now, attempts: 0, reason: code, **details)
         elsif payload["quota"] == true
           batch.update!(state: "quota_waiting", available_at: retry_at, lease_token: nil, lease_expires_at: nil,
             attempts: batch.attempts - 1, quota_wait_started_at: now)
@@ -125,8 +128,14 @@ module AiMaterials
         return false if failed.empty?
 
         failed.each do |batch|
-          batch.update!(state: "queued", attempts: 0, available_at: Time.current)
-          analyses_for(batch).each do |analysis|
+          analyses = analyses_for(batch)
+          now = Time.current
+          if (maximum = smaller_batch_maximum(batch)) && failed_after_transcription?(batch)
+            repack!(batch, maximum, now, attempts: 0, reason: "incomplete_transcription")
+          else
+            batch.update!(state: "queued", attempts: 0, available_at: now)
+          end
+          analyses.each do |analysis|
             analysis.update!(transcription_state: "queued", error_code: nil) if analysis.transcription_state == "failed"
           end
           audit(batch, "retry_requested")
@@ -137,16 +146,31 @@ module AiMaterials
 
     private
 
-    def repack!(batch, maximum, now)
+    def smaller_batch_maximum(batch)
+      lengths = batch.parts.map { |part| part.fetch("source_end_ms") - part.fetch("source_start_ms") }
+      return if lengths.size < 2
+
+      maximum = [ 1_000, (batch.duration_ms + 1) / 2, lengths.max ].max
+      maximum if maximum < batch.duration_ms
+    end
+
+    def failed_after_transcription?(batch)
+      details = AiAuditEvent.where(audio_job_id: batch.ai_audio_job_id, operation: "transcription", event: "failed")
+        .where("details ->> 'batch_id' = ?", batch.id.to_s).order(id: :desc).pick(:details)
+      details&.fetch("reason", nil) == "incomplete_transcription" && details.fetch("request_count", 0).positive?
+    end
+
+    def repack!(batch, maximum, now, attempts:, **details)
       first, *remaining = TranscriptionBatchPlan.repack(batch.parts, maximum)
+      previous_retry_count = [ batch.attempts - 1, 0 ].max
       batch.update!(**first, state: "queued", available_at: now, lease_token: nil, lease_expires_at: nil,
-        attempts: batch.attempts - 1)
+        attempts: attempts)
       collection = batch.ai_audio_job.ai_audio_transcription_batches
       position = collection.maximum(:position)
       remaining.each_with_index do |plan, index|
         collection.create!(**plan, position: position + index + 1, available_at: now)
       end
-      audit(batch, "repacked", maximum_audio_ms: maximum)
+      audit(batch, "repacked", maximum_audio_ms: maximum, retry_count: previous_retry_count, **details)
     end
 
     def ready_batches(now)
