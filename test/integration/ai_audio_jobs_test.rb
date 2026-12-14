@@ -122,6 +122,16 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     next_lease = scheduler.claim
     refute_equal lease.fetch(:id), next_lease.fetch(:id)
     scheduler.permit(next_lease.fetch(:id), next_lease.fetch(:lease_token))
+    scheduler.fail(next_lease.fetch(:id), next_lease.fetch(:lease_token), {
+      "retryable" => true, "reason" => "provider_error", "failure_source" => "gemini",
+      "gateway_status" => 502, "provider_status" => 500, "provider_rpc_status" => "INTERNAL"
+    })
+    details = AiAuditEvent.where(audio_job_id: next_lease.fetch(:job_id), event: "retry_scheduled").sole.details
+    assert_equal [ "provider_error", "gemini", 502, 500, "INTERNAL" ],
+      details.values_at("failure_code", "failure_source", "gateway_status", "provider_status", "provider_rpc_status")
+    AiAudioTranscriptionBatch.find(next_lease.fetch(:id)).update!(available_at: Time.current)
+    next_lease = scheduler.claim
+    scheduler.permit(next_lease.fetch(:id), next_lease.fetch(:lease_token))
     parts = next_lease.fetch(:parts).each_with_index.map do |part, index|
       part.slice("segment_id", "source_start_ms").merge("text" => index.zero? ? "東京" : "", "silence" => index.positive?,
         "timestamps" => index.zero? ? [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ] : [])

@@ -100,18 +100,19 @@ module AiMaterials
         delay = (retry_at - now).ceil
         code = payload["reason"]
         code = "transcription_failed" unless code.is_a?(String) && code.match?(/\A[a-z0-9_]{1,64}\z/)
+        details = metrics(payload).merge(failure_details(payload, code))
         maximum = payload["maximum_audio_ms"]
         if code == "gateway_batch_above_quota" && maximum.is_a?(Integer) && maximum.between?(1_000, batch.duration_ms - 1)
           repack!(batch, maximum, now)
         elsif payload["quota"] == true
           batch.update!(state: "quota_waiting", available_at: retry_at, lease_token: nil, lease_expires_at: nil,
             attempts: batch.attempts - 1, quota_wait_started_at: now)
-          audit(batch, "quota_waiting", reason: code, retry_after_seconds: delay, **metrics(payload))
+          audit(batch, "quota_waiting", reason: code, retry_after_seconds: delay, **details)
         elsif payload["retryable"] == true && batch.attempts < MAX_ATTEMPTS
           batch.update!(state: "queued", available_at: retry_at, lease_token: nil, lease_expires_at: nil)
-          audit(batch, "retry_scheduled", reason: code, retry_after_seconds: delay, **metrics(payload))
+          audit(batch, "retry_scheduled", reason: code, retry_after_seconds: delay, **details)
         else
-          finish_failure!(batch, code, retryable: payload["retryable"] == true, **metrics(payload))
+          finish_failure!(batch, code, retryable: payload["retryable"] == true, **details)
         end
       end
     end
@@ -293,6 +294,20 @@ module AiMaterials
         value = payload[key]
         data[key.to_sym] = value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
       end
+    end
+
+    def failure_details(payload, code)
+      source = payload["failure_source"]
+      details = { failure_code: code, failure_source: %w[gateway gemini].include?(source) ? source : "mitsubachi" }
+      %w[gateway_status provider_status].each do |key|
+        value = payload[key]
+        details[key.to_sym] = value if value.is_a?(Integer) && value.between?(100, 599)
+      end
+      status = payload["provider_rpc_status"]
+      if %w[CANCELLED UNKNOWN INVALID_ARGUMENT DEADLINE_EXCEEDED NOT_FOUND ALREADY_EXISTS PERMISSION_DENIED RESOURCE_EXHAUSTED FAILED_PRECONDITION ABORTED OUT_OF_RANGE UNIMPLEMENTED INTERNAL UNAVAILABLE DATA_LOSS UNAUTHENTICATED].include?(status)
+        details[:provider_rpc_status] = status
+      end
+      details
     end
 
     def audit(batch, event, **details)
