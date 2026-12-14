@@ -158,6 +158,7 @@ Rails.application.routes.draw do
       end
 
       post "auth/create", to: "email_authentications#create"
+      post "auth/invitations/check", to: "email_authentications#check_invite"
       post "auth/login", to: "email_authentications#login"
       post "auth/verify", to: "email_authentications#verify"
       post "auth/registration/verify", to: "email_authentications#verify_registration"
