@@ -14,7 +14,7 @@ class Api::V1::Admin::DriveItemAccessLogsController < Api::V1::Admin::BaseContro
 
   def filtered_scope
     scope = scoped_drive_item_access_logs.includes(:user, :external_share, :organization, :drive_item)
-    scope = scope.where(organization_id: params[:organization_id]) if system_admin? && params[:organization_id].present?
+    scope = scope.where(organization_id: params[:organization_id]) if params[:organization_id].present?
     %i[user_id external_share_id drive_item_id ip_address].each do |key|
       scope = scope.where(key => params[key]) if params[key].present?
     end
