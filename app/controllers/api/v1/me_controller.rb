@@ -118,7 +118,7 @@ class Api::V1::MeController < ApplicationController
     {
       id: user.id,
       organization_id: user.organization_id,
-      organization_name: user.organization.name,
+      organization_name: user.organization&.name,
       email: user.email,
       pending_email: pending_email_change&.new_email,
       name: user.name,

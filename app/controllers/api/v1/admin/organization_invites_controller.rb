@@ -5,13 +5,12 @@ class Api::V1::Admin::OrganizationInvitesController < Api::V1::Admin::BaseContro
   def create
     organization = invite_organization
     return render_not_found if organization.nil?
-    return render_error(:forbidden, "この操作を実行する権限がありません", :forbidden) unless can_create_invite_for?(organization)
 
     invite = organization.organization_invites.new(invite_params)
     invite.code = generate_invite_code
     invite.expires_at ||= DEFAULT_TTL.from_now
     invite.invited_by_user ||= current_user
-    invite.role = invite_role if invite_role.present?
+    invite.role = :member
 
     if invite.expires_at > MAX_TTL.from_now
       return render_error(:validation_error, "expires_at は30日以内を指定してください", :unprocessable_content)
@@ -40,32 +39,11 @@ class Api::V1::Admin::OrganizationInvitesController < Api::V1::Admin::BaseContro
   def invite_organization
     return current_organization if organization_path_scope?
 
-    requested_organization_id = params.dig(:organization_invite, :organization_id)
-
-    if system_admin?
-      Organization.find_by(id: requested_organization_id) ||
-        current_user.organization_memberships.active.includes(:organization).order(:organization_id).first&.organization
-    elsif requested_organization_id.present? && requested_organization_id.to_i != current_organization.id
-      Organization.find_by(id: requested_organization_id)
-    else
-      current_organization
-    end
-  end
-
-  def can_create_invite_for?(organization)
-    system_admin? || current_user.organization_memberships.active.organization_admin.exists?(organization: organization)
+    Organization.find_by(id: params.dig(:organization_invite, :organization_id))
   end
 
   def invite_params
     params.fetch(:organization_invite, ActionController::Parameters.new).permit(:email, :expires_at)
-  end
-
-  def invite_role
-    role = params.dig(:organization_invite, :role).to_s
-    return if role.blank?
-    return role if OrganizationInvite.roles.key?(role)
-
-    "member"
   end
 
   def generate_invite_code
