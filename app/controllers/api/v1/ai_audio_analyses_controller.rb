@@ -54,7 +54,7 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
 
   def load_job
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless current_membership && policy.allowed?(:analyze)
+    unless current_membership && policy.enabled?
       return render_api_error(:forbidden, "この音声素材を閲覧できません", status: :forbidden)
     end
 

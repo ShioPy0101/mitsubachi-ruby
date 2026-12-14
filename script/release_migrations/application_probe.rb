@@ -57,7 +57,7 @@ module ReleaseMigrationApplicationProbe
     check!(session("membership-suspended").response.status == 403, "suspended membership could log in")
 
     permissions = get(member, "/api/v1/organizations/1/audio_preferences")
-    check!(permissions.dig("data", "ai_materials", "upload"), "migrated AI permissions are ineffective")
+    check!(permissions.dig("data", "enabled"), "migrated organization AI settings are ineffective")
     job = get(member, "/api/v1/organizations/1/ai_audio_jobs/1")
     check!(job.dig("data", "state") == "completed", "existing AI job state changed")
     check!(AiAudioAnalysis.find(1).transcription == "Existing transcription", "existing transcript changed")

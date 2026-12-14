@@ -200,7 +200,7 @@ module AiMaterials
         policy = AccessPolicy.new(user: membership.user, organization: job.organization)
         unless review && job.state_completed? && job.processing_options&.fetch("gemini") &&
             membership.active? && membership.organization_id == job.organization_id &&
-            policy.allowed?(:split) && policy.allowed?(:analyze) && ProcessingOptions.permits?(job, "summary")
+            policy.enabled? && ProcessingOptions.permits?(job, "summary")
           raise Unavailable
         end
 

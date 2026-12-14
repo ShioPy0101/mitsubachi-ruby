@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_14_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_14_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -139,17 +139,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_000000) do
     t.index [ "analysis_id" ], name: "index_ai_audit_events_on_analysis_id"
     t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
     t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
-  end
-
-  create_table "ai_material_membership_settings", force: :cascade do |t|
-    t.boolean "can_analyze", default: false, null: false
-    t.boolean "can_split", default: false, null: false
-    t.boolean "can_upload", default: false, null: false
-    t.datetime "created_at", null: false
-    t.boolean "enabled", default: false, null: false
-    t.bigint "organization_membership_id", null: false
-    t.datetime "updated_at", null: false
-    t.index [ "organization_membership_id" ], name: "idx_ai_material_settings_membership", unique: true
   end
 
   create_table "ai_material_tenant_settings", force: :cascade do |t|
@@ -511,7 +500,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_000000) do
   add_foreign_key "ai_audio_transcription_batches", "ai_audio_jobs"
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
-  add_foreign_key "ai_material_membership_settings", "organization_memberships"
   add_foreign_key "ai_material_tenant_settings", "organizations"
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify

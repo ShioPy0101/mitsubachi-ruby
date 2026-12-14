@@ -123,7 +123,7 @@ class Api::V1::DriveItemsController < ApplicationController
       ai_intake = params[:organize_after_upload] == "true"
       if ai_intake
         policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-        unless policy.allowed?(:upload) && policy.organizing?
+        unless policy.enabled?
           return render_api_error(:forbidden, "AI素材アップロードの利用権限がありません", status: :forbidden)
         end
       end
@@ -282,7 +282,7 @@ class Api::V1::DriveItemsController < ApplicationController
   def ai_analysis
     response.headers["Cache-Control"] = "private, no-store"
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless policy.allowed?(:view)
+    unless policy.enabled?
       return render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
     end
 
