@@ -1,6 +1,5 @@
 require "fileutils"
 require "securerandom"
-require "set"
 
 class Api::V1::DriveItemsController < ApplicationController
   DuplicateNameError = Class.new(StandardError)
@@ -10,16 +9,17 @@ class Api::V1::DriveItemsController < ApplicationController
 
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
-  before_action :set_active_drive_item, only: %i[show update move destroy]
+  before_action :require_drive_organization!
+  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
-  before_action :set_deliverable_drive_item, only: %i[preview download stream]
+  before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
 
   def index
     @drive_items =
       drive_item_query.list(parent_id: params[:parent_id])
 
-    render json: @drive_items.map { |drive_item| drive_item_json(drive_item) }
+    render json: active_drive_items_json(@drive_items)
   end
 
   def search
@@ -36,7 +36,7 @@ class Api::V1::DriveItemsController < ApplicationController
     drive_items = items.order(item_type: :desc, name: :asc).offset((page - 1) * per_page).limit(per_page)
 
     render json: {
-      data: drive_items.map { |drive_item| drive_item_json(drive_item) },
+      data: active_drive_items_json(drive_items),
       meta: {
         current_page: page,
         per_page: per_page,
@@ -68,15 +68,16 @@ class Api::V1::DriveItemsController < ApplicationController
     )
 
     extension = item_type == "file" ? normalized_extension : nil
-    duplicate = duplicate_active_item?(parent_id:, name:, extension:)
+    conflict = name_conflict(parent_id:, name:, extension:)
+    available = !conflict.conflict?
 
     render json: {
-      available: !duplicate,
+      available: available,
       name: name,
-      filename: display_filename(name, extension),
+      filename: conflict.filename,
       parent_id: parent_id,
       extension: extension,
-      conflict: duplicate ? duplicate_name_details(name, parent_id:, extension:).except(:code, :message) : nil
+      conflict: available ? nil : conflict.details.except(:code, :message)
     }
   end
 
@@ -119,7 +120,14 @@ class Api::V1::DriveItemsController < ApplicationController
 
     if item_type == "file"
       uploaded_file = params[:file]
-      if upload_too_large?(uploaded_file)
+      ai_intake = params[:organize_after_upload] == "true"
+      if ai_intake
+        policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+        unless policy.allowed?(:upload) && policy.organizing?
+          return render_api_error(:forbidden, "AI素材アップロードの利用権限がありません", status: :forbidden)
+        end
+      end
+      if upload_too_large?(uploaded_file) || (ai_intake && uploaded_file.size > AiMaterials::AudioSource::MAX_BYTES)
         render_api_error(:payload_too_large, "ファイルサイズが上限を超えています", status: :content_too_large)
         return
       end
@@ -149,6 +157,12 @@ class Api::V1::DriveItemsController < ApplicationController
 
       upload_hash = stored_file.sha256
       upload_attempt.transition!(:start_validation)
+      if (ai_intake || current_organization.audio_only_uploads?) &&
+          !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(Marcel::MimeType.for(stored_file.temporary_path))
+        upload_attempt.transition!(:validation_failed)
+        stored_file.cleanup_temporary!
+        return render_api_error(:unsupported_audio, "MP3・WAV・FLACの音声ファイルを指定してください", status: :unsupported_media_type)
+      end
       replace_target = nil
       if replace_trashed_drive_item_id.present?
         replace_target = replace_target_for_upload(upload_hash)
@@ -265,6 +279,27 @@ class Api::V1::DriveItemsController < ApplicationController
     render json: drive_item_json(@drive_item, include_breadcrumbs: true)
   end
 
+  def ai_analysis
+    response.headers["Cache-Control"] = "private, no-store"
+    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
+    unless policy.allowed?(:view)
+      return render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
+    end
+
+    segment = AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: current_organization.id })
+      .find_by(drive_item: @drive_item)
+    text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
+    render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
+  end
+
+  def audio_split_relations
+    response.headers["Cache-Control"] = "private, no-store"
+    page = (Integer(params[:page], exception: false) || 1).clamp(1, 1000)
+    relations = DriveItems::AudioSplitRelations.new(organization: current_organization,
+      visible_items: drive_item_query.active)
+    render json: { data: relations.for(@drive_item, page: page) }
+  end
+
   def update
     before = @drive_item.slice("name", "parent_id")
     @drive_item.name = params[:name] if params[:name].present?
@@ -309,7 +344,12 @@ class Api::V1::DriveItemsController < ApplicationController
       extension: @drive_item.extension,
       excluding_id: @drive_item.id
     )
-      render_duplicate_name(@drive_item.name, parent_id: @drive_item.parent_id, extension: @drive_item.extension)
+      render_duplicate_name(
+        @drive_item.name,
+        organization: destination_organization,
+        parent_id: @drive_item.parent_id,
+        extension: @drive_item.extension
+      )
       return
     end
 
@@ -374,7 +414,12 @@ class Api::V1::DriveItemsController < ApplicationController
         extension: drive_item.extension,
         excluding_id: drive_item.id
       )
-        render_duplicate_name(drive_item.name, parent_id: new_parent_id, extension: drive_item.extension)
+        render_duplicate_name(
+          drive_item.name,
+          organization: destination_organization,
+          parent_id: new_parent_id,
+          extension: drive_item.extension
+        )
         return
       end
     end
@@ -464,6 +509,10 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def preview
     deliver_drive_item(:preview)
+  end
+
+  def thumbnail
+    deliver_thumbnail
   end
 
   def download
@@ -687,12 +736,7 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def duplicate_active_item?(organization: current_organization, parent_id:, name:, extension:, excluding_id: nil)
-    scope = organization
-      .drive_items
-      .active
-      .where(parent_id: parent_id, name: name, extension: extension)
-    scope = scope.where.not(id: excluding_id) if excluding_id.present?
-    scope.exists?
+    name_conflict(organization:, parent_id:, name:, extension:, excluding_id:).conflict?
   end
 
   def active_drive_items_for_bulk
@@ -770,6 +814,18 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def drive_item_query
     @drive_item_query ||= DriveItems::Query.new(organization: current_organization)
+  end
+
+  def active_drive_items_json(items)
+    records = items.to_a
+    pending = AiMaterials::CollectionReview.pending_drive_item_ids(
+      current_organization.id, records.select(&:file?).map(&:id)
+    )
+    records.map do |item|
+      data = drive_item_json(item)
+      data[:ai_collection_pending] = true if pending.include?(item.id)
+      data
+    end
   end
 
   def drive_item_json(drive_item, include_breadcrumbs: false)
@@ -902,8 +958,8 @@ class Api::V1::DriveItemsController < ApplicationController
     false
   end
 
-  def render_duplicate_name(name, parent_id: nil, extension: nil)
-    details = duplicate_name_details(name, parent_id:, extension:)
+  def render_duplicate_name(name, organization: current_organization, parent_id: nil, extension: nil)
+    details = name_conflict(organization:, parent_id:, name:, extension:).details
     render_api_error(
       details[:code],
       details[:message],
@@ -1190,21 +1246,8 @@ class Api::V1::DriveItemsController < ApplicationController
     value.to_s.downcase.presence if value.to_s.match?(/\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i)
   end
 
-  def duplicate_name_details(name, parent_id:, extension:)
-    suggested_name = next_available_name(parent_id:, name:, extension:)
-    {
-      code: :duplicate_name,
-      message: "同じ名前のファイルまたはフォルダーが存在します。",
-      field: "name",
-      conflicting_name: display_filename(name, extension),
-      duplicate_kind: "name",
-      suggested_name: suggested_name,
-      suggested_filename: display_filename(suggested_name, extension)
-    }
-  end
-
-  def active_duplicate_item(parent_id:, name:, extension:)
-    current_organization.drive_items.active.find_by(parent_id:, name:, extension:)
+  def name_conflict(organization: current_organization, parent_id:, name:, extension:, excluding_id: nil)
+    DriveItems::NameConflict.new(organization:, parent_id:, name:, extension:, excluding_id:)
   end
 
   def restore_drive_item!(drive_item)
@@ -1236,29 +1279,6 @@ class Api::V1::DriveItemsController < ApplicationController
 
     record_drive_item_event!("drive_item.restored", result.restore_target, changes: { deleted_at: [ before, nil ] })
     result.restore_target.reload
-  end
-
-  def next_available_name(parent_id:, name:, extension:)
-    existing_names = current_user
-      .organization
-      .drive_items
-      .active
-      .where(parent_id:, extension:)
-      .pluck(:name)
-      .to_set
-    return name unless existing_names.include?(name)
-
-    index = 1
-    loop do
-      candidate = "#{name}（#{index}）"
-      return candidate unless existing_names.include?(candidate)
-
-      index += 1
-    end
-  end
-
-  def display_filename(name, extension)
-    extension.present? ? "#{name}.#{extension}" : name
   end
 
   def build_storage_key(extension)
@@ -1294,6 +1314,27 @@ class Api::V1::DriveItemsController < ApplicationController
       response.headers[key] = value
     end
 
+    head result.status
+  end
+
+  def deliver_thumbnail
+    service = MediaPreviews::DeliveryService.new(
+      drive_item: @drive_item,
+      current_user: current_user,
+      request: request
+    )
+    response.headers["ETag"] = %Q("#{service.etag}")
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return head :not_modified if request.fresh?(response)
+
+    result = service.call
+    unless result.success?
+      code = result.status == :unsupported_media_type ? :unsupported_media_type : error_code_for_status(result.status)
+      render_api_error(code, result.error_message, status: result.status)
+      return
+    end
+
+    result.headers.each { |key, value| response.headers[key] = value }
     head result.status
   end
 
