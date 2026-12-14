@@ -1,110 +1,45 @@
-class Api::V1::Admin::BaseController < ApplicationController
-  before_action :authenticate_user!
+class Api::V1::Admin::BaseController < Api::V1::SystemAdmin::BaseController
+  include ManagementPagination
   before_action :set_current_organization, if: :organization_path_scope?
-  before_action :require_admin!
 
   rescue_from ActiveRecord::RecordInvalid, with: :render_record_invalid
 
   private
 
-  MAX_PER_PAGE = 100
-  DEFAULT_PER_PAGE = 20
-
-  def require_admin!
-    return if current_user.system_admin?
-    return if current_membership&.organization_admin?
-
-    render_error(:forbidden, "この操作を実行する権限がありません", :forbidden)
-  end
-
-  def system_admin?
-    current_user.system_admin?
-  end
-
   def scoped_organizations
-    return Organization.where(id: current_organization.id) if organization_path_scope?
-    return Organization.all if system_admin?
-
-    Organization.where(id: administrable_organization_ids)
+    Organization.all
   end
 
   def scoped_users
     return current_organization.users if organization_path_scope?
-    return User.all if system_admin?
 
-    User.joins(:organization_memberships).merge(
-      OrganizationMembership.active.where(organization_id: administrable_organization_ids)
-    ).distinct
+    User.all
   end
 
   def scoped_drive_items
     return current_organization.drive_items if organization_path_scope?
-    return DriveItem.all if system_admin?
 
-    DriveItem.where(organization_id: administrable_organization_ids)
+    DriveItem.all
   end
 
   def scoped_operation_logs
     return current_organization.operation_logs if organization_path_scope?
-    return OperationLog.all if system_admin?
 
-    OperationLog.where(organization_id: administrable_organization_ids)
+    OperationLog.all
   end
 
   def scoped_system_events
-    return current_organization.system_events if organization_path_scope?
-    return SystemEvent.all if system_admin?
-
-    SystemEvent.where(organization_id: administrable_organization_ids)
+    current_organization.system_events
   end
 
   def scoped_drive_item_access_logs
     return current_organization.drive_item_access_logs if organization_path_scope?
-    return DriveItemAccessLog.all if system_admin?
 
-    DriveItemAccessLog.where(organization_id: administrable_organization_ids)
-  end
-
-  def administrable_organization_ids
-    # system_admin ではない管理者は、現在の URL で指定された organization ではなく
-    # active な organization_admin membership を持つ organization だけを横断管理できる。
-    # subquery のまま渡すことで ID 配列を Ruby 側へ展開せず、各 scope で同じ tenant 境界を使う。
-    current_user
-      .organization_memberships
-      .active
-      .organization_admin
-      .select(:organization_id)
-  end
-
-  def paginate(scope)
-    page = positive_integer(params[:page], 1)
-    per_page = [ positive_integer(params[:per_page], DEFAULT_PER_PAGE), MAX_PER_PAGE ].min
-    total_count = scope.count
-    total_pages = total_count.zero? ? 1 : (total_count.to_f / per_page).ceil
-
-    [
-      scope.offset((page - 1) * per_page).limit(per_page),
-      {
-        current_page: page,
-        per_page: per_page,
-        total_pages: total_pages,
-        total_count: total_count
-      }
-    ]
-  end
-
-  def positive_integer(value, default)
-    integer = value.to_i
-    integer.positive? ? integer : default
+    DriveItemAccessLog.all
   end
 
   def sort_direction
     params[:direction].to_s.downcase == "asc" ? :asc : :desc
-  end
-
-  def render_collection(scope, serializer)
-    records, meta = paginate(scope)
-    render json: { data: records.map { |record| serializer.call(record) }, meta: meta }
   end
 
   def render_error(code, message, status, details: nil)
