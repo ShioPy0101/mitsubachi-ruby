@@ -29,7 +29,7 @@ module AiMaterials
     end
 
     def self.for_run(policy, input)
-      options = policy.run_options
+      options = policy.options
       return options if input.nil?
       raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing]).empty?
 
