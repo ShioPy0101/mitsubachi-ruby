@@ -70,7 +70,7 @@ class AdminDriveItemFileAccessTest < ActionDispatch::IntegrationTest
 
     get preview_api_v1_admin_drive_item_url(@other_file), headers: request_headers
 
-    assert_response :not_found
+    assert_response :forbidden
   end
 
   test "member cannot access admin delivery" do

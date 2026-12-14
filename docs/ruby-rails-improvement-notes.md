@@ -2,6 +2,20 @@
 
 Ruby 言語、Rails、Rails 周辺ツールに起因して実装・保守・検証が難しくなった点を記録する。新しい気づきがあれば、該当作業のコミットに含める。
 
+## 2026-10-30: 推移依存の脆弱性と通常チェックの範囲
+
+- 状況: テナント検査追加のローカル `bin/check` は成功したが、CI の `bin/bundler-audit` が crass と net-ssh の脆弱性を検出した。
+- 困った点: crass は HTML sanitizer、net-ssh は Kamal / SSHKit 経由の推移依存であり、通常のテスト・Lint・Brakeman だけでは advisory DB に基づく脆弱性を検出できない。
+- 望ましい改善: 検証コマンドごとの検査範囲と advisory DB の更新日時を共通の結果として提示し、ローカルと CI の検査範囲の違いを把握しやすくすること。
+- 今回の回避策: `bundle update crass net-ssh --conservative --patch` で対象二つのみを更新し、全体チェックに加えて advisory DB を更新した `bin/bundler-audit` を実行する。
+
+## 2026-10-30: Active Record の動的な Relation と静的テナント検査
+
+- 状況: DriveItem のテナント条件を AST で検査し、既存の組織横断処理も CI の対象にした。
+- 困った点: 独自 scope、Relation への後続条件付加、組織条件の消去が同じメソッド呼び出し形式で表現され、構文だけでは組織境界や認可を証明できない。
+- 望ましい改善: Active Record の scope に、テナント条件の保持・消去とクエリ実行の性質を静的解析へ伝える共通の宣言があるとよい。
+- 今回の回避策: 定数から始まる呼び出し鎖を保守的に検査し、既存の横断式は理由付きの完全一致例外で管理する。データフロー解析の限界を設計文書に明記し、認可テストとコードレビューを併用する。
+
 ## 2026-07-25: 単一所属から複数 OrganizationMembership への移行
 
 - 状況: `User` が `organization_id` を持つ単一所属設計から、`OrganizationMembership` 経由の複数所属へ移行した。
@@ -77,3 +91,36 @@ Ruby 言語、Rails、Rails 周辺ツールに起因して実装・保守・検�
 - 困った点: Rails は test DB を worker ごとに分離するが filesystem root は自動では分離しないため、別 DB で同じ ID が採番され、ある worker の purge が別 worker の cache を削除した。
 - 改善されるとよい点: Active Storage 以外の filesystem を使う test 向けに、parallel worker ID を含む一時 root と終了時 cleanup を Rails が共通設定として提供するとよい。
 - 今回の回避策: `parallelize_setup` で `media_preview_root` を worker ごとに分離し、production の決定的な cache path は変更せずに filesystem を使うテスト間の干渉を防いだ。
+
+## 2026-10-23: Ruby 更新時の実行環境と公開状況の確認
+
+- 状況: Ruby の指定をアプリ側へ集約し、infra がリリースの `.ruby-version` から実行環境を準備する構成へ変更した。
+- 困った点: リリース外の `gem install` は global Ruby に Bundler を導入し得る。また、指定された Ruby 3.4.12 は公式リリース一覧・配布一覧で確認できず、実行環境の準備と動作検証ができない。
+- 改善されるとよい点: バージョン宣言・配布の有無・Bundler の導入先を、更新前に一貫して検証できる仕組み。
+- 今回の回避策: infra で Ruby・Gem の準備と Rails 起動検査を切り替え前に行い、旧 Ruby を保持する。アプリ側の Docker 指定も揃え、3.4.12 の公開と対象 Ruby での検証が済むまでは Draft PR とする。Gemfile.lock は Ruby 固定項目を持たず依存解決も変更しないため据え置く。
+
+### 開発環境の native Gem ビルド
+
+- 状況: 既存 Ruby 3.4.9 で不足 Gem を導入して既存チェックを実行した。
+- 困った点: Homebrew の `ld` が選択され、システムの `libcrypt.so.1` を見つけられなかったが、mkmf は「開発ツールを導入する必要がある」と表示した。また PATH から mise を外すと reshim hook が終了時に失敗した。
+- 改善されるとよい点: mkmf が検査失敗の根拠となるリンクエラーを要約し、Ruby 管理ツールの hook 失敗と Gem 導入の成否を分けて示すこと。
+- 今回の回避策: Gem 導入時は Ubuntu 標準リンカーを選ぶ PATH を指定し、hook 失敗後に `bundle check` で依存 Gem の充足を確認した。既存 Ruby での `bin/ai-check` と `bin/check` は成功したが、3.4.12 での検証の代替とはしない。
+
+## 2026-12-06 CIとローカルの依存監査データの差
+
+- 状況は、同じ `Gemfile.lock` に対してローカル監査が成功し、GitHub Actions の監査が既知の脆弱性を検出した。
+- ローカルに既存の advisory DB がある場合、通常の監査出力では、そのDBの更新状況が分かりにくかった。
+- 監査結果に advisory DB のコミットを常に表示すると、CIとの差を調べやすくなる。
+- 今回は一時ディレクトリに最新の advisory DB を取得し、更新した lockfile を再監査した。`image_processing` 2系で推移依存から外れた `ruby-vips` は明示的に指定し、既存の遅延ロードを保った。
+
+## 2026-12-13 組織管理の連続リクエストと認証ヘルパー
+
+- 組織を切り替えながら認可を確認する統合テストで、Devise の `sign_in` ヘルパーを使うと、後続のリクエストが 401 を返した。
+- テスト上の Warden ログインと、アプリケーションが発行する Cookie セッションで、認証が維持される範囲をテストから判別できると原因を絞り込みやすい。
+- 組織管理の統合テストは既存の `sign_in_with_magic_link` を使い、Cookie セッションを経由した複数リクエストで権限と停止状態を検証した。
+
+## 2026-12-13 ログイン済みユーザーによる認証リンクの再検証
+
+- AI 利用設定の結合テストで、ログイン済みの利用者が同じアカウントの認証リンクを開いた後、次のリクエストが 401 を返した。
+- Rails の `reset_session` の直後も、Warden はそのリクエスト内に同じユーザーを保持していた。Devise は同じユーザーへの通常の `sign_in` でセッションへの書き込みを省略する。
+- セッションを新しくしたうえで `sign_in(user, force: true)` を行い、後続のリクエストが同じアカウントとして成功することを検証した。

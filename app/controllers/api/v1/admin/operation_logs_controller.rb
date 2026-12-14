@@ -14,7 +14,7 @@ class Api::V1::Admin::OperationLogsController < Api::V1::Admin::BaseController
 
   def filtered_scope
     scope = scoped_operation_logs.includes(:actor_user, :actor_external_share, :organization)
-    scope = scope.where(organization_id: params[:organization_id]) if system_admin? && params[:organization_id].present?
+    scope = scope.where(organization_id: params[:organization_id]) if params[:organization_id].present?
     scope = scope.where(actor_kind: params[:actor_kind]) if params[:actor_kind].present?
     scope = scope.where(actor_user_id: params[:actor_user_id]) if params[:actor_user_id].present?
     scope = scope.where(actor_external_share_id: params[:actor_external_share_id]) if params[:actor_external_share_id].present?
