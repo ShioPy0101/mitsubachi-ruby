@@ -1,25 +1,28 @@
 class Api::V1::GroupsController < ApplicationController
   before_action :authenticate_user!
+  before_action :require_system_admin!, only: :update
   before_action :set_current_organization, if: :organization_path_scope?
+  before_action :require_drive_organization!
 
   def show
     organization = current_organization
+    memberships = organization.organization_memberships.active.includes(:user)
+                              .order("users.display_name", "users.name", "users.id").references(:user)
+    members = memberships.map { |membership| member_json(membership) }
 
     render json: {
       data: {
         id: organization.id,
         name: organization.name,
         description: organization.description,
-        member_count: organization.users.count,
-        current_user_role: current_membership&.role || current_user.role,
-        members: organization.organization_memberships.active.includes(:user).order("users.display_name", "users.name", "users.id").references(:user).map { |membership| member_json(membership) }
+        member_count: members.size,
+        current_user_role: current_membership&.role || (current_user.system_admin? ? "system_admin" : "member"),
+        members: members
       }
     }
   end
 
   def update
-    return render_forbidden unless current_user.system_admin? || current_membership&.organization_admin?
-
     organization = current_organization
     before = organization.slice("name", "description")
 
@@ -51,10 +54,6 @@ class Api::V1::GroupsController < ApplicationController
 
   def group_params
     params.require(:group).permit(:name, :description)
-  end
-
-  def render_forbidden
-    render_api_error(:forbidden, "この操作を実行する権限がありません", status: :forbidden)
   end
 
   def changed_values(before, after)
