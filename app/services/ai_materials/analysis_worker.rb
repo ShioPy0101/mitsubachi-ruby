@@ -19,7 +19,7 @@ module AiMaterials
 
     # Codes of older Gateways stay readable for analyses that failed before.
     FAILURE_CODES = {
-      "mitsubachi" => %w[prepare_failed save_failed],
+      "mitsubachi" => %w[prepare_failed save_failed analysis_limit],
       "gateway" => %w[usage_limit development_limit gateway_http_error connection_failed invalid_response
                       gateway_monthly_cost gateway_daily_gemini_calls gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
                       development_settings_unavailable invalid_development_signature gateway_authentication_failed
@@ -33,11 +33,15 @@ module AiMaterials
     # Waits the worker may report. Older Gateways refused with their own codes.
     WAITABLE_CODES = {
       "gateway" => QUOTA_CODES + %w[usage_limit gateway_monthly_cost gateway_daily_gemini_calls gateway_concurrency gateway_rate gateway_daily_audio],
-      "gemini" => %w[provider_quota_exhausted]
+      "gemini" => %w[provider_quota_exhausted],
+      # The organization's own allocation, which recovers when its period ends.
+      "mitsubachi" => %w[analysis_limit]
     }.freeze
 
     # A Gemini day lasts at most 25 hours. Later recovery times are capped.
     MAXIMUM_QUOTA_WAIT = 26.hours
+    # A monthly allocation recovers at most a month later.
+    MAXIMUM_ALLOCATION_WAIT = 32.days
 
     def claim
       expire_stale!
@@ -74,13 +78,16 @@ module AiMaterials
       nil
     end
 
+    # Work that waited for the organization's allocation has no reservation
+    # yet; it is reserved here. A refusal that recovers is answered with its
+    # recovery time, and the worker reports the wait (#fail).
     def permit(id:, token:)
       result = with_lease(id, token) do |analysis, operation|
         authorized_source!(analysis, operation)
-        usage = reserved_usage(analysis, operation) || raise(Unavailable)
+        usage = reserved_usage(analysis, operation) || UsageBudget.new.reserve!(analysis, operation)
         UsageBudget.new.admit!(usage)
       rescue UsageBudget::Limit => error
-        AnalysisLog.record(analysis, "usage_rejected", operation, reason: "analysis_limit", **error.details)
+        AnalysisLog.record(analysis, "usage_rejected", operation, reason: "analysis_limit", **error.details) unless error.recoverable?
         error
       end
       raise result if result.is_a?(UsageBudget::Limit)
@@ -129,7 +136,8 @@ module AiMaterials
 
       now = Time.current
       retry_at = Time.iso8601(failure["retry_at"].to_s) rescue nil
-      (retry_at || now + 1.minute).clamp(now + 1.second, now + MAXIMUM_QUOTA_WAIT)
+      maximum = source == "mitsubachi" ? MAXIMUM_ALLOCATION_WAIT : MAXIMUM_QUOTA_WAIT
+      (retry_at || now + 1.minute).clamp(now + 1.second, now + maximum)
     end
 
     def defer_for_quota!(analysis, operation, retry_at, **metadata)

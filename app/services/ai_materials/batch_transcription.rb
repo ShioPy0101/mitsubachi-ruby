@@ -69,7 +69,8 @@ module AiMaterials
     # allocation once instead of once per segment. A batch is admitted whole
     # or not at all. Answers one entry per requested batch: permitted;
     # unavailable when the lease or the source is gone (nothing to report);
-    # or rejected when the allocation refuses it (the batch is finished).
+    # deferred with retry_at when the allocation recovers then (the worker
+    # reports the wait); or rejected when it never will (the batch is finished).
     def permit_all(leases)
       requested = lease_entries(leases)
       AiAudioTranscriptionBatch.transaction do
@@ -98,7 +99,10 @@ module AiMaterials
         end
         refusals = UsageBudget.new.admit_groups!(groups, "transcription")
         live.each do |batch|
-          if (limit = refusals[batch.id])
+          if (limit = refusals[batch.id])&.recoverable?
+            # The worker reports the wait (#fail with quota), as for a provider quota.
+            answers[batch.id] = { id: batch.id, status: "deferred", reason: "analysis_limit", retry_at: limit.recovers_at.utc.iso8601 }
+          elsif limit
             finish_failure!(batch, "analysis_limit", retryable: true, **limit.details)
             answers[batch.id] = { id: batch.id, status: "rejected", reason: "analysis_limit" }
           else

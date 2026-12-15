@@ -236,25 +236,40 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_raises(AiMaterials::BatchTranscription::InvalidResult) { scheduler.lease(limit: 0, per_owner: 1) }
   end
 
-  test "一括の許可確認は組織の配分を1回だけ確認し、配分を超えるバッチだけを終了する" do
+  test "一括の許可確認は組織の配分を1回だけ確認し、配分が回復するバッチは待たせ、回復しないバッチだけを終了する" do
     scheduler = AiMaterials::BatchTranscription.new
     batches = 3.times.map { enqueue_dispatch_batch!(scheduler) }
     unleased = enqueue_dispatch_batch!(scheduler)
     leases = scheduler.lease(limit: 3, per_owner: 5).map(&:stringify_keys)
-    # Two batches of 2 seconds fit; the third does not.
+    # Two batches of 2 seconds fit; the third waits for the next UTC day.
     @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 4_500)
     answers = internal_bulk("permit", batches: leases.map { |lease| lease.slice("id", "lease_token") } +
       [ { "id" => unleased.id, "lease_token" => SecureRandom.uuid } ])
-    assert_equal [ %w[permitted permitted rejected], "unavailable" ], [ answers.first(3).pluck("status"), answers.last.fetch("status") ]
+    assert_equal [ %w[permitted permitted deferred], "unavailable" ], [ answers.first(3).pluck("status"), answers.last.fetch("status") ]
+    assert_equal (Time.current.utc.beginning_of_day + 1.day).iso8601, answers.third.fetch("retry_at")
     usages = AiAudioAnalysisUsage.where(organization: @organization, operation: "transcription")
     assert_equal 2, usages.count
     assert(usages.all? { |usage| usage.state == "reserved" && usage.admitted_at.present? })
-    assert_equal %w[running running failed], batches.map { |batch| batch.reload.state }
-    assert_equal "analysis_limit", AiAuditEvent.where(event: "failed", audio_job_id: batches.third.ai_audio_job_id).sole.details.fetch("reason")
+    # The worker reports the wait, which keeps the attempt.
+    scheduler.fail(leases.third["id"], leases.third["lease_token"], { "reason" => "analysis_limit", "quota" => true,
+      "retryable" => true, "retry_at" => answers.third.fetch("retry_at") })
+    assert_equal [ "quota_waiting", 0 ], batches.third.reload.slice(:state, :attempts).values
+
+    # An allocation switched off never recovers: the batch is finished.
+    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
+    fresh = enqueue_dispatch_batch!(scheduler)
+    refused = scheduler.lease(limit: 5, per_owner: 5).map(&:stringify_keys)
+    assert_equal [ unleased.id, fresh.id ], refused.pluck("id")
+    assert_equal %w[rejected rejected], scheduler.permit_all(refused.map { |lease| lease.slice("id", "lease_token") }).pluck(:status)
+    assert_equal "failed", fresh.reload.state
+    assert_equal "analysis_limit", AiAuditEvent.where(event: "failed", audio_job_id: fresh.ai_audio_job_id).sole.details.fetch("reason")
+    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 4_500)
 
     # Permitting again does not reserve twice.
     assert_equal %w[permitted permitted], internal_bulk("permit", batches: leases.first(2).map { |lease| lease.slice("id", "lease_token") }).pluck("status")
     assert_equal 2, usages.count
+    assert_not_includes scheduler.lease(limit: 5, per_owner: 5).pluck(:id), batches.third.id
+    assert_includes travel_to(Time.current.utc.beginning_of_day + 1.day + 1.second) { scheduler.lease(limit: 5, per_owner: 5).pluck(:id) }, batches.third.id
   end
 
   test "一括報告はバッチごとに保存し、利用枠待ちは回復時刻まで貸し出さず、返却は試行回数を使わない" do
@@ -516,6 +531,81 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_includes events, "completed"
     refute AiAuditEvent.where(analysis_id: job[:id]).any? { |event| event.details.to_json.include?("東京") }
     assert_equal turbo_model, AiAuditEvent.find_by!(analysis_id: job[:id], event: "saved").details.fetch("model")
+  end
+
+  test "組織の配分を使い切った補正は失敗にせず回復時刻まで待ち、回復後に予約して実行する" do
+    settings = @organization.ai_material_tenant_setting
+    settings.update!(summary_daily_requests: 1)
+    first, second = 2.times.map do
+      segment = create_analysis_segment!
+      segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+        transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+      segment
+    end
+    post "#{@path}/#{first.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: first.id }, as: :json
+    assert_response :accepted
+    # Today's allocation is used up: the request is accepted and waits.
+    post "#{@path}/#{second.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: second.id }, as: :json
+    assert_response :accepted
+    waiting = second.ai_audio_analysis.reload
+    recovery = Time.current.utc.beginning_of_day + 1.day
+    assert_equal [ "queued", "quota_waiting", recovery ], waiting.slice(:summary_state, :error_code, :available_at).values
+    assert_empty waiting.ai_audio_analysis_usages
+    log = AiAuditEvent.find_by!(analysis_id: waiting.id, event: "quota_waiting")
+    assert_equal [ "analysis_limit", recovery.iso8601, "daily" ], log.details.values_at("reason", "retry_at", "limit_period")
+    assert_equal({ "stages" => [ "naming" ], "resumes_at" => recovery.iso8601 }, second.ai_audio_job.send(:quota_wait).stringify_keys)
+
+    worker = AiMaterials::AnalysisWorker.new
+    assert_equal first.ai_audio_analysis.id, worker.claim.fetch(:id)
+    assert_nil worker.claim, "a waiting analysis must not be claimed before its allocation recovers"
+
+    travel_to recovery + 1.second do
+      job = worker.claim
+      assert_equal waiting.id, job.fetch(:id)
+      worker.permit(id: job[:id], token: job[:lease_token])
+      assert_equal %w[reserved], waiting.ai_audio_analysis_usages.pluck(:state)
+    end
+  end
+
+  test "実行直前に配分が足りない補正は回復時刻を返し、ワーカーの報告で試行回数を使わずに待つ" do
+    settings = @organization.ai_material_tenant_setting
+    segment = create_analysis_segment!
+    analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    usage = analysis.ai_audio_analysis_usages.sole
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    # The reservation is from yesterday and today's allocation is already used.
+    usage.update_columns(created_at: 1.day.ago)
+    settings.update!(summary_daily_requests: 1)
+    other = create_analysis_segment!
+    other_analysis = other.create_ai_audio_analysis!(source_sha256: other.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
+    other_analysis.with_lock { AiMaterials::UsageBudget.new.reserve!(other_analysis, "summary") }
+
+    rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+    internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+    internal.header("X-AI-Lease", job.fetch(:lease_token))
+    internal.post("/internal/ai/v1/analyses/#{analysis.id}/permit")
+    recovery = (Time.current.utc.beginning_of_day + 1.day).iso8601
+    assert_equal 429, internal.last_response.status
+    assert_equal({ "error" => "analysis_limit", "retry_at" => recovery }, JSON.parse(internal.last_response.body))
+    internal.post("/internal/ai/v1/analyses/#{analysis.id}/fail", {
+      dispatched: false, failure: { failure_source: "mitsubachi", failure_code: "analysis_limit", quota_wait: true, retry_at: recovery }
+    }.to_json, { "CONTENT_TYPE" => "application/json" })
+    assert_equal 200, internal.last_response.status
+    assert_equal [ "queued", "quota_waiting", Time.iso8601(recovery) ], analysis.reload.slice(:summary_state, :error_code, :available_at).values
+    assert_equal "reserved", usage.reload.state
+
+    # An allocation an administrator switched off still fails at once.
+    settings.update!(summary_daily_requests: 0)
+    zero = create_analysis_segment!
+    zero.create_ai_audio_analysis!(source_sha256: zero.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{zero.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: zero.id }, as: :json
+    assert_response :too_many_requests
   end
 
   test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
@@ -1048,12 +1138,26 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     analysis.with_lock { AiMaterials::UsageBudget.new.reserve!(analysis, "summary").update!(state: "unknown") }
     connection.execute("INSERT INTO ai_audio_collection_reviews (audio_job_id, state) VALUES (#{job.id}, 'failed')")
 
+    # An allocation switched off refuses, and the review stays failed.
+    settings.update!(summary_daily_requests: 0)
     post "#{@path}/#{job.id}/retry_collection_review"
     assert_response :too_many_requests
     assert_equal "failed", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
     assert_equal "failed", analysis.reload.summary_state
     assert_equal [ "unknown" ], analysis.ai_audio_analysis_usages.pluck(:state)
 
+    # An allocation used up for today accepts the retry; the summary waits
+    # for the next UTC day without a reservation, and the review reserves it.
+    settings.update!(summary_daily_requests: 1)
+    post "#{@path}/#{job.id}/retry_collection_review"
+    assert_response :accepted
+    assert_equal "waiting", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
+    assert_equal [ "queued", "quota_waiting", Time.current.utc.beginning_of_day + 1.day ],
+      analysis.reload.slice(:summary_state, :error_code, :available_at).values
+    assert_equal [ "unknown" ], analysis.ai_audio_analysis_usages.pluck(:state)
+
+    connection.execute("UPDATE ai_audio_collection_reviews SET state = 'failed'")
+    analysis.update_columns(summary_state: "failed", error_code: "collection_review_failed", available_at: nil)
     settings.update!(summary_daily_requests: 2)
     before = analysis.updated_at
     post "#{@path}/#{job.id}/retry_collection_review"
