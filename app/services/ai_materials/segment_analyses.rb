@@ -9,6 +9,10 @@ module AiMaterials
     class Rejected < StandardError; end
 
     def enqueue(segment, operation, correct_transcription: false)
+      if operation == "transcription" && segment.ai_audio_job.batch_transcription?
+        # A public segment action must never start a Whisper request for this job.
+        return segment.ai_audio_analysis || raise(Rejected, "この素材の文字起こしは利用できません")
+      end
       with_analysis(segment) do |analysis|
         if operation == "summary" && analysis.invalid_browser_transcript?
           raise Rejected, "端末の文字起こしに異常があるため、文字起こしをやり直してください"

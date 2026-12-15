@@ -133,61 +133,23 @@ paths:
         '422':
           description: 不正なロール、状態、または変更できない所属
 
-  /api/v1/system_admin/ai_gateway_settings:
+  /api/v1/system_admin/ai_provider_quota:
     get:
-      operationId: readAiGatewaySettings
-      summary: Read system administrator managed AI Gateway limits.
+      operationId: readAiProviderQuota
+      summary: Read provider rate limits and usage as the Gateway last reported them.
+      description: >-
+        Read-only. Limits come from each environment's Gateway deployment setting
+        PROVIDER_LIMITS and cannot be changed here. The Go worker stores the Gateway's
+        GET /v1/quota report every minute; reports older than three minutes are stale.
       responses:
         "200":
-          description: Development request limit and optional production limits. Null production values retain deployment defaults.
-        "404":
-          description: Go-managed Gateway settings are unavailable.
-    patch:
-      operationId: updateAiGatewaySettings
-      summary: Update AI Gateway limits as a system administrator.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                request_limit: { type: integer, minimum: 0, maximum: 2147483647 }
-                monthly_limit_micro_usd: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
-                daily_audio_ms_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-                daily_gemini_call_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-                requests_per_minute: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-                maximum_concurrency: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-      responses:
-        "200":
-          description: Updated AI Gateway limits.
+          description: >-
+            data contains observed_at, refreshed_at, stale, pools (provider, quota_unit, model,
+            limits {rpm,tpm,rpd,tpd,concurrency}, usage {minute_requests,minute_tokens,day_requests,day_tokens,active}, day, day_resets_at, waiting_reason,
+            available_at) and workers_ai_neurons {limit, used, resets_at}. Empty pools when no
+            report exists yet.
         "403":
           $ref: "#/components/responses/Forbidden"
-        "422":
-          description: A limit is outside the supported integer range.
-    put:
-      operationId: replaceAiGatewaySettings
-      summary: Update AI Gateway limits as a system administrator.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                request_limit: { type: integer, minimum: 0, maximum: 2147483647 }
-                monthly_limit_micro_usd: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
-                daily_audio_ms_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-                daily_gemini_call_limit: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-                requests_per_minute: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-                maximum_concurrency: { type: [integer, "null"], minimum: 1, maximum: 2147483647 }
-      responses:
-        "200":
-          description: Updated AI Gateway limits.
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "422":
-          description: A limit is outside the supported integer range.
   /api/health:
     get:
       operationId: getApiHealth
@@ -2535,6 +2497,7 @@ paths:
                 materials_allowed: { type: boolean, description: Allow audio organizing for eligible memberships. }
                 audio_only_uploads: { type: boolean, deprecated: true }
                 analysis_paused: { type: boolean, deprecated: true }
+                cloud_transcription_provider: { type: string, enum: [whisper, gemini_transcribe], default: whisper }
                 processing_options:
                   type: object
                   properties:
@@ -2621,6 +2584,17 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { description: The job or browser session no longer accepts results. }
         "422": { description: Invalid speech intervals or source version. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_transcription:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioTranscription
+      summary: Retry failed transcription work for the current user's audio job.
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job has no retryable transcription work. }
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_collection_review:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2676,7 +2650,7 @@ paths:
         - { name: submission_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: Jobs and their output directories.
+          description: Jobs, output directories, and transcription wait and retry status.
         "403":
           $ref: "#/components/responses/Forbidden"
     post:

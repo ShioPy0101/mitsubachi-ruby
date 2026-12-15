@@ -26,7 +26,7 @@ class AiAudioAnalysis < ApplicationRecord
     invalid = invalid_browser_transcript?
     {
       transcription_state: transcription_state, transcription_method: transcription_method,
-      transcription_model: transcription_model, transcription: invalid ? nil : transcription, language: language,
+      transcription_model: transcription_model == AiMaterials::BatchTranscription::MODEL ? nil : transcription_model, transcription: invalid ? nil : transcription, language: language,
       transcription_invalid: invalid, summary_state: summary_state, summary: invalid ? nil : summary,
       corrected_transcription: invalid ? nil : summary&.fetch("corrected_transcription", nil),
       collection_transcription: invalid ? nil : collection_transcription,

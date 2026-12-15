@@ -76,7 +76,6 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
       get "#{base_path}/audio_preferences"
       assert_response :ok
       assert response.parsed_body.dig("data", "enabled")
-      assert response.parsed_body.dig("data", "ai_materials", "upload")
       assert_equal "cloud", response.parsed_body.dig("data", "audio_organizing", "transcription")
       get "/api/v1/organizations/#{organizations(:two).id}/audio_preferences"
       assert_response :not_found
@@ -91,7 +90,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     get "#{base_path}/audio_preferences"
     assert_response :ok
     assert_nil response.parsed_body.dig("data", "audio_organizing")
-    assert_equal false, response.parsed_body.dig("data", "ai_materials", "upload")
+    assert_equal false, response.parsed_body.dig("data", "enabled")
     post "#{base_path}/ai_audio_uploads"
     assert_response :forbidden
     post "#{base_path}/ai_audio_jobs"

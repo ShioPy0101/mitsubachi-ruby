@@ -6,7 +6,13 @@ class AiAudioJob < ApplicationRecord
   belongs_to :source, class_name: "DriveItem"
   belongs_to :destination, class_name: "DriveItem", optional: true
   belongs_to :output_folder, class_name: "DriveItem", optional: true
+  # Destroy batches before the generated segments and their analysis records.
+  has_many :ai_audio_transcription_batches, dependent: :destroy
   has_many :ai_audio_segments, dependent: :destroy
+
+  def batch_transcription?
+    cloud_transcription_provider == "gemini_transcribe" && processing_options&.fetch("transcription", nil) == "cloud"
+  end
   scope :ready_to_split, -> {
     ready = where(state: "queued").where(
       "browser_vad IS NOT NULL OR COALESCE(processing_options->>'detection', '') <> 'browser_vad'"
@@ -58,6 +64,7 @@ class AiAudioJob < ApplicationRecord
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
+      **batch_transcription_status,
       **(processing_options ? analysis_progress : {})
     }
   end
@@ -74,6 +81,39 @@ class AiAudioJob < ApplicationRecord
   end
 
   private
+
+  def batch_transcription_status
+    wait = quota_wait
+    return { quota_wait: wait } unless batch_transcription?
+
+    failed = ai_audio_transcription_batches.where(state: "failed").distinct.pluck(:retryable)
+    {
+      analysis_waiting_for_quota: wait&.fetch(:stages)&.include?("transcription") || false,
+      transcription_retryable: failed.empty? ? nil : failed.any?,
+      quota_wait: wait
+    }
+  end
+
+  # Work held until a provider quota recovers. It resumes by itself; it is not
+  # a failure. Stages: transcription (batches or segment analyses), naming
+  # (segment summaries), review (the collection review).
+  def quota_wait(now = Time.current)
+    waits = {}
+    if batch_transcription?
+      resumes = ai_audio_transcription_batches.where(state: "quota_waiting").minimum(:available_at)
+      waits["transcription"] = resumes if resumes
+    end
+    analyses = AiAudioAnalysis.joins(:ai_audio_segment).where(ai_audio_segments: { ai_audio_job_id: id }, error_code: "quota_waiting")
+    { "transcription" => :transcription_state, "naming" => :summary_state }.each do |stage, column|
+      resumes = analyses.where(column => "queued").minimum(:available_at)
+      waits[stage] = [ waits[stage], resumes ].compact.min if resumes
+    end
+    review = AiMaterials::CollectionReview.status(id)&.fetch("resumes_at", nil)
+    waits["review"] = review.is_a?(String) ? Time.zone.parse(review) : review if review
+    return if waits.empty?
+
+    { stages: waits.keys, resumes_at: [ waits.values.min, now ].max.utc.iso8601 }
+  end
 
   def analysis_progress
     segments = ai_audio_segments.to_a
