@@ -6,7 +6,7 @@ module AiMaterials
       return false unless membership&.active? && OPERATIONS.include?(operation)
 
       policy = AccessPolicy.new(user: membership.user, organization: membership.organization)
-      policy.allowed?(:analyze)
+      policy.enabled?
     end
   end
 end

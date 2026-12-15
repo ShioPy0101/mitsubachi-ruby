@@ -106,7 +106,7 @@ module AiMaterials
     def authorized_items!(job, lock: false)
       membership = job.organization_membership
       unless membership.active? && membership.organization_id == job.organization_id &&
-          AccessPolicy.new(user: membership.user, organization: job.organization).allowed?(:split)
+          AccessPolicy.new(user: membership.user, organization: job.organization).enabled?
         raise NotAuthorized
       end
       scope = job.organization.drive_items.active
