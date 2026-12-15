@@ -6,7 +6,13 @@ class AiAudioJob < ApplicationRecord
   belongs_to :source, class_name: "DriveItem"
   belongs_to :destination, class_name: "DriveItem", optional: true
   belongs_to :output_folder, class_name: "DriveItem", optional: true
+  # Destroy batches before the generated segments and their analysis records.
+  has_many :ai_audio_transcription_batches, dependent: :destroy
   has_many :ai_audio_segments, dependent: :destroy
+
+  def batch_transcription?
+    cloud_transcription_provider == "gemini_transcribe" && processing_options&.fetch("transcription", nil) == "cloud"
+  end
   scope :ready_to_split, -> {
     ready = where(state: "queued").where(
       "browser_vad IS NOT NULL OR COALESCE(processing_options->>'detection', '') <> 'browser_vad'"
@@ -58,6 +64,7 @@ class AiAudioJob < ApplicationRecord
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
+      **batch_transcription_status,
       **(processing_options ? analysis_progress : {})
     }
   end
@@ -74,6 +81,17 @@ class AiAudioJob < ApplicationRecord
   end
 
   private
+
+  def batch_transcription_status
+    return {} unless batch_transcription?
+
+    states = ai_audio_transcription_batches.where(state: %w[failed quota_waiting]).distinct.pluck(:state, :retryable)
+    failed = states.select { |state, _| state == "failed" }
+    {
+      analysis_waiting_for_quota: states.any? { |state, _| state == "quota_waiting" },
+      transcription_retryable: failed.any? ? failed.any?(&:last) : nil
+    }
+  end
 
   def analysis_progress
     segments = ai_audio_segments.to_a

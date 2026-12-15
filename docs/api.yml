@@ -2535,6 +2535,7 @@ paths:
                 materials_allowed: { type: boolean, description: Allow audio organizing for eligible memberships. }
                 audio_only_uploads: { type: boolean, deprecated: true }
                 analysis_paused: { type: boolean, deprecated: true }
+                cloud_transcription_provider: { type: string, enum: [whisper, gemini_transcribe], default: whisper }
                 processing_options:
                   type: object
                   properties:
@@ -2621,6 +2622,17 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { description: The job or browser session no longer accepts results. }
         "422": { description: Invalid speech intervals or source version. }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_transcription:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: retryOrganizationAudioTranscription
+      summary: Retry failed transcription work for the current user's audio job.
+      responses:
+        "202": { description: Updated job state. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The job has no retryable transcription work. }
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_collection_review:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2676,7 +2688,7 @@ paths:
         - { name: submission_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: Jobs and their output directories.
+          description: Jobs, output directories, and transcription wait and retry status.
         "403":
           $ref: "#/components/responses/Forbidden"
     post:
