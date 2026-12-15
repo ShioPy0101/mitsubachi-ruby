@@ -79,6 +79,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_010000) do
     t.jsonb "browser_vad"
     t.jsonb "processing_options"
     t.string "split_stage"
+    t.string "cloud_transcription_provider", default: "whisper", null: false
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -86,6 +87,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_010000) do
     t.index [ "output_folder_id" ], name: "index_ai_audio_jobs_on_output_folder_id"
     t.index [ "source_id" ], name: "index_ai_audio_jobs_on_source_id"
     t.index [ "state", "id" ], name: "index_ai_audio_jobs_on_state_and_id"
+    t.check_constraint "cloud_transcription_provider::text = ANY (ARRAY['whisper'::character varying, 'gemini_transcribe'::character varying]::text[])", name: "ai_audio_jobs_cloud_transcription_provider"
     t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_jobs_state"
   end
 
@@ -101,6 +103,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_010000) do
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
     t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
     t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
+  end
+
+  create_table "ai_audio_transcription_batches", force: :cascade do |t|
+    t.bigint "ai_audio_job_id", null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "available_at", null: false
+    t.datetime "created_at", null: false
+    t.integer "duration_ms", null: false
+    t.datetime "lease_expires_at"
+    t.uuid "lease_token"
+    t.jsonb "parts", null: false
+    t.integer "position", null: false
+    t.bigint "quota_wait_ms", default: 0, null: false
+    t.datetime "quota_wait_started_at"
+    t.jsonb "results"
+    t.boolean "retryable", default: true, null: false
+    t.string "state", default: "queued", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_job_id", "position" ], name: "idx_audio_transcription_batch_position", unique: true
+    t.index [ "state", "available_at" ], name: "idx_audio_transcription_batch_ready"
+    t.check_constraint '"position" > 0 AND duration_ms > 0 AND duration_ms < 3600000 AND attempts >= 0 AND quota_wait_ms >= 0', name: "ai_audio_transcription_batch_bounds"
+    t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'quota_waiting'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_transcription_batch_state"
   end
 
   create_table "ai_audit_events", force: :cascade do |t|
@@ -127,7 +151,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_010000) do
     t.bigint "cloud_audio_monthly_ms"
     t.integer "summary_daily_requests"
     t.integer "summary_monthly_requests"
+    t.string "cloud_transcription_provider", default: "whisper", null: false
     t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
+    t.check_constraint "cloud_transcription_provider::text = ANY (ARRAY['whisper'::character varying, 'gemini_transcribe'::character varying]::text[])", name: "ai_material_tenant_cloud_transcription_provider"
   end
 
   create_table "drive_item_access_logs", force: :cascade do |t|
@@ -471,6 +497,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_010000) do
   add_foreign_key "ai_audio_jobs", "organizations"
   add_foreign_key "ai_audio_segments", "ai_audio_jobs"
   add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audio_transcription_batches", "ai_audio_jobs"
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
   add_foreign_key "ai_material_tenant_settings", "organizations"
