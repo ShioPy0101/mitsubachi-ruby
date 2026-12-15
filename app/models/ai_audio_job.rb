@@ -83,14 +83,36 @@ class AiAudioJob < ApplicationRecord
   private
 
   def batch_transcription_status
-    return {} unless batch_transcription?
+    wait = quota_wait
+    return { quota_wait: wait } unless batch_transcription?
 
-    states = ai_audio_transcription_batches.where(state: %w[failed quota_waiting]).distinct.pluck(:state, :retryable)
-    failed = states.select { |state, _| state == "failed" }
+    failed = ai_audio_transcription_batches.where(state: "failed").distinct.pluck(:retryable)
     {
-      analysis_waiting_for_quota: states.any? { |state, _| state == "quota_waiting" },
-      transcription_retryable: failed.any? ? failed.any?(&:last) : nil
+      analysis_waiting_for_quota: wait&.fetch(:stages)&.include?("transcription") || false,
+      transcription_retryable: failed.empty? ? nil : failed.any?,
+      quota_wait: wait
     }
+  end
+
+  # Work held until a provider quota recovers. It resumes by itself; it is not
+  # a failure. Stages: transcription (batches or segment analyses), naming
+  # (segment summaries), review (the collection review).
+  def quota_wait(now = Time.current)
+    waits = {}
+    if batch_transcription?
+      resumes = ai_audio_transcription_batches.where(state: "quota_waiting").minimum(:available_at)
+      waits["transcription"] = resumes if resumes
+    end
+    analyses = AiAudioAnalysis.joins(:ai_audio_segment).where(ai_audio_segments: { ai_audio_job_id: id }, error_code: "quota_waiting")
+    { "transcription" => :transcription_state, "naming" => :summary_state }.each do |stage, column|
+      resumes = analyses.where(column => "queued").minimum(:available_at)
+      waits[stage] = [ waits[stage], resumes ].compact.min if resumes
+    end
+    review = AiMaterials::CollectionReview.status(id)&.fetch("resumes_at", nil)
+    waits["review"] = review.is_a?(String) ? Time.zone.parse(review) : review if review
+    return if waits.empty?
+
+    { stages: waits.keys, resumes_at: [ waits.values.min, now ].max.utc.iso8601 }
   end
 
   def analysis_progress

@@ -4,7 +4,6 @@ module AiMaterials
     TRANSCRIPTION_MODEL = "@cf/openai/whisper-large-v3-turbo"
     SUMMARY_MODEL = "gemini-3.1-flash-lite"
     CLOUD_CHUNK_MS = 55_000
-    MAX_MONTHLY_WORKERS_AI_COST = 6_000_000 # Micro-USD
     # Gateway precharges each attempt. At most six Agent requests use up to
     # 173,304 micro-USD each. The worker settles the reservation after success.
     SUMMARY_RESERVATION_MICRO_USD = 1_040_000
@@ -97,12 +96,8 @@ module AiMaterials
       usage = usage.where.not(id: exclude_id) if exclude_id
       month = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_month)
       day = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_day)
-      # 月額予算はWorkers AIの音声認識に限る。Geminiは下の回数上限とGatewayの上限で管理する。
-      if operation == "transcription" && charge[:model] == TRANSCRIPTION_MODEL
-        month_cap = Integer(ENV.fetch("MITSUBACHI_AI_MONTHLY_MICRO_USD", MAX_MONTHLY_WORKERS_AI_COST.to_s), exception: false) || MAX_MONTHLY_WORKERS_AI_COST
-        reject_if_exceeds!(month.where(operation: "transcription", model: TRANSCRIPTION_MODEL), :estimated_cost_micro_usd, charge, month_cap,
-          scope: :system, period: :monthly)
-      end
+      # 組織ごとの配分だけを確認する。外部APIの利用枠（Workers AIのNeuron、GeminiのRPM・RPDなど）は
+      # Gatewayが送信直前に確保し、金額による上限は持たない。
 
       attribute = operation == "transcription" ? :audio_ms : :request_count
       prefix, suffix = operation == "transcription" ? [ "cloud_audio", "ms" ] : [ "summary", "requests" ]

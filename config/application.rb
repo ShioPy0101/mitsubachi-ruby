@@ -53,7 +53,7 @@ module MitsubachiRuby
     )
 
     initializer "mitsubachi.ai_gateway_schema" do
-      ActiveRecord::SchemaDumper.ignore_tables += %w[ai_gateway_settings]
+      ActiveRecord::SchemaDumper.ignore_tables += %w[ai_gateway_settings ai_provider_quota_status]
     end
 
     config.x.file_storage_root = ENV.fetch("FILE_STORAGE_ROOT", Rails.root.join("storage").to_s)

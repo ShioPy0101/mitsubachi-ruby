@@ -5,26 +5,46 @@ module AiMaterials
     class Unavailable < StandardError; end
     class InvalidTranscript < Unavailable; end
 
-    USAGE_REJECTIONS = %w[
-      usage_limit development_limit provider_limit gateway_monthly_cost gateway_daily_gemini_calls
-      gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
+    # Provider quota refusals: the Gateway's ledger before inference, or the
+    # provider naming a used-up quota. The worker reports when it recovers.
+    QUOTA_CODES = %w[
+      quota_rpm quota_tpm quota_rpd quota_tpd quota_neurons_per_day quota_concurrency quota_provider
     ].freeze
 
+    USAGE_REJECTIONS = (%w[
+      usage_limit development_limit provider_limit gateway_monthly_cost gateway_daily_gemini_calls
+      gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
+      provider_quota_exhausted provider_quota_disabled quota_not_configured quota_request_too_large
+    ] + QUOTA_CODES).freeze
+
+    # Codes of older Gateways stay readable for analyses that failed before.
     FAILURE_CODES = {
       "mitsubachi" => %w[prepare_failed save_failed],
       "gateway" => %w[usage_limit development_limit gateway_http_error connection_failed invalid_response
                       gateway_monthly_cost gateway_daily_gemini_calls gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
                       development_settings_unavailable invalid_development_signature gateway_authentication_failed
-                      gateway_settings_unavailable meter_unavailable inference_paused],
-      "gemini" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_safety_block provider_timeout],
-      "workers_ai" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response]
+                      gateway_settings_unavailable meter_unavailable inference_paused
+                      quota_not_configured quota_request_too_large] + QUOTA_CODES,
+      "gemini" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_safety_block provider_timeout
+                     provider_unreachable provider_quota_exhausted provider_quota_disabled],
+      "workers_ai" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_timeout]
     }.freeze
+
+    # Waits the worker may report. Older Gateways refused with their own codes.
+    WAITABLE_CODES = {
+      "gateway" => QUOTA_CODES + %w[usage_limit gateway_monthly_cost gateway_daily_gemini_calls gateway_concurrency gateway_rate gateway_daily_audio],
+      "gemini" => %w[provider_quota_exhausted]
+    }.freeze
+
+    # A Gemini day lasts at most 25 hours. Later recovery times are capped.
+    MAXIMUM_QUOTA_WAIT = 26.hours
 
     def claim
       expire_stale!
       10.times do
         result = AiAudioAnalysis.transaction do
-          analysis = ready_analyses.order(:id).lock("FOR UPDATE SKIP LOCKED").first
+          analysis = ready_analyses.where("ai_audio_analyses.available_at IS NULL OR ai_audio_analyses.available_at <= ?", Time.current)
+            .order(:id).lock("FOR UPDATE SKIP LOCKED").first
           next :empty unless analysis
 
           operation = analysis.operation
@@ -44,7 +64,7 @@ module AiMaterials
             next
           end
           analysis.update!(analysis.state_column(operation) => "running", lease_token: SecureRandom.uuid,
-            lease_expires_at: SegmentAnalyses::LEASE.from_now)
+            lease_expires_at: SegmentAnalyses::LEASE.from_now, available_at: nil, error_code: nil)
           AnalysisLog.record(analysis, "claimed", operation)
           { id: analysis.id, operation: operation, lease_token: analysis.lease_token, **attributes }
         end
@@ -88,12 +108,36 @@ module AiMaterials
 
     def fail(id:, token:, dispatched:, failure: nil)
       with_lease(id, token) do |analysis, operation|
-        finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
-          **failure_metadata(failure), **provider_post_metadata(failure))
+        if (retry_at = quota_retry_at(failure))
+          defer_for_quota!(analysis, operation, retry_at, **failure_metadata(failure), **provider_post_metadata(failure))
+        else
+          finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
+            **failure_metadata(failure), **provider_post_metadata(failure))
+        end
       end
     end
 
     private
+
+    # The worker marks a quota wait and names the recovery time. The analysis
+    # is not failed: it stays queued with its reservation until then.
+    def quota_retry_at(failure)
+      return unless failure.is_a?(Hash) && failure["quota_wait"] == true
+
+      source, code = failure.values_at("failure_source", "failure_code")
+      return unless WAITABLE_CODES.fetch(source, []).include?(code)
+
+      now = Time.current
+      retry_at = Time.iso8601(failure["retry_at"].to_s) rescue nil
+      (retry_at || now + 1.minute).clamp(now + 1.second, now + MAXIMUM_QUOTA_WAIT)
+    end
+
+    def defer_for_quota!(analysis, operation, retry_at, **metadata)
+      analysis.update!(analysis.state_column(operation) => "queued", error_code: "quota_waiting",
+        lease_token: nil, lease_expires_at: nil, available_at: retry_at)
+      AnalysisLog.record(analysis, "quota_waiting", operation, reason: "quota_waiting",
+        retry_at: retry_at.utc.iso8601, retry_after_seconds: (retry_at - Time.current).ceil, **metadata)
+    end
 
     def failure_metadata(failure)
       return {} unless failure.is_a?(Hash)
@@ -214,10 +258,15 @@ module AiMaterials
           finish_failure!(analysis, analysis.operation, "analysis_timeout", "unknown")
         end
       end
-      ready_analyses(include_ended: true).where(updated_at: ...30.minutes.ago).limit(50).each do |analysis|
+      # A queue timeout counts from the time an analysis became claimable, so
+      # a quota wait, however long, does not end it.
+      ready_analyses(include_ended: true)
+        .where("GREATEST(ai_audio_analyses.updated_at, COALESCE(ai_audio_analyses.available_at, ai_audio_analyses.updated_at)) < ?", 30.minutes.ago)
+        .limit(50).each do |analysis|
         analysis.with_lock do
           operation = analysis.operation
-          next unless analysis.public_send(analysis.state_column(operation)) == "queued" && analysis.updated_at < 30.minutes.ago
+          claimable_since = [ analysis.updated_at, analysis.available_at ].compact.max
+          next unless analysis.public_send(analysis.state_column(operation)) == "queued" && claimable_since < 30.minutes.ago
 
           finish_failure!(analysis, operation, "queue_timeout", "released")
         end
