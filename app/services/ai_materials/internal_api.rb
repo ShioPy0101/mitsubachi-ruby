@@ -70,6 +70,7 @@ module AiMaterials
     def dispatch_batch(request)
       worker = BatchTranscription.new
       return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/transcription_batches/claim"
+      return respond(200, data: worker.claim_group) if request.path_info == "/internal/ai/v1/transcription_batches/claim_group"
 
       path = %r{\A/internal/ai/v1/transcription_batches/([1-9][0-9]*)/(permit|complete|fail)\z}.match(request.path_info)
       return respond(404, error: "not_found") unless path

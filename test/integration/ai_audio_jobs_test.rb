@@ -172,6 +172,124 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     [ job, segments ]
   end
 
+  def enqueue_dispatch_batch!(scheduler, organization: @organization, membership: @membership, ranges: [ [ 0, 2_000 ] ])
+    setting = organization.ai_material_tenant_setting || organization.build_ai_material_tenant_setting
+    setting.update!(processing_options: { "enabled" => true, "transcription" => "cloud" })
+    source = create_audio!(organization: organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    job = AiAudioJob.create!(organization: organization, organization_membership: membership,
+      source: source, submission_id: SecureRandom.uuid, state: "completed", cloud_transcription_provider: "gemini_transcribe",
+      processing_options: { "transcription" => "cloud", "gemini" => false })
+    segments = ranges.map.with_index(1) do |(start_ms, end_ms), position|
+      job.ai_audio_segments.create!(drive_item: source, position: position, start_ms: start_ms, end_ms: end_ms)
+    end
+    scheduler.enqueue!(job, segments)
+    job.ai_audio_transcription_batches.sole
+  end
+
+  def second_member!(organization)
+    user = User.create!(email: "dispatch-#{SecureRandom.hex(4)}@example.test", password: SecureRandom.base58(24))
+    OrganizationMembership.create!(user: user, organization: organization, role: "member", status: "active", joined_at: Time.current)
+  end
+
+  def with_dispatch_env(values)
+    previous = values.keys.index_with { |key| ENV[key] }
+    values.each { |key, value| ENV[key] = value }
+    yield
+  ensure
+    previous.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+  end
+
+  test "同じメンバーの待機中バッチを1回の送信にまとめ、他の組織や他のメンバーとは混ぜずに公平な順で送る" do
+    scheduler = AiMaterials::BatchTranscription.new
+    own = 2.times.map { enqueue_dispatch_batch!(scheduler) }
+    colleague = enqueue_dispatch_batch!(scheduler, membership: second_member!(@organization))
+    other_organization = organizations(:two)
+    other = enqueue_dispatch_batch!(scheduler, organization: other_organization,
+      membership: users(:two).active_membership_for(other_organization))
+
+    travel (AiMaterials::BatchTranscription::DISPATCH_WINDOW_MS / 1000.0).seconds + 1.second do
+      group = scheduler.claim_group
+      assert_equal own.map(&:id), group.fetch(:batches).pluck(:id)
+      assert_equal [ @organization.id ], group.fetch(:batches).pluck(:organization_id).uniq
+      assert_equal own.map(&:ai_audio_job_id), group.fetch(:batches).pluck(:job_id)
+      claimed = AiAuditEvent.where(event: "claimed", audio_job_id: own.map(&:ai_audio_job_id)).map(&:details)
+      assert_equal [ group.fetch(:dispatch_id) ], claimed.pluck("dispatch_id").uniq
+      assert_equal [ 2 ], claimed.pluck("dispatch_size").uniq
+      assert_equal [ 4_250 ], claimed.pluck("dispatch_audio_ms").uniq
+
+      # The organization whose last request started longest ago goes first,
+      # then the member of the served organization who has not been served.
+      assert_equal [ other.id ], scheduler.claim_group.fetch(:batches).pluck(:id)
+      assert_equal [ colleague.id ], scheduler.claim_group.fetch(:batches).pluck(:id)
+      assert_nil scheduler.claim_group
+
+      # Each batch is still reported on its own, with the shared request noted.
+      group.fetch(:batches).each_with_index do |lease, index|
+        scheduler.permit(lease.fetch(:id), lease.fetch(:lease_token))
+        parts = lease.fetch(:parts).map do |part|
+          part.slice("segment_id", "source_start_ms").merge("text" => "東京", "silence" => false,
+            "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ])
+        end
+        scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), { "parts" => parts,
+          "request_count" => index.zero? ? 1 : 0, "dispatch_id" => group.fetch(:dispatch_id), "dispatch_size" => 2 })
+      end
+      assert_equal %w[completed completed], own.map { |batch| batch.reload.state }
+      completed = AiAuditEvent.where(event: "completed", audio_job_id: own.map(&:ai_audio_job_id)).map(&:details)
+      assert_equal [ [ group.fetch(:dispatch_id), 2 ] ], completed.map { |details| details.values_at("dispatch_id", "dispatch_size") }.uniq
+      assert_equal [ 0, 1 ], completed.pluck("request_count").sort
+    end
+  end
+
+  test "新しいバッチは同行を待つ時間窓の後に1件でも送り、上限を超える分は次の送信に回す" do
+    scheduler = AiMaterials::BatchTranscription.new
+    first = enqueue_dispatch_batch!(scheduler)
+    # Waiting for companions, but never longer than the window.
+    assert_nil scheduler.claim_group
+    travel (AiMaterials::BatchTranscription::DISPATCH_WINDOW_MS / 1000.0).seconds + 1.second do
+      assert_equal [ first.id ], scheduler.claim_group.fetch(:batches).pluck(:id)
+    end
+
+    batches = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    with_dispatch_env("MITSUBACHI_AI_DISPATCH_MAX_BATCHES" => "2") do
+      travel (AiMaterials::BatchTranscription::DISPATCH_WINDOW_MS / 1000.0).seconds + 1.second do
+        assert_equal batches.first(2).map(&:id), scheduler.claim_group.fetch(:batches).pluck(:id)
+        assert_equal [ batches.last.id ], scheduler.claim_group.fetch(:batches).pluck(:id)
+      end
+    end
+
+    # Audio that would make one request longer than the provider accepts is sent apart.
+    long = 2.times.map { enqueue_dispatch_batch!(scheduler, ranges: [ [ 0, 3_000 ] ]) }
+    with_dispatch_env("MITSUBACHI_GEMINI_TRANSCRIBE_BATCH_MS" => "5000") do
+      travel (AiMaterials::BatchTranscription::DISPATCH_WINDOW_MS / 1000.0).seconds + 1.second do
+        assert_equal [ long.first.id ], scheduler.claim_group.fetch(:batches).pluck(:id)
+        assert_equal [ long.last.id ], scheduler.claim_group.fetch(:batches).pluck(:id)
+      end
+    end
+  end
+
+  test "利用枠の回復を待っていたバッチは回復時刻にまとめて送り、待機中の時刻より前には送らない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batches = 2.times.map { enqueue_dispatch_batch!(scheduler) }
+    retry_at = 1.minute.from_now
+    travel (AiMaterials::BatchTranscription::DISPATCH_WINDOW_MS / 1000.0).seconds + 1.second do
+      group = scheduler.claim_group
+      assert_equal batches.map(&:id), group.fetch(:batches).pluck(:id)
+      group.fetch(:batches).each do |lease|
+        scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), { "reason" => "provider_rpm_limit", "quota" => true,
+          "retryable" => true, "retry_at" => retry_at.iso8601, "dispatch_id" => group.fetch(:dispatch_id), "dispatch_size" => 2 })
+      end
+      assert_equal %w[quota_waiting quota_waiting], batches.map { |batch| batch.reload.state }
+      assert_equal [ 0, 0 ], batches.map(&:attempts)
+      assert_nil scheduler.claim_group
+    end
+    travel_to retry_at + 1.second do
+      regrouped = scheduler.claim_group
+      assert_equal batches.map(&:id), regrouped.fetch(:batches).pluck(:id)
+      assert_equal [ 1, 1 ], regrouped.fetch(:batches).pluck(:attempt)
+    end
+  end
+
   test "Geminiが応答した後の不完全な結果は同じ音声を分割も再送もせずに終了する" do
     scheduler = AiMaterials::BatchTranscription.new
     job, = enqueue_two_part_batch!(scheduler)
