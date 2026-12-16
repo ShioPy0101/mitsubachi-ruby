@@ -137,6 +137,16 @@ module AiMaterials
       analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: nil))
       AnalysisLog.record(analysis, "queued", operation, reservation_id: reservation.id,
         audio_ms: reservation.audio_ms, request_count: reservation.request_count)
+    rescue UsageBudget::Limit => error
+      raise unless error.recoverable?
+
+      # The organization's allocation recovers when its period ends. The work
+      # waits until then, like a provider quota wait; it is reserved when it
+      # runs. A switched-off or too small allocation still refuses.
+      analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: "quota_waiting",
+        available_at: error.recovers_at))
+      AnalysisLog.record(analysis, "quota_waiting", operation, reason: "analysis_limit",
+        retry_at: error.recovers_at.utc.iso8601, **error.details)
     end
 
     def with_analysis(segment)
