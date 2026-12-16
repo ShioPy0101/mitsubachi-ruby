@@ -86,6 +86,59 @@ module AiMaterials
       usage.update!(admitted_at: now)
     end
 
+    # Admits several groups of analyses under one accounting lock, reading
+    # each organization's use once. A group (the analyses one request needs)
+    # is admitted whole or refused whole. Analyses without a reservation get
+    # one; reservations not yet admitted are admitted. Returns the refusals
+    # by group key. Each group: { key:, job:, analyses:, reserved: }.
+    def admit_groups!(groups, operation)
+      return {} if groups.empty?
+
+      lock_accounting!
+      now = Time.current.utc
+      attribute = operation == "transcription" ? :audio_ms : :request_count
+      prefix, suffix = operation == "transcription" ? [ "cloud_audio", "ms" ] : [ "summary", "requests" ]
+      refusals = {}
+      created = []
+      admitted = []
+      groups.group_by { |group| group.fetch(:job).organization_id }.each_value do |list|
+        organization = list.first.fetch(:job).organization
+        limits = self.class.limits(organization.ai_material_tenant_setting)
+        accounted = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES, organization: organization, operation: operation)
+        periods = { daily: now.beginning_of_day, monthly: now.beginning_of_month }
+        used = periods.transform_values { |start| accounted.where("COALESCE(admitted_at, created_at) >= ?", start).sum(attribute) }
+        list.each do |group|
+          reserved = group.fetch(:reserved).reject(&:admitted_at?)
+          reserved_ids = group.fetch(:reserved).map(&:ai_audio_analysis_id)
+          charges = group.fetch(:analyses).reject { |analysis| reserved_ids.include?(analysis.id) }
+            .map { |analysis| [ analysis, estimate(analysis, operation) ] }
+          # A reservation from an earlier day counts again in the period it is admitted.
+          requested = charges.sum { |_, charge| charge.fetch(attribute) } +
+            reserved.sum { |usage| usage.created_at.utc.to_date == now.to_date ? 0 : usage.public_send(attribute) }
+          period = periods.keys.find do |key|
+            used.fetch(key) + requested > limits.fetch("#{prefix}_#{key}_#{suffix}")
+          end
+          if period
+            refusals[group.fetch(:key)] = Limit.new(scope: :organization, period: period, attribute: attribute,
+              maximum: limits.fetch("#{prefix}_#{period}_#{suffix}"), used: used.fetch(period), requested: requested)
+            next
+          end
+
+          used.transform_values! { |value| value + requested }
+          job = group.fetch(:job)
+          charges.each do |analysis, charge|
+            created << charge.merge(ai_audio_analysis_id: analysis.id, operation: operation, state: "reserved",
+              organization_id: job.organization_id, organization_membership_id: job.organization_membership_id,
+              admitted_at: now, created_at: now, updated_at: now)
+          end
+          admitted.concat(reserved.map(&:id))
+        end
+      end
+      AiAudioAnalysisUsage.insert_all!(created) if created.any?
+      AiAudioAnalysisUsage.where(id: admitted).update_all(admitted_at: now, updated_at: now) if admitted.any?
+      refusals
+    end
+
     def self.cloud_cost(duration)
       (duration * 520).fdiv(60_000).ceil
     end

@@ -6,6 +6,9 @@ module AiMaterials
     MAX_ATTEMPTS = 3
     MAX_PART_TEXT = 96_000
     LEASE = 15.minutes
+    # Bulk leases are bounded so one call stays short and its row locks brief.
+    MAX_LEASE = 100
+    LEASE_ORDERS = %w[fair fifo].freeze
 
     class Unavailable < StandardError; end
     class InvalidResult < StandardError; end
@@ -32,28 +35,106 @@ module AiMaterials
           batch = ready_batches(now).order(:available_at, :id).lock("FOR UPDATE SKIP LOCKED").first
           next :empty unless batch
 
-          if batch.attempts >= MAX_ATTEMPTS
-            finish_failure!(batch, "lease_expired", retryable: true)
-            next
-          end
-          begin
-            inputs = inputs_for(batch)
-          rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
-            finish_failure!(batch, "source_unavailable", retryable: false)
-            next
-          end
-
-          waited = batch.quota_wait_started_at ? ((now - batch.quota_wait_started_at) * 1000).round : 0
-          batch.update!(state: "running", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now,
-            attempts: batch.attempts + 1, quota_wait_ms: batch.quota_wait_ms + waited, quota_wait_started_at: nil)
-          audit(batch, "claimed")
-          { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
-            lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, parts: inputs }
+          lease!(batch, now)&.tap { audit(batch, "claimed") }
         end
         return if data == :empty
         return data if data
       end
       nil
+    end
+
+    # Leases up to limit ready batches with a few statements, whatever the
+    # count. The Go worker decides how to group, order and send them; this
+    # only keeps one owner from taking every lease (per_owner) and, with
+    # "fair", starts with the organization and then the member served longest
+    # ago. Each batch names its organization and member, and keeps its own
+    # lease, attempts and outcome.
+    def lease(limit:, per_owner:, order: "fair")
+      unless [ limit, per_owner ].all? { |value| value.is_a?(Integer) && value.between?(1, MAX_LEASE) } && LEASE_ORDERS.include?(order)
+        raise InvalidResult
+      end
+
+      now = Time.current
+      AiAudioTranscriptionBatch.transaction do
+        ids = lease_candidates(now, limit, per_owner, order)
+        next [] if ids.empty?
+
+        locked = ready_batches(now).where(id: ids).lock("FOR UPDATE OF ai_audio_transcription_batches SKIP LOCKED")
+          .includes(ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
+        lease_all!(ids.filter_map { |id| locked[id] }, now)
+      end
+    end
+
+    # Permits leased batches in one transaction, checking each organization's
+    # allocation once instead of once per segment. A batch is admitted whole
+    # or not at all. Answers one entry per requested batch: permitted;
+    # unavailable when the lease or the source is gone (nothing to report);
+    # or rejected when the allocation refuses it (the batch is finished).
+    def permit_all(leases)
+      requested = lease_entries(leases)
+      AiAudioTranscriptionBatch.transaction do
+        batches = AiAudioTranscriptionBatch.where(id: requested.keys).order(:id).lock
+          .includes(ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
+        answers = {}
+        live = requested.filter_map do |id, token|
+          batch = batches[id]
+          next batch if batch && leased?(batch, token)
+
+          answers[id] = { id: id, status: "unavailable" }
+          nil
+        end
+        inputs = inputs_for_all(live)
+        live, gone = live.partition { |batch| inputs[batch.id] }
+        gone.each { |batch| answers[batch.id] = { id: batch.id, status: "unavailable" } }
+        segments = live.flat_map { |batch| segment_ids(batch) }.uniq
+        analyses = AiAudioAnalysis.where(ai_audio_segment_id: segments).order(:id).lock
+          .includes(ai_audio_segment: :ai_audio_job).index_by(&:ai_audio_segment_id)
+        usages = AiAudioAnalysisUsage.where(ai_audio_analysis_id: analyses.values.map(&:id), operation: "transcription", model: MODEL)
+          .group_by(&:ai_audio_analysis_id)
+        groups = live.map do |batch|
+          members = segment_ids(batch).map { |id| analyses.fetch(id) }
+          { key: batch.id, job: batch.ai_audio_job, analyses: members.reject { |analysis| usages.fetch(analysis.id, []).any? { |usage| usage.state == "consumed" } },
+            reserved: members.flat_map { |analysis| usages.fetch(analysis.id, []).select { |usage| usage.state == "reserved" } } }
+        end
+        refusals = UsageBudget.new.admit_groups!(groups, "transcription")
+        live.each do |batch|
+          if (limit = refusals[batch.id])
+            finish_failure!(batch, "analysis_limit", retryable: true, **limit.details)
+            answers[batch.id] = { id: batch.id, status: "rejected", reason: "analysis_limit" }
+          else
+            answers[batch.id] = { id: batch.id, status: "permitted" }
+          end
+        end
+        requested.keys.map { |id| answers.fetch(id) }
+      end
+    end
+
+    # Reports several leased batches. Each report commits on its own, so one
+    # that no longer holds its lease does not undo the others. An outcome is
+    # completed (with the result), failed (with the failure, as #fail), or
+    # released: the worker gives the lease back unused, without an attempt.
+    def report_all(reports)
+      raise InvalidResult unless reports.is_a?(Array) && reports.length.between?(1, MAX_LEASE)
+      reports.each do |report|
+        unless report.is_a?(Hash) && report["id"].is_a?(Integer) && report["lease_token"].is_a?(String) &&
+            %w[completed failed released].include?(report["outcome"]) && (report["outcome"] == "released" || report["payload"].is_a?(Hash))
+          raise InvalidResult
+        end
+      end
+
+      reports.map do |report|
+        id, token, outcome, payload = report.values_at("id", "lease_token", "outcome", "payload")
+        case outcome
+        when "completed" then complete(id, token, payload)
+        when "failed" then fail(id, token, payload)
+        else release(id, token)
+        end
+        { id: id, status: "saved" }
+      rescue Unavailable, ActiveRecord::RecordNotFound
+        { id: id, status: "unavailable" }
+      rescue InvalidResult
+        { id: id, status: "invalid" }
+      end
     end
 
     def permit(id, token)
@@ -73,11 +154,12 @@ module AiMaterials
 
     def complete(id, token, payload)
       with_lease(id, token, lock_job: true, allow_completed: true) do |batch|
-        inputs_for(batch)
+        analyses = analyses_for(batch)
+        verify_sources!(batch, analyses)
         results = validate_results!(batch, payload["parts"])
         batch.update!(state: "completed", results: results, lease_token: nil, lease_expires_at: nil)
         related = batch.ai_audio_job.ai_audio_transcription_batches.order(:position).to_a
-        analyses_for(batch).sort_by(&:id).each do |analysis|
+        analyses.sort_by(&:id).each do |analysis|
           analysis.with_lock { save_segment!(analysis, related) }
         end
         audit(batch, "completed", **metrics(payload))
@@ -144,6 +226,168 @@ module AiMaterials
 
     private
 
+    def release(id, token)
+      with_lease(id, token) do |batch|
+        batch.update!(state: "queued", available_at: Time.current, lease_token: nil, lease_expires_at: nil,
+          attempts: [ batch.attempts - 1, 0 ].max)
+        audit(batch, "released")
+      end
+    end
+
+    def lease_entries(leases)
+      raise InvalidResult unless leases.is_a?(Array) && leases.length.between?(1, MAX_LEASE)
+
+      leases.to_h do |lease|
+        raise InvalidResult unless lease.is_a?(Hash) && lease["id"].is_a?(Integer) && lease["lease_token"].is_a?(String)
+
+        [ lease["id"], lease["lease_token"] ]
+      end
+    end
+
+    def leased?(batch, token)
+      batch.state == "running" && batch.lease_expires_at&.future? && batch.lease_token.present? &&
+        ActiveSupport::SecurityUtils.secure_compare(batch.lease_token, token)
+    end
+
+    # Ids of the batches to lease, in the order to lease them.
+    def lease_candidates(now, limit, per_owner, order)
+      connection = AiAudioTranscriptionBatch.connection
+      ready = ready_batches(now).select(
+        "ai_audio_transcription_batches.id, ai_audio_transcription_batches.available_at, " \
+        "ai_audio_jobs.organization_id AS organization_id, ai_audio_jobs.organization_membership_id AS membership_id, " \
+        "row_number() OVER (PARTITION BY ai_audio_jobs.organization_id, ai_audio_jobs.organization_membership_id " \
+        "ORDER BY ai_audio_transcription_batches.available_at, ai_audio_transcription_batches.id) AS owner_rank"
+      ).to_sql
+      sql = if order == "fifo"
+        <<~SQL
+          SELECT id FROM (#{ready}) AS ready WHERE owner_rank <= $1
+          ORDER BY available_at, id LIMIT $2
+        SQL
+      else
+        # Only recent turns matter, which keeps the look-up on the index.
+        <<~SQL
+          WITH ready AS (#{ready}),
+          served AS (
+            SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
+            FROM ai_audio_transcription_batches AS batch
+            JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
+            WHERE batch.claimed_at > $3
+              AND job.organization_id IN (SELECT organization_id FROM ready)
+            GROUP BY 1, 2
+          ),
+          organizations AS (SELECT organization_id, max(served_at) AS served_at FROM served GROUP BY 1)
+          SELECT ready.id FROM ready
+          LEFT JOIN organizations USING (organization_id)
+          LEFT JOIN served USING (organization_id, membership_id)
+          WHERE ready.owner_rank <= $1
+          ORDER BY organizations.served_at NULLS FIRST, served.served_at NULLS FIRST, ready.available_at, ready.id
+          LIMIT $2
+        SQL
+      end
+      binds = [ bind("per_owner", per_owner, ActiveModel::Type::Integer.new), bind("limit", limit, ActiveModel::Type::Integer.new) ]
+      binds << bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new) unless order == "fifo"
+      connection.select_values(sql, "AI transcription lease candidates", binds).map(&:to_i)
+    end
+
+    def bind(name, value, type)
+      ActiveRecord::Relation::QueryAttribute.new(name, value, type)
+    end
+
+    # Leases the locked batches in one statement and audits them in another.
+    def lease_all!(batches, now)
+      exhausted, batches = batches.partition { |batch| batch.attempts >= MAX_ATTEMPTS }
+      exhausted.each { |batch| finish_failure!(batch, "lease_expired", retryable: true) }
+      inputs = inputs_for_all(batches)
+      unavailable, batches = batches.partition { |batch| inputs[batch.id].nil? }
+      unavailable.each { |batch| finish_failure!(batch, "source_unavailable", retryable: false) }
+      return [] if batches.empty?
+
+      tokens = batches.to_h { |batch| [ batch.id, SecureRandom.uuid ] }
+      connection = AiAudioTranscriptionBatch.connection
+      time = ActiveRecord::Type::DateTime.new
+      binds = [ bind("now", now, time), bind("lease_expires_at", now + LEASE, time),
+        bind("ids", "{#{tokens.keys.join(",")}}", ActiveModel::Type::String.new),
+        bind("tokens", "{#{tokens.values.join(",")}}", ActiveModel::Type::String.new) ]
+      rows = connection.select_rows(<<~SQL, "AI transcription lease", binds).to_h { |id, attempts, waited| [ id.to_i, [ attempts.to_i, waited.to_i ] ] }
+        UPDATE ai_audio_transcription_batches AS batch
+        SET state = 'running', lease_token = lease.token, lease_expires_at = $2,
+            attempts = batch.attempts + 1, claimed_at = $1, updated_at = $1,
+            quota_wait_ms = batch.quota_wait_ms + COALESCE(GREATEST(0, ROUND(EXTRACT(EPOCH FROM
+              ($1::timestamp - batch.quota_wait_started_at)) * 1000))::bigint, 0),
+            quota_wait_started_at = NULL
+        FROM unnest($3::bigint[], $4::uuid[]) AS lease(id, token)
+        WHERE batch.id = lease.id
+        RETURNING batch.id, batch.attempts, batch.quota_wait_ms
+      SQL
+      events = batches.map do |batch|
+        attempts, waited = rows.fetch(batch.id)
+        job = batch.ai_audio_job
+        details = { provider: job.cloud_transcription_provider, batch_id: batch.id, segment_count: segment_ids(batch).size,
+          audio_ms: batch.duration_ms, retry_count: [ attempts - 1, 0 ].max, quota_wait_ms: waited }
+        Rails.logger.info({ event: "audio_batch.claimed", organization_id: job.organization_id, audio_job_id: job.id, **details }.to_json)
+        { organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id, audio_job_id: job.id,
+          event: "claimed", operation: "transcription", details: details, created_at: now }
+      end
+      AiAuditEvent.insert_all!(events)
+      batches.map do |batch|
+        job = batch.ai_audio_job
+        { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
+          lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
+          parts: inputs.fetch(batch.id) }
+      end
+    end
+
+    # Source parts of each batch, or nil for a batch that may not run. Loads
+    # segments, analyses and files for all the batches at once.
+    def inputs_for_all(batches)
+      eligible = batches.map(&:ai_audio_job).uniq.to_h { |job| [ job.id, eligible?(job) ] }
+      ids = batches.flat_map { |batch| segment_ids(batch) }.uniq
+      segments = AiAudioSegment.where(id: ids).index_by(&:id)
+      analyses = AiAudioAnalysis.where(ai_audio_segment_id: ids).index_by(&:ai_audio_segment_id)
+      # Only files of the batches' own organizations; each part is checked
+      # against its job's organization again below.
+      items = DriveItem.active.where(organization_id: batches.map { |batch| batch.ai_audio_job.organization_id }.uniq,
+        id: segments.values.map(&:drive_item_id).uniq).index_by(&:id)
+      paths = {}
+      batches.to_h do |batch|
+        job = batch.ai_audio_job
+        parts = batch.parts.map do |part|
+          segment = segments[part.fetch("segment_id")]
+          item = segment && items[segment.drive_item_id]
+          unless eligible.fetch(job.id) && segment&.ai_audio_job_id == job.id && item&.organization_id == job.organization_id &&
+              analyses[segment.id]&.source_sha256 == item.file_hash
+            raise Unavailable
+          end
+
+          part.merge("source_path" => paths[item.id] ||= AudioSource.path!(item))
+        end
+        [ batch.id, parts ]
+      rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
+        [ batch.id, nil ]
+      end
+    end
+
+    # Returns the claim payload, or nil when the batch was finished instead.
+    def lease!(batch, now)
+      if batch.attempts >= MAX_ATTEMPTS
+        finish_failure!(batch, "lease_expired", retryable: true)
+        return
+      end
+      begin
+        inputs = inputs_for(batch)
+      rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
+        finish_failure!(batch, "source_unavailable", retryable: false)
+        return
+      end
+
+      waited = batch.quota_wait_started_at ? ((now - batch.quota_wait_started_at) * 1000).round : 0
+      batch.update!(state: "running", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now,
+        attempts: batch.attempts + 1, quota_wait_ms: batch.quota_wait_ms + waited, quota_wait_started_at: nil,
+        claimed_at: now)
+      { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
+        lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, parts: inputs }
+    end
+
     def repack!(batch, maximum, now, attempts:, **details)
       first, *remaining = TranscriptionBatchPlan.repack(batch.parts, maximum)
       previous_retry_count = [ batch.attempts - 1, 0 ].max
@@ -199,6 +443,21 @@ module AiMaterials
         [ segment.id, AudioSource.path!(item) ]
       end
       batch.parts.map { |part| part.merge("source_path" => paths.fetch(part.fetch("segment_id"))) }
+    end
+
+    # Results are saved only while the job may still run and every source is
+    # the version that was sent. The files themselves are not read again.
+    def verify_sources!(batch, analyses)
+      job = batch.ai_audio_job
+      raise Unavailable unless eligible?(job)
+
+      segments = job.ai_audio_segments.where(id: segment_ids(batch)).to_a
+      items = job.organization.drive_items.active.where(id: segments.map(&:drive_item_id)).index_by(&:id)
+      by_segment = analyses.index_by(&:ai_audio_segment_id)
+      unless segments.size == segment_ids(batch).size &&
+          segments.all? { |segment| by_segment[segment.id]&.source_sha256.present? && by_segment[segment.id].source_sha256 == items[segment.drive_item_id]&.file_hash }
+        raise Unavailable
+      end
     end
 
     def with_lease(id, token, lock_job: false, allow_completed: false)
@@ -298,7 +557,9 @@ module AiMaterials
       if request_id.is_a?(String) && request_id.match?(/\A[0-9a-f-]{36}\z/i)
         metrics[:gateway_request_id] = request_id
       end
-      %w[estimated_input_tokens input_tokens output_tokens request_count elapsed_ms].each_with_object(metrics) do |key, data|
+      dispatch = payload["dispatch_id"]
+      metrics[:dispatch_id] = dispatch if dispatch.is_a?(String) && dispatch.match?(/\A[0-9a-f-]{36}\z/i)
+      %w[estimated_input_tokens input_tokens output_tokens request_count elapsed_ms dispatch_size].each_with_object(metrics) do |key, data|
         value = payload[key]
         data[key.to_sym] = value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
       end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_15_000100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_16_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -110,6 +110,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_000100) do
     t.bigint "ai_audio_job_id", null: false
     t.integer "attempts", default: 0, null: false
     t.datetime "available_at", null: false
+    t.datetime "claimed_at"
     t.datetime "created_at", null: false
     t.integer "duration_ms", null: false
     t.datetime "lease_expires_at"
@@ -122,6 +123,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_000100) do
     t.boolean "retryable", default: true, null: false
     t.string "state", default: "queued", null: false
     t.datetime "updated_at", null: false
+    t.index [ "claimed_at" ], name: "idx_audio_transcription_batch_claimed_at"
     t.index [ "ai_audio_job_id", "position" ], name: "idx_audio_transcription_batch_position", unique: true
     t.index [ "state", "available_at" ], name: "idx_audio_transcription_batch_ready"
     t.check_constraint '"position" > 0 AND duration_ms > 0 AND duration_ms < 3600000 AND attempts >= 0 AND quota_wait_ms >= 0', name: "ai_audio_transcription_batch_bounds"

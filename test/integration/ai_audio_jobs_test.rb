@@ -172,6 +172,121 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     [ job, segments ]
   end
 
+  def enqueue_dispatch_batch!(scheduler, organization: @organization, membership: @membership, ranges: [ [ 0, 2_000 ] ])
+    setting = organization.ai_material_tenant_setting || organization.build_ai_material_tenant_setting
+    setting.update!(processing_options: { "enabled" => true, "transcription" => "cloud" })
+    source = create_audio!(organization: organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    job = AiAudioJob.create!(organization: organization, organization_membership: membership,
+      source: source, submission_id: SecureRandom.uuid, state: "completed", cloud_transcription_provider: "gemini_transcribe",
+      processing_options: { "transcription" => "cloud", "gemini" => false })
+    segments = ranges.map.with_index(1) do |(start_ms, end_ms), position|
+      job.ai_audio_segments.create!(drive_item: source, position: position, start_ms: start_ms, end_ms: end_ms)
+    end
+    scheduler.enqueue!(job, segments)
+    job.ai_audio_transcription_batches.sole
+  end
+
+  def second_member!(organization)
+    user = User.create!(email: "dispatch-#{SecureRandom.hex(4)}@example.test", password: SecureRandom.base58(24))
+    OrganizationMembership.create!(user: user, organization: organization, role: "member", status: "active", joined_at: Time.current)
+  end
+
+  def internal_bulk(action, body)
+    rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+    internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+    internal.post("/internal/ai/v1/transcription_batches/#{action}", body.to_json, { "CONTENT_TYPE" => "application/json" })
+    assert_equal 200, internal.last_response.status, internal.last_response.body
+    JSON.parse(internal.last_response.body).fetch("data")
+  end
+
+  def batch_result(lease)
+    parts = lease.fetch("parts").map do |part|
+      part.slice("segment_id", "source_start_ms").merge("text" => "東京", "silence" => false,
+        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ])
+    end
+    { "parts" => parts }
+  end
+
+  test "一括取得は持ち主ごとの件数を抑え、前回の送信から最も時間が経った組織とメンバーから貸し出す" do
+    scheduler = AiMaterials::BatchTranscription.new
+    own = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    colleague = enqueue_dispatch_batch!(scheduler, membership: second_member!(@organization))
+    other_organization = organizations(:two)
+    other_membership = users(:two).active_membership_for(other_organization)
+    other = enqueue_dispatch_batch!(scheduler, organization: other_organization, membership: other_membership)
+    # The organization was served a minute ago; the other one never.
+    AiAudioTranscriptionBatch.where(id: own.first.id).update_all(claimed_at: 1.minute.ago)
+
+    leases = internal_bulk("lease", limit: 3, per_owner: 2)
+    assert_equal [ other.id, colleague.id, own.first.id ], leases.pluck("id")
+    assert_equal [ other_organization.id, @organization.id, @organization.id ], leases.pluck("organization_id")
+    assert_equal [ other_membership.id, colleague.ai_audio_job.organization_membership_id, @membership.id ], leases.pluck("membership_id")
+    assert(leases.all? { |lease| lease.fetch("attempt") == 1 && lease.fetch("parts").all? { |part| part["source_path"].present? } })
+    assert_equal 3, AiAuditEvent.where(event: "claimed", audio_job_id: leases.pluck("job_id")).count
+
+    # One owner never takes more than per_owner leases in one call.
+    assert_equal [ own.second.id ], internal_bulk("lease", limit: 10, per_owner: 1).pluck("id")
+    assert_equal [ own.third.id ], internal_bulk("lease", limit: 10, per_owner: 1).pluck("id")
+    assert_empty internal_bulk("lease", limit: 10, per_owner: 1)
+    assert_equal "running", own.second.reload.state
+
+    fresh = 2.times.map { enqueue_dispatch_batch!(scheduler) }
+    assert_equal fresh.map(&:id), scheduler.lease(limit: 5, per_owner: 5, order: "fifo").pluck(:id)
+    assert_raises(AiMaterials::BatchTranscription::InvalidResult) { scheduler.lease(limit: 0, per_owner: 1) }
+  end
+
+  test "一括の許可確認は組織の配分を1回だけ確認し、配分を超えるバッチだけを終了する" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batches = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    unleased = enqueue_dispatch_batch!(scheduler)
+    leases = scheduler.lease(limit: 3, per_owner: 5).map(&:stringify_keys)
+    # Two batches of 2 seconds fit; the third does not.
+    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 4_500)
+    answers = internal_bulk("permit", batches: leases.map { |lease| lease.slice("id", "lease_token") } +
+      [ { "id" => unleased.id, "lease_token" => SecureRandom.uuid } ])
+    assert_equal [ %w[permitted permitted rejected], "unavailable" ], [ answers.first(3).pluck("status"), answers.last.fetch("status") ]
+    usages = AiAudioAnalysisUsage.where(organization: @organization, operation: "transcription")
+    assert_equal 2, usages.count
+    assert(usages.all? { |usage| usage.state == "reserved" && usage.admitted_at.present? })
+    assert_equal %w[running running failed], batches.map { |batch| batch.reload.state }
+    assert_equal "analysis_limit", AiAuditEvent.where(event: "failed", audio_job_id: batches.third.ai_audio_job_id).sole.details.fetch("reason")
+
+    # Permitting again does not reserve twice.
+    assert_equal %w[permitted permitted], internal_bulk("permit", batches: leases.first(2).map { |lease| lease.slice("id", "lease_token") }).pluck("status")
+    assert_equal 2, usages.count
+  end
+
+  test "一括報告はバッチごとに保存し、利用枠待ちは回復時刻まで貸し出さず、返却は試行回数を使わない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batches = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    leases = scheduler.lease(limit: 5, per_owner: 5).map(&:stringify_keys)
+    scheduler.permit_all(leases.map { |lease| lease.slice("id", "lease_token") })
+    retry_at = 1.minute.from_now
+    dispatch = SecureRandom.uuid
+    answers = internal_bulk("report", reports: [
+      { "id" => leases[0]["id"], "lease_token" => leases[0]["lease_token"], "outcome" => "completed",
+        "payload" => batch_result(leases[0]).merge("request_count" => 1, "dispatch_id" => dispatch, "dispatch_size" => 2) },
+      { "id" => leases[1]["id"], "lease_token" => leases[1]["lease_token"], "outcome" => "failed",
+        "payload" => { "reason" => "quota_rpm", "quota" => true, "retryable" => true, "retry_at" => retry_at.iso8601 } },
+      { "id" => leases[2]["id"], "lease_token" => leases[2]["lease_token"], "outcome" => "released" },
+      { "id" => leases[2]["id"], "lease_token" => leases[2]["lease_token"], "outcome" => "completed", "payload" => batch_result(leases[2]) }
+    ])
+    assert_equal %w[saved saved saved unavailable], answers.pluck("status")
+    assert_equal %w[completed quota_waiting queued], batches.map { |batch| batch.reload.state }
+    assert_equal [ 1, 0, 0 ], batches.map(&:attempts)
+    completed = AiAuditEvent.where(event: "completed", audio_job_id: batches.first.ai_audio_job_id).sole.details
+    assert_equal [ dispatch, 2, 1 ], completed.values_at("dispatch_id", "dispatch_size", "request_count")
+
+    # The released batch is leased again at once; the waiting one only after recovery.
+    assert_equal [ batches.third.id ], scheduler.lease(limit: 5, per_owner: 5).pluck(:id)
+    travel_to retry_at + 1.second do
+      again = scheduler.lease(limit: 5, per_owner: 5)
+      assert_equal [ batches.second.id ], again.pluck(:id)
+      assert_equal [ 1 ], again.pluck(:attempt)
+    end
+  end
+
   test "Geminiが応答した後の不完全な結果は同じ音声を分割も再送もせずに終了する" do
     scheduler = AiMaterials::BatchTranscription.new
     job, = enqueue_two_part_batch!(scheduler)
