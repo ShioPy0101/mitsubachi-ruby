@@ -498,13 +498,16 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal segments, job[:segments]
     worker.permit(id: job[:id], token: job[:lease_token])
     worker.complete(id: job[:id], token: job[:lease_token], result: {
-      "summary" => "東京への案内", "model" => "mock", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
-      "keywords" => [ "東京" ], "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
+      # The model the Gateway chose from its pool, and a summary longer than
+      # the old 4,000-character limit, are stored as answered.
+      "summary" => "東京への案内" + "。" * 5000, "model" => "gemini-3.5-flash-lite", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
+      "keywords" => [ "東京" ] + Array.new(40) { |i| "語#{i}" }, "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
       "correction_status" => "applied", "estimated_cost_micro_usd" => 200_000
     })
     get endpoint
     assert_response :ok
-    assert_equal "東京への案内", response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal "東京への案内" + "。" * 5000, response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal "gemini-3.5-flash-lite", segment.ai_audio_analysis.reload.summary_model
     assert_equal "次は東京です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
     assert_equal "次は東経です", response.parsed_body.dig("data", 0, "analysis", "transcription")
     assert_equal item.id, response.parsed_body.dig("data", 0, "drive_item_id")
@@ -918,9 +921,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ "新得到着です。", "新得駅から発車します。" ], input.fetch(:items).pluck(:corrected)
     assert_equal "002_発車案内.mp3", input.fetch(:items).last.fetch(:filename)
     assert_equal "発車案内", input.fetch(:items).last.fetch(:proposed_filename)
-    plan = { folder_title: "../outside", items: [
-      { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" },
-      { id: second.id, title: nil, text: nil }
+    # A plan that does not cover every material cannot be applied (the
+    # worker always sends one); nothing changes.
+    plan = { folder_title: "新得", items: [
+      { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" }
     ] }
     save_plan = -> {
       connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
@@ -938,6 +942,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     assert_equal "waiting", response.parsed_body.dig("data", "collection_review", "state")
 
+    plan[:items] << { id: second.id, title: nil, text: nil }
     plan[:folder_title] = "新得 駅放送"
     plan[:destination_id] = candidate.id
     save_plan.call

@@ -4,7 +4,6 @@ module AiMaterials
     # The Go worker decides whether a failure is retried and when. This ceiling
     # matches its limit and also stops batches whose worker never reports back.
     MAX_ATTEMPTS = 3
-    MAX_PART_TEXT = 96_000
     LEASE = 15.minutes
     # Bulk leases are bounded so one call stays short and its row locks brief.
     MAX_LEASE = 100
@@ -485,16 +484,16 @@ module AiMaterials
         raise InvalidResult unless result.is_a?(Hash) && result.slice("segment_id", "source_start_ms") == part.slice("segment_id", "source_start_ms")
 
         text, silence, language, timestamps = result.values_at("text", "silence", "language", "timestamps")
-        unless text.is_a?(String) && text.length <= MAX_PART_TEXT &&
+        unless text.is_a?(String) &&
             [ true, false ].include?(silence) && silence == text.blank? &&
             (language.nil? || (language.is_a?(String) && language.match?(/\A[a-zA-Z0-9-]{1,32}\z/)))
           raise InvalidResult
         end
         duration = part.fetch("source_end_ms") - part.fetch("source_start_ms")
-        TranscriptionSegments.validate!(timestamps, duration)
+        timestamps = TranscriptionSegments.validate!(timestamps, duration)
         raise InvalidResult if !silence && timestamps.blank?
 
-        result.slice("segment_id", "source_start_ms", "text", "silence", "language", "timestamps")
+        result.slice("segment_id", "source_start_ms", "text", "silence", "language").merge("timestamps" => timestamps)
       end
     rescue TranscriptionSegments::Invalid
       raise InvalidResult
@@ -528,14 +527,7 @@ module AiMaterials
         language: parts.filter_map { |part| part["language"] }.first, transcription_segments: timestamps,
         transcribed_at: Time.current, error_code: nil)
       analysis.ai_audio_analysis_usages.where(operation: "transcription", model: MODEL, state: "reserved").update_all(state: "consumed")
-      if analysis.correction_requested && text.length > SegmentAnalyses::MAX_TEXT
-        # Keep the complete transcription even when the existing correction API
-        # cannot accept a transcript of this length.
-        analysis.update!(summary_state: "failed", correction_requested: false, error_code: "transcription_limit")
-        AnalysisLog.record(analysis, "failed", "summary", reason: "transcription_limit")
-      else
-        SegmentAnalyses.new.enqueue_requested_summary!(analysis)
-      end
+      SegmentAnalyses.new.enqueue_requested_summary!(analysis)
     end
 
     def finish_failure!(batch, reason, retryable:, **details)
@@ -568,6 +560,8 @@ module AiMaterials
     def failure_details(payload, code)
       source = payload["failure_source"]
       details = { failure_code: code, failure_source: %w[gateway gemini].include?(source) ? source : "mitsubachi" }
+      klass = payload["failure_class"]
+      details[:failure_class] = klass if AnalysisWorker::FAILURE_CLASSES.include?(klass)
       %w[gateway_status provider_status].each do |key|
         value = payload[key]
         details[key.to_sym] = value if value.is_a?(Integer) && value.between?(100, 599)
