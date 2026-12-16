@@ -264,8 +264,8 @@ module AiMaterials
       ).to_sql
       sql = if order == "fifo"
         <<~SQL
-          SELECT id FROM (#{ready}) AS ready WHERE owner_rank <= #{per_owner}
-          ORDER BY available_at, id LIMIT #{limit}
+          SELECT id FROM (#{ready}) AS ready WHERE owner_rank <= $1
+          ORDER BY available_at, id LIMIT $2
         SQL
       else
         # Only recent turns matter, which keeps the look-up on the index.
@@ -275,7 +275,7 @@ module AiMaterials
             SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
             FROM ai_audio_transcription_batches AS batch
             JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
-            WHERE batch.claimed_at > #{connection.quote(now - 1.day)}
+            WHERE batch.claimed_at > $3
               AND job.organization_id IN (SELECT organization_id FROM ready)
             GROUP BY 1, 2
           ),
@@ -283,12 +283,18 @@ module AiMaterials
           SELECT ready.id FROM ready
           LEFT JOIN organizations USING (organization_id)
           LEFT JOIN served USING (organization_id, membership_id)
-          WHERE ready.owner_rank <= #{per_owner}
+          WHERE ready.owner_rank <= $1
           ORDER BY organizations.served_at NULLS FIRST, served.served_at NULLS FIRST, ready.available_at, ready.id
-          LIMIT #{limit}
+          LIMIT $2
         SQL
       end
-      connection.select_values(sql).map(&:to_i)
+      binds = [ bind("per_owner", per_owner, ActiveModel::Type::Integer.new), bind("limit", limit, ActiveModel::Type::Integer.new) ]
+      binds << bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new) unless order == "fifo"
+      connection.select_values(sql, "AI transcription lease candidates", binds).map(&:to_i)
+    end
+
+    def bind(name, value, type)
+      ActiveRecord::Relation::QueryAttribute.new(name, value, type)
     end
 
     # Leases the locked batches in one statement and audits them in another.
@@ -302,15 +308,18 @@ module AiMaterials
 
       tokens = batches.to_h { |batch| [ batch.id, SecureRandom.uuid ] }
       connection = AiAudioTranscriptionBatch.connection
-      rows = connection.select_rows(<<~SQL).to_h { |id, attempts, waited| [ id.to_i, [ attempts.to_i, waited.to_i ] ] }
+      time = ActiveRecord::Type::DateTime.new
+      binds = [ bind("now", now, time), bind("lease_expires_at", now + LEASE, time),
+        bind("ids", "{#{tokens.keys.join(",")}}", ActiveModel::Type::String.new),
+        bind("tokens", "{#{tokens.values.join(",")}}", ActiveModel::Type::String.new) ]
+      rows = connection.select_rows(<<~SQL, "AI transcription lease", binds).to_h { |id, attempts, waited| [ id.to_i, [ attempts.to_i, waited.to_i ] ] }
         UPDATE ai_audio_transcription_batches AS batch
-        SET state = 'running', lease_token = lease.token, lease_expires_at = #{connection.quote(now + LEASE)},
-            attempts = batch.attempts + 1, claimed_at = #{connection.quote(now)}, updated_at = #{connection.quote(now)},
+        SET state = 'running', lease_token = lease.token, lease_expires_at = $2,
+            attempts = batch.attempts + 1, claimed_at = $1, updated_at = $1,
             quota_wait_ms = batch.quota_wait_ms + COALESCE(GREATEST(0, ROUND(EXTRACT(EPOCH FROM
-              (#{connection.quote(now)}::timestamp - batch.quota_wait_started_at)) * 1000))::bigint, 0),
+              ($1::timestamp - batch.quota_wait_started_at)) * 1000))::bigint, 0),
             quota_wait_started_at = NULL
-        FROM unnest(ARRAY[#{tokens.keys.join(",")}]::bigint[], ARRAY[#{tokens.values.map { |token| connection.quote(token) }.join(",")}]::uuid[])
-          AS lease(id, token)
+        FROM unnest($3::bigint[], $4::uuid[]) AS lease(id, token)
         WHERE batch.id = lease.id
         RETURNING batch.id, batch.attempts, batch.quota_wait_ms
       SQL
@@ -339,7 +348,10 @@ module AiMaterials
       ids = batches.flat_map { |batch| segment_ids(batch) }.uniq
       segments = AiAudioSegment.where(id: ids).index_by(&:id)
       analyses = AiAudioAnalysis.where(ai_audio_segment_id: ids).index_by(&:ai_audio_segment_id)
-      items = DriveItem.active.where(id: segments.values.map(&:drive_item_id).uniq).index_by(&:id)
+      # Only files of the batches' own organizations; each part is checked
+      # against its job's organization again below.
+      items = DriveItem.active.where(organization_id: batches.map { |batch| batch.ai_audio_job.organization_id }.uniq,
+        id: segments.values.map(&:drive_item_id).uniq).index_by(&:id)
       paths = {}
       batches.to_h do |batch|
         job = batch.ai_audio_job
