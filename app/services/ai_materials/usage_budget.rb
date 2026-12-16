@@ -7,9 +7,20 @@ module AiMaterials
     # Gateway precharges each attempt. At most six Agent requests use up to
     # 173,304 micro-USD each. The worker settles the reservation after success.
     SUMMARY_RESERVATION_MICRO_USD = 1_040_000
+    # Defaults allow an organization the most the Gemini free tier can serve
+    # in a day, so the allocation never stops work the provider would accept.
+    # The Gateway still admits every request against the real shared quota.
+    #   summary: gemini-3.1-flash-lite, 200 requests a day (RPD).
+    #   audio: gemini-transcribe-1, 300 requests a day of at most one batch
+    #   each (3,599,000 ms, about 90k tokens, within 100k TPM): RPD binds.
+    # Months use 31 days. An organization administrator can set lower values.
+    FREE_TIER_SUMMARY_REQUESTS_PER_DAY = 200
+    FREE_TIER_TRANSCRIPTION_REQUESTS_PER_DAY = 300
     LIMIT_DEFAULTS = {
-      cloud_audio_daily_ms: 1.hour.in_milliseconds, cloud_audio_monthly_ms: 10.hours.in_milliseconds,
-      summary_daily_requests: 80, summary_monthly_requests: 600
+      cloud_audio_daily_ms: FREE_TIER_TRANSCRIPTION_REQUESTS_PER_DAY * TranscriptionBatchPlan::MAXIMUM_MS,
+      cloud_audio_monthly_ms: FREE_TIER_TRANSCRIPTION_REQUESTS_PER_DAY * TranscriptionBatchPlan::MAXIMUM_MS * 31,
+      summary_daily_requests: FREE_TIER_SUMMARY_REQUESTS_PER_DAY,
+      summary_monthly_requests: FREE_TIER_SUMMARY_REQUESTS_PER_DAY * 31
     }.freeze
 
     # 音声時間はWeb APIのJSONで正確に扱える整数、回数はPostgreSQLのintegerの範囲に収める。
