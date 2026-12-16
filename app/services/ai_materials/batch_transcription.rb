@@ -224,6 +224,8 @@ module AiMaterials
           end
           audit(batch, "retry_requested")
         end
+        # 利用枠待ちの取り消しで止めた全体補正も、文字起こしと一緒に再開する。
+        CollectionReview.resume_cancelled(job.id)
       end
       true
     end

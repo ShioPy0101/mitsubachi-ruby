@@ -13,6 +13,18 @@ class AiCollectionBoardApiTest < ActionDispatch::IntegrationTest
         created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
         next_attempt_at timestamptz, retry_count integer NOT NULL DEFAULT 0, stage_progress jsonb);
     SQL
+    # Go の migration 0006 と同じ契約（利用枠待ちの全体補正だけを取り消す）。
+    connection.execute(<<~SQL)
+      CREATE OR REPLACE FUNCTION cancel_ai_audio_collection_quota_wait(job_id bigint) RETURNS boolean
+      LANGUAGE sql AS $$
+        WITH changed AS (
+          UPDATE ai_audio_collection_reviews
+             SET state = 'failed', error_code = 'review_cancelled', next_attempt_at = NULL, updated_at = now()
+           WHERE audio_job_id = job_id AND state = 'waiting' AND error_code = 'quota_waiting'
+          RETURNING 1)
+        SELECT EXISTS (SELECT 1 FROM changed);
+      $$;
+    SQL
   end
 
   test "システム管理者以外は参照できない" do
@@ -85,6 +97,45 @@ class AiCollectionBoardApiTest < ActionDispatch::IntegrationTest
     assert_equal({ "input" => 1100, "output" => 600 }, request["actual_tokens"])
     assert_equal [ "g2" ], request["gateway_request_ids"]
     assert_equal [ true, false ], request["reviews"].map { it["saved"] }
+  end
+
+  test "利用枠の回復待ちを取り消すと、取り消しとして履歴に移り、監査に残る" do
+    @actor.update!(role: :system_admin)
+    sign_in_with_magic_link(@actor)
+    upload = SecureRandom.uuid
+    waiting = create_job!(submission_id: upload)
+    held = create_job!(submission_id: upload)
+    review!(waiting, "waiting", next_attempt_at: 9.hours.from_now, error_code: "quota_waiting")
+    review!(held, "waiting", next_attempt_at: 1.minute.from_now, error_code: "retry_scheduled")
+
+    post "#{PATH}/jobs/#{waiting.id}/cancel_quota_wait"
+    assert_response :accepted
+    assert_equal [ "review" ], response.parsed_body.dig("data", "cancelled_stages")
+    get PATH
+    lanes = response.parsed_body.dig("data", "lanes")
+    refute_includes lanes.values_at("queued", "quota_wait", "retry_wait").flatten.map { it["audio_job_id"] }, waiting.id
+    finished = lanes.fetch("failed").find { it["audio_job_id"] == waiting.id }
+    assert_equal "review_cancelled", finished["error_code"]
+    event = AiAuditEvent.find_by!(audio_job_id: waiting.id, event: "quota_wait_cancelled")
+    assert_equal [ "quota_wait", @actor.id, "system_admin" ], [ event.operation, event.actor_user_id, event.details["cancelled_by"] ]
+
+    # 提供元の障害による再試行待ちは取り消さない。取り消し済みのものも二度は取り消さない。
+    post "#{PATH}/jobs/#{held.id}/cancel_quota_wait"
+    assert_response :conflict
+    post "#{PATH}/jobs/#{waiting.id}/cancel_quota_wait"
+    assert_response :conflict
+    post "#{PATH}/jobs/0/cancel_quota_wait"
+    assert_response :not_found
+  end
+
+  test "システム管理者以外は利用枠待ちを取り消せない" do
+    @membership.update!(role: :organization_admin)
+    sign_in_with_magic_link(@actor)
+    job = create_job!(submission_id: SecureRandom.uuid)
+    review!(job, "waiting", next_attempt_at: 9.hours.from_now, error_code: "quota_waiting")
+    post "#{PATH}/jobs/#{job.id}/cancel_quota_wait"
+    assert_response :forbidden
+    assert_equal "waiting", connection.select_value("SELECT state FROM ai_audio_collection_reviews WHERE audio_job_id = #{job.id}")
   end
 
   test "不正な絞り込みは拒否する" do
