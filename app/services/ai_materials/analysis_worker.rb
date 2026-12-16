@@ -35,8 +35,13 @@ module AiMaterials
 
     # Who stopped the work, as the worker and the Gateway report it. Kept apart
     # from the HTTP statuses and the failure code.
-    FAILURE_CLASSES = %w[provider_error provider_quota network provider_contract provider_refused
-                         rejected apply_failed stale internal].freeze
+    FAILURE_CLASSES = %w[provider_error provider_quota network provider_contract provider_rejected
+                         rejected apply_failed stale stalled timeout prerequisite internal].freeze
+
+    # A model name the Gateway reported, or nil.
+    def self.model_name(value)
+      value if value.is_a?(String) && value.match?(MODEL_NAME)
+    end
 
     # Waits the worker may report. Older Gateways refused with their own codes.
     WAITABLE_CODES = {
@@ -106,8 +111,11 @@ module AiMaterials
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
           lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))
-        usage.update!(state: "consumed")
-        AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
+        # The reservation names the model planned; the result names the one
+        # the Gateway used from its pool, which is what is kept.
+        model = fields[(operation == "summary" ? :summary_model : :transcription_model)]
+        usage.update!(state: "consumed", model: model)
+        AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
           filename_changed: renamed, **provider_post_metadata(result))
         SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
@@ -155,6 +163,9 @@ module AiMaterials
 
       details = { failure_source: source, failure_code: code }
       details[:failure_class] = failure["failure_class"] if FAILURE_CLASSES.include?(failure["failure_class"])
+      details[:model] = failure["model"] if failure["model"].is_a?(String) && failure["model"].match?(MODEL_NAME)
+      reason = failure["provider_block_reason"]
+      details[:provider_block_reason] = reason if reason.is_a?(String) && reason.match?(/\A[A-Z_]{1,64}\z/)
       %w[provider_status gateway_status].each do |key|
         value = failure[key]
         # A provider that answered HTTP 200 with something unreadable keeps its 200.

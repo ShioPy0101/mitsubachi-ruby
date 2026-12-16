@@ -1,5 +1,8 @@
 module AiMaterials
   class BatchTranscription
+    # The model a batch is planned and reserved for. The model the Gateway
+    # actually used, reported with each result, is what the analysis, the
+    # consumed reservation and the audit record.
     MODEL = "gemini-transcribe-1"
     # The Go worker decides whether a failure is retried and when. This ceiling
     # matches its limit and also stops batches whose worker never reports back.
@@ -88,7 +91,7 @@ module AiMaterials
         segments = live.flat_map { |batch| segment_ids(batch) }.uniq
         analyses = AiAudioAnalysis.where(ai_audio_segment_id: segments).order(:id).lock
           .includes(ai_audio_segment: :ai_audio_job).index_by(&:ai_audio_segment_id)
-        usages = AiAudioAnalysisUsage.where(ai_audio_analysis_id: analyses.values.map(&:id), operation: "transcription", model: MODEL)
+        usages = AiAudioAnalysisUsage.where(ai_audio_analysis_id: analyses.values.map(&:id), operation: "transcription").where.not(model: UsageBudget::TRANSCRIPTION_MODEL)
           .group_by(&:ai_audio_analysis_id)
         groups = live.map do |batch|
           members = segment_ids(batch).map { |id| analyses.fetch(id) }
@@ -141,7 +144,7 @@ module AiMaterials
         inputs_for(batch)
         analyses_for(batch).sort_by(&:id).each do |analysis|
           analysis.with_lock do
-            usages = analysis.ai_audio_analysis_usages.where(operation: "transcription", model: MODEL)
+            usages = analysis.ai_audio_analysis_usages.where(operation: "transcription").where.not(model: UsageBudget::TRANSCRIPTION_MODEL)
             next if usages.where(state: "consumed").exists?
 
             usage = usages.find_by(state: "reserved") || UsageBudget.new.reserve!(analysis, "transcription")
@@ -155,7 +158,8 @@ module AiMaterials
       with_lease(id, token, lock_job: true, allow_completed: true) do |batch|
         analyses = analyses_for(batch)
         verify_sources!(batch, analyses)
-        results = validate_results!(batch, payload["parts"])
+        model = AnalysisWorker.model_name(payload["model"])
+        results = validate_results!(batch, payload["parts"]).map { |part| model ? part.merge("model" => model) : part }
         batch.update!(state: "completed", results: results, lease_token: nil, lease_expires_at: nil)
         related = batch.ai_audio_job.ai_audio_transcription_batches.order(:position).to_a
         analyses.sort_by(&:id).each do |analysis|
@@ -523,10 +527,12 @@ module AiMaterials
 
         timestamps.each { |span| span["text"] = span.fetch("text").truncate(limit, omission: "") }
       end
-      analysis.update!(transcription_state: "succeeded", transcription: text, transcription_model: MODEL,
+      model = parts.filter_map { |part| part["model"] }.uniq.join(",").presence
+      analysis.update!(transcription_state: "succeeded", transcription: text, transcription_model: model,
         language: parts.filter_map { |part| part["language"] }.first, transcription_segments: timestamps,
         transcribed_at: Time.current, error_code: nil)
-      analysis.ai_audio_analysis_usages.where(operation: "transcription", model: MODEL, state: "reserved").update_all(state: "consumed")
+      analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
+        .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all({ state: "consumed", model: model }.compact)
       SegmentAnalyses.new.enqueue_requested_summary!(analysis)
     end
 
@@ -537,7 +543,8 @@ module AiMaterials
           next if analysis.transcription_state == "succeeded"
 
           analysis.update!(transcription_state: "failed", error_code: "analysis_failed")
-          analysis.ai_audio_analysis_usages.where(operation: "transcription", model: MODEL, state: "reserved").update_all(state: "unknown")
+          analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
+        .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all(state: "unknown")
         end
       end
       audit(batch, "failed", reason: reason, retryable: retryable, **details)
@@ -549,6 +556,8 @@ module AiMaterials
       if request_id.is_a?(String) && request_id.match?(/\A[0-9a-f-]{36}\z/i)
         metrics[:gateway_request_id] = request_id
       end
+      model = AnalysisWorker.model_name(payload["model"])
+      metrics[:model] = model if model
       dispatch = payload["dispatch_id"]
       metrics[:dispatch_id] = dispatch if dispatch.is_a?(String) && dispatch.match?(/\A[0-9a-f-]{36}\z/i)
       %w[estimated_input_tokens input_tokens output_tokens request_count elapsed_ms dispatch_size].each_with_object(metrics) do |key, data|

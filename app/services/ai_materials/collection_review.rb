@@ -1,6 +1,8 @@
 module AiMaterials
   class CollectionReview
     class Unavailable < StandardError; end
+    # The materials changed after the review read them: the plan is stale.
+    class SourceChanged < Unavailable; end
     class InvalidOutput < StandardError; end
 
     TABLE = "ai_audio_collection_reviews"
@@ -127,7 +129,7 @@ module AiMaterials
       with_review(id, token, "applying") do |job, review|
         data = snapshot(job)
         saved = JSON.parse(review.fetch("input"))
-        raise Unavailable unless saved.fetch("snapshot") == data.dig(:input, :snapshot)
+        raise SourceChanged unless saved.fetch("snapshot") == data.dig(:input, :snapshot)
 
         plan = JSON.parse(review.fetch("result"))
         edits = plan.fetch("items").index_by { |edit| edit.fetch("id") }
@@ -261,13 +263,16 @@ module AiMaterials
       usage = analysis.ai_audio_analysis_usages.find_by(operation: "summary", state: "reserved")
       raise Unavailable unless usage || analysis.summary_state == "succeeded"
 
-      analysis.update!(summary_state: "succeeded", summary_model: UsageBudget::SUMMARY_MODEL, error_code: nil,
+      # The model whose answer named and summarized this material; none when
+      # the material kept its transcript because no answer came for it.
+      model = AnalysisWorker.model_name(edit["model"])
+      analysis.update!(summary_state: "succeeded", summary_model: model, error_code: nil,
         summarized_at: Time.current, summary: { summary: summary, formatted_transcription: formatted,
-          corrected_transcription: corrected, correction_status: "applied", filename_title: clean_name(edit["title"]),
+          corrected_transcription: corrected, correction_status: model ? "applied" : "not_applied", filename_title: clean_name(edit["title"]),
           category: edit["category"].is_a?(String) ? edit["category"] : "", keywords: review_terms(edit["keywords"]),
           entities: review_terms(edit["entities"]) })
-      usage&.update!(state: "consumed")
-      AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: UsageBudget::SUMMARY_MODEL,
+      usage&.update!({ state: "consumed", model: model }.compact)
+      AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: model,
         request_count: usage&.request_count, collection_pipeline: "two_stage")
     end
 

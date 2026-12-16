@@ -336,8 +336,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       part.slice("segment_id", "source_start_ms").merge(
         "text" => "東京", "silence" => false, "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ])
     end
-    scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
+    scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1, "model" => "gemini-transcribe-2" })
     assert_equal [ "東京", "東京" ], segments.map { |segment| segment.ai_audio_analysis.reload.transcription }
+    # The model the Gateway used is recorded, not the one the batch was planned for.
+    assert_equal [ "gemini-transcribe-2" ], segments.map { |segment| segment.ai_audio_analysis.transcription_model }.uniq
+    assert_equal "gemini-transcribe-2", AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "transcription").last.details["model"]
   end
 
   test "retry_atのない再試行可能な失敗は自動では再実行しない" do
@@ -1017,9 +1020,22 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal({ segment.id => "新得です。" }, AiMaterials::CollectionReview.syntax_texts(job.id))
     assert_equal 1, job.status_json.dig(:collection_review, "syntax_count")
 
-    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内") ] }
+    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内",
+      model: "gemini-3.5-flash-lite") ] }
+    # A plan made for materials that changed since is stale: refused with 410.
+    changed = snapshot.merge("snapshot" => "changed")
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(changed.to_json)}, result=#{connection.quote(plan.to_json)}")
+    assert_raises(AiMaterials::CollectionReview::SourceChanged) { review.apply(job.id, token) }
+    status, _, body = AiMaterials::InternalApi.new.call(Rack::MockRequest.env_for("/internal/ai/v1/collections/#{job.id}/apply",
+      method: "POST", "HTTP_X_AI_LEASE" => token))
+    assert_equal [ 410, "source_changed" ], [ status, JSON.parse(body.join).fetch("error") ]
+
     connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(snapshot.to_json)}, result=#{connection.quote(plan.to_json)}")
     review.apply(job.id, token)
+    # The model that answered is recorded, on the analysis, the reservation and the audit.
+    assert_equal "gemini-3.5-flash-lite", analysis.reload.summary_model
+    assert_equal "gemini-3.5-flash-lite", analysis.ai_audio_analysis_usages.sole.model
+    assert_equal "gemini-3.5-flash-lite", AiAuditEvent.where(analysis_id: analysis.id, event: "completed", operation: "summary").last.details["model"]
 
     assert_equal "新得放送", job.output_folder.reload.name
     assert_equal "001-到着.mp3", segment.drive_item.reload.filename

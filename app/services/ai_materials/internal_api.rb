@@ -13,6 +13,8 @@ module AiMaterials
       respond(404, error: "not_found")
     rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
       respond(409, error: "job_unavailable")
+    rescue CollectionReview::SourceChanged
+      respond(410, error: "source_changed")
     rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable, BatchTranscription::Unavailable
       respond(409, error: "analysis_unavailable")
     rescue UsageBudget::Limit
