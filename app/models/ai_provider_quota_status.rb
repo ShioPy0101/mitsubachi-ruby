@@ -8,7 +8,10 @@ class AiProviderQuotaStatus < ApplicationRecord
   PROVIDERS = %w[gemini workers_ai].freeze
   LIMIT_KEYS = %w[rpm tpm rpd tpd concurrency].freeze
   USAGE_KEYS = %w[minute_requests minute_tokens day_requests day_tokens active].freeze
-  WAITING_REASONS = %w[provider rpd tpd neurons_per_day rpm tpm concurrency].freeze
+  # unavailable: the Gateway rests a model for a while after a provider 503.
+  WAITING_REASONS = %w[provider unavailable rpd tpd neurons_per_day rpm tpm concurrency].freeze
+  # Purposes whose models the Gateway picks in turn (text: correction and naming).
+  MODEL_POOLS = %w[text transcription].freeze
 
   def self.available?
     connection.data_source_exists?(table_name)
@@ -29,6 +32,7 @@ class AiProviderQuotaStatus < ApplicationRecord
 
       {
         provider: pool["provider"], quota_unit: text(pool["quota_unit"]), model: text(pool["model"]),
+        model_pool: MODEL_POOLS.include?(pool["model_pool"]) ? pool["model_pool"] : nil,
         limits: integers(pool["limits"], LIMIT_KEYS), usage: integers(pool["usage"], USAGE_KEYS),
         day: text(pool["day"]), day_resets_at: time(pool["day_resets_at"]),
         waiting_reason: WAITING_REASONS.include?(pool["waiting_reason"]) ? pool["waiting_reason"] : nil,
