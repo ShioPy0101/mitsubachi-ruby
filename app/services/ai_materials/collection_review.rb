@@ -1,6 +1,8 @@
 module AiMaterials
   class CollectionReview
     class Unavailable < StandardError; end
+    # The materials changed after the review read them: the plan is stale.
+    class SourceChanged < Unavailable; end
     class InvalidOutput < StandardError; end
 
     TABLE = "ai_audio_collection_reviews"
@@ -127,7 +129,7 @@ module AiMaterials
       with_review(id, token, "applying") do |job, review|
         data = snapshot(job)
         saved = JSON.parse(review.fetch("input"))
-        raise Unavailable unless saved.fetch("snapshot") == data.dig(:input, :snapshot)
+        raise SourceChanged unless saved.fetch("snapshot") == data.dig(:input, :snapshot)
 
         plan = JSON.parse(review.fetch("result"))
         edits = plan.fetch("items").index_by { |edit| edit.fetch("id") }
@@ -137,18 +139,18 @@ module AiMaterials
         data[:segments].each do |segment, item|
           edit = edits.fetch(segment.id) { raise InvalidOutput }
           save_organized_analysis!(data.fetch(:analyses).fetch(segment.id), edit) if job.two_stage_collection?
-          title = edit.fetch("title", nil)
+          title = clean_name(edit.fetch("title", nil))
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
-          item.update!(name: numbered_name(segment.position, title))
+          item.update!(name: format("%03d-%s", segment.position, title))
           renamed_count += 1
         end
 
         source = data.fetch(:source)
         output = data.fetch(:folder)
         previous_folder = [ output.name, output.parent_id ]
-        folder_title = plan.fetch("folder_title")
-        name = folder_title ? valid_name!(folder_title) : output.name
+        folder_title = clean_name(plan.fetch("folder_title"))
+        name = folder_title || output.name
         parent = output.parent_id
         selected = plan["destination_id"]
         if selected && saved.fetch("destinations", []).any? { |entry| entry["id"] == selected } &&
@@ -252,29 +254,30 @@ module AiMaterials
     def save_organized_analysis!(analysis, edit)
       return if analysis.transcription.blank?
 
-      summary = edit.fetch("summary")
-      formatted = edit.fetch("formatted")
       corrected = edit["text"].presence || analysis.summary&.fetch("corrected_transcription", nil) || analysis.transcription
-      unless summary.is_a?(String) && summary.present? && summary.length <= 4000 &&
-          formatted.is_a?(String) && formatted.present? && formatted.length <= 18_000
-        raise InvalidOutput
-      end
+      # What the review returned is kept whatever its length. An empty
+      # summary or formatted text keeps the transcript.
+      summary = edit["summary"].is_a?(String) && edit["summary"].present? ? edit["summary"] : corrected
+      formatted = edit["formatted"].is_a?(String) && edit["formatted"].present? ? edit["formatted"] : corrected
 
       usage = analysis.ai_audio_analysis_usages.find_by(operation: "summary", state: "reserved")
       raise Unavailable unless usage || analysis.summary_state == "succeeded"
 
-      analysis.update!(summary_state: "succeeded", summary_model: UsageBudget::SUMMARY_MODEL, error_code: nil,
+      # The model whose answer named and summarized this material; none when
+      # the material kept its transcript because no answer came for it.
+      model = AnalysisWorker.model_name(edit["model"])
+      analysis.update!(summary_state: "succeeded", summary_model: model, error_code: nil,
         summarized_at: Time.current, summary: { summary: summary, formatted_transcription: formatted,
-          corrected_transcription: corrected, correction_status: "applied", filename_title: edit["title"],
-          category: edit["category"].to_s.first(120), keywords: review_terms(edit["keywords"]),
+          corrected_transcription: corrected, correction_status: model ? "applied" : "not_applied", filename_title: clean_name(edit["title"]),
+          category: edit["category"].is_a?(String) ? edit["category"] : "", keywords: review_terms(edit["keywords"]),
           entities: review_terms(edit["entities"]) })
-      usage&.update!(state: "consumed")
-      AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: UsageBudget::SUMMARY_MODEL,
+      usage&.update!({ state: "consumed", model: model }.compact)
+      AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: model,
         request_count: usage&.request_count, collection_pipeline: "two_stage")
     end
 
     def review_terms(terms)
-      Array(terms).grep(String).first(30).map { |term| term.first(120) }
+      Array(terms).grep(String)
     end
 
     def destination_candidates(job, selected: nil)
@@ -313,18 +316,19 @@ module AiMaterials
       candidate
     end
 
-    def valid_name!(name)
-      unless name.is_a?(String) && name.valid_encoding? && name == name.strip &&
-          name.bytesize.between?(1, 240) && !%w[. ..].include?(name) &&
-          !name.match?(/[<>:"\/\\|?*\p{Cc}\p{Cf}]/)
-        raise InvalidOutput
-      end
+    # A name proposed for a file or folder, made usable: characters a name
+    # cannot hold become their full-width forms, control characters go, and
+    # it is cut to what a name holds with its number. Nothing usable left
+    # keeps the current name (nil).
+    NAME_REPLACEMENTS = { "<" => "＜", ">" => "＞", ":" => "：", '"' => "”", "/" => "／", "\\" => "＼",
+                          "|" => "｜", "?" => "？", "*" => "＊" }.freeze
 
-      name
-    end
+    def clean_name(name)
+      return unless name.is_a?(String)
 
-    def numbered_name(position, title)
-      format("%03d-%s", position, valid_name!(title))
+      name = name.scrub("").gsub(/[<>:"\/\\|?*]/, NAME_REPLACEMENTS).gsub(/[\p{Cc}\p{Cf}]/, "").strip
+      name = name.truncate_bytes(236, omission: "").rstrip
+      name unless name.empty? || %w[. ..].include?(name)
     end
   end
 end
