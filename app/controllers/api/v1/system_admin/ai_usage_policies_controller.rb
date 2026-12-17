@@ -38,11 +38,20 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
     lock_version = request.request_parameters["lock_version"]
     raise InvalidInput unless lock_version.is_a?(Integer)
 
+    before = @policy.enforced_limits
     @policy.assign_attributes(attributes.merge(lock_version: lock_version))
     changes = @policy.changes.except("lock_version")
-    return render_invalid(@policy) unless @policy.save
+    AiUsagePolicy.transaction do
+      raise ActiveRecord::Rollback unless @policy.save
 
-    audit!("policy_updated", policy_id: @policy.id, changes: changes) if changes.any?
+      details = { policy_id: @policy.id, changes: changes }
+      # 上限を緩めたら、テナントの利用枠で待っている処理だけをすぐ再評価する。
+      if AiMaterials::AllocationWaits.relaxed?(before, @policy.enforced_limits)
+        details[:woken] = AiMaterials::AllocationWaits.wake!(@policy.organizations.pluck(:id))
+      end
+      audit!("policy_updated", details) if changes.any?
+    end
+    return render_invalid(@policy) if @policy.errors.any? || @policy.changed?
     render json: { data: policy_json(@policy, @policy.organizations.count) }
   end
 
@@ -79,9 +88,14 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
         previous = organization.ai_usage_policy_id
         next if previous == policy.id
 
+        before = organization.ai_usage_policy.enforced_limits
         organization.update!(ai_usage_policy: policy)
+        details = { previous_policy_id: previous, ai_usage_policy_id: policy.id }
+        if AiMaterials::AllocationWaits.relaxed?(before, policy.enforced_limits)
+          details[:woken] = AiMaterials::AllocationWaits.wake!([ organization.id ])
+        end
         AiAuditEvent.create!(organization: organization, actor_user: current_user, event: "policy_assigned",
-          operation: AUDIT_OPERATION, details: { previous_policy_id: previous, ai_usage_policy_id: policy.id })
+          operation: AUDIT_OPERATION, details: details)
       end
     end
     render json: { data: organizations.map { |organization| { id: organization.id, ai_usage_policy_id: organization.ai_usage_policy_id } } }

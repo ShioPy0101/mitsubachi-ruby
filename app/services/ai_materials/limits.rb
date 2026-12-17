@@ -7,10 +7,12 @@ module AiMaterials
   module Limits
     # 1回の操作で選べる音声の数。
     MAX_SOURCES = 20
-    # 元音声の最大の長さ。Go はこれと自分の安全上の上限の小さいほうを使う。
-    MAX_SOURCE_DURATION_MS = 2.hours.in_milliseconds.to_i
-    # 1つの元音声から作る区間（素材）の最大数。
-    MAX_SEGMENTS = 100
+    # 元音声の最大の長さ。Go はこれと自分の安全上の上限の小さいほうを使う。長い音声は Go が区間を
+    # 何回かに分けて送るので、長さで1回の処理の負荷は増えない（5時間程度の録音に余裕を持たせた値）。
+    MAX_SOURCE_DURATION_MS = 6.hours.in_milliseconds.to_i
+    # 1つの元音声から作る区間（素材）の最大数。話し言葉は40〜50秒に1区間ほどになるので、6時間で
+    # 500件前後。全体補正・命名は1要求に収まらない録音を分けて送る。
+    MAX_SEGMENTS = 1_000
     # ブラウザで文字起こしする区間の最大の長さ。分割はこれより長い発話を切る（Go）。
     BROWSER_SEGMENT_MS = 299_000
     # ブラウザの文字起こし結果として受け付ける区間の長さと文字数。

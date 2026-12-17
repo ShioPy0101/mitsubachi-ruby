@@ -33,8 +33,7 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
         current = AiMaterials::ProcessingOptions.for(current_organization)
         tuning = AiMaterials::ProcessingOptions.validate!(current.merge(options)).except(*AiMaterials::ProcessingOptions::POLICY_KEYS)
         record = current_organization.ai_material_tenant_setting || current_organization.build_ai_material_tenant_setting
-        # 旧項目（ポリシーへ移した値）は削除用の後続リリースまで残し、音声処理の調整値だけを書き換える。
-        record.update!(processing_options: record.processing_options.slice(*AiMaterials::ProcessingOptions::POLICY_KEYS).merge(tuning))
+        record.update!(processing_options: tuning)
         changes.merge!(record.previous_changes.slice("processing_options"))
       end
       unless audio_only.nil?
@@ -61,7 +60,21 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
       processing_options: AiMaterials::ProcessingOptions.for(current_organization),
       models: AiMaterials::ProcessingOptions::MODELS,
       limits: policy.summary_json.fetch(:limits),
-      maximums: AiMaterials::UsageBudget::MAXIMUMS
+      maximums: AiMaterials::UsageBudget::MAXIMUMS,
+      usage: usage_json
+    }
+  end
+
+  # 今の期間の利用実績（UTC の日・月）。上限の判定と同じ数え方（AiAudioAnalysisUsage.counted）。
+  # 上限の4項目と同じ名前で返す。補正・要約は素材の数。
+  def usage_json
+    now = Time.current.utc
+    periods = { daily: now.beginning_of_day, monthly: now.beginning_of_month }
+    audio = AiAudioAnalysisUsage.period_totals(current_organization.id, "transcription", :audio_ms, periods)
+    items = AiAudioAnalysisUsage.period_totals(current_organization.id, "summary", :request_count, periods)
+    {
+      cloud_audio_daily_ms: audio[:daily], cloud_audio_monthly_ms: audio[:monthly],
+      summary_daily_requests: items[:daily], summary_monthly_requests: items[:monthly]
     }
   end
 end
