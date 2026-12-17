@@ -70,12 +70,13 @@ module AiMaterials
             begin
               UsageBudget.new.reserve!(analysis, "summary")
               # Preserve the content revision used by already saved collection checkpoints.
-              analysis.update_columns(summary_state: "queued", error_code: nil)
+              analysis.update_columns(summary_state: "queued", error_code: nil, allocation_wait: false)
             rescue UsageBudget::Limit => error
               raise unless error.recoverable?
 
               # Reserved when the review reads it, once the allocation recovers.
-              analysis.update_columns(summary_state: "queued", error_code: "quota_waiting", available_at: error.recovers_at)
+              analysis.update_columns(summary_state: "queued", error_code: "quota_waiting", available_at: error.recovers_at,
+                allocation_wait: true)
             end
           end
         end
@@ -245,7 +246,7 @@ module AiMaterials
         .order(:id).lock
       waiting.each do |analysis|
         UsageBudget.new.reserve!(analysis, "summary")
-        analysis.update_columns(error_code: nil, available_at: nil) if analysis.error_code == "quota_waiting"
+        analysis.update_columns(error_code: nil, available_at: nil, allocation_wait: false) if analysis.error_code == "quota_waiting"
       end
     end
 

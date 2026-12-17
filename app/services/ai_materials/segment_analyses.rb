@@ -133,7 +133,7 @@ module AiMaterials
       end
 
       reservation = UsageBudget.new.reserve!(analysis, operation)
-      analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: nil))
+      analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: nil, allocation_wait: false))
       AnalysisLog.record(analysis, "queued", operation, reservation_id: reservation.id,
         audio_ms: reservation.audio_ms, request_count: reservation.request_count)
     rescue UsageBudget::Limit => error
@@ -143,7 +143,7 @@ module AiMaterials
       # waits until then, like a provider quota wait; it is reserved when it
       # runs. A switched-off or too small allocation still refuses.
       analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: "quota_waiting",
-        available_at: error.recovers_at))
+        available_at: error.recovers_at, allocation_wait: true))
       AnalysisLog.record(analysis, "quota_waiting", operation, reason: "analysis_limit",
         retry_at: error.recovers_at.utc.iso8601, **error.details)
     end
