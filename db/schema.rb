@@ -10,11 +10,12 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_17_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
   create_table "ai_audio_analyses", force: :cascade do |t|
+    t.boolean "allocation_wait", default: false, null: false
     t.bigint "ai_audio_segment_id", null: false
     t.string "source_sha256", null: false
     t.string "transcription_state", default: "idle", null: false
@@ -60,6 +61,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_000000) do
     t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
     t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
     t.index [ "organization_id", "created_at" ], name: "idx_audio_analysis_usage_org_time"
+    t.index "organization_id, operation, COALESCE(admitted_at, created_at)", name: "idx_ai_usage_org_operation_accounting", where: "((state)::text = ANY ((ARRAY['reserved'::character varying, 'consumed'::character varying, 'unknown'::character varying])::text[]))"
     t.index [ "organization_membership_id", "created_at" ], name: "idx_audio_analysis_usage_membership_time"
     t.check_constraint "state::text = ANY (ARRAY['reserved'::character varying, 'consumed'::character varying, 'released'::character varying, 'unknown'::character varying]::text[])", name: "ai_audio_analysis_usages_state"
   end
@@ -107,6 +109,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_000000) do
   end
 
   create_table "ai_audio_transcription_batches", force: :cascade do |t|
+    t.boolean "allocation_wait", default: false, null: false
     t.bigint "ai_audio_job_id", null: false
     t.integer "attempts", default: 0, null: false
     t.datetime "available_at", null: false
