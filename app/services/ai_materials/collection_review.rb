@@ -65,9 +65,16 @@ module AiMaterials
               raise SegmentAnalyses::Rejected, "解析の再試行上限に達しました"
             end
 
-            UsageBudget.new.reserve!(analysis, "summary")
-            # Preserve the content revision used by already saved collection checkpoints.
-            analysis.update_columns(summary_state: "queued", error_code: nil)
+            begin
+              UsageBudget.new.reserve!(analysis, "summary")
+              # Preserve the content revision used by already saved collection checkpoints.
+              analysis.update_columns(summary_state: "queued", error_code: nil)
+            rescue UsageBudget::Limit => error
+              raise unless error.recoverable?
+
+              # Reserved when the review reads it, once the allocation recovers.
+              analysis.update_columns(summary_state: "queued", error_code: "quota_waiting", available_at: error.recovers_at)
+            end
           end
         end
         true
@@ -106,6 +113,7 @@ module AiMaterials
     def input(id, token)
       rejected_analysis = nil
       with_review(id, token, "running") do |job, _review|
+        reserve_waiting_summaries!(job) if job.two_stage_collection?
         data = snapshot(job)
         if job.two_stage_collection?
           data.fetch(:analyses).each_value do |analysis|
@@ -119,7 +127,8 @@ module AiMaterials
         data.fetch(:input)
       end
     rescue UsageBudget::Limit => error
-      AnalysisLog.record(rejected_analysis, "usage_rejected", "summary", reason: "analysis_limit", **error.details)
+      # A refusal that recovers makes the review wait; the worker schedules it.
+      AnalysisLog.record(rejected_analysis, "usage_rejected", "summary", reason: "analysis_limit", **error.details) if rejected_analysis && !error.recoverable?
       raise
     end
 
@@ -206,6 +215,18 @@ module AiMaterials
         end
 
         yield job, review
+      end
+    end
+
+    # Summaries that waited for the organization's allocation are reserved
+    # when the review reads them. A refusal rolls back with the review.
+    def reserve_waiting_summaries!(job)
+      waiting = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id), summary_state: "queued")
+        .where.not(id: AiAudioAnalysisUsage.where(operation: "summary", state: "reserved").select(:ai_audio_analysis_id))
+        .order(:id).lock
+      waiting.each do |analysis|
+        UsageBudget.new.reserve!(analysis, "summary")
+        analysis.update_columns(error_code: nil, available_at: nil) if analysis.error_code == "quota_waiting"
       end
     end
 

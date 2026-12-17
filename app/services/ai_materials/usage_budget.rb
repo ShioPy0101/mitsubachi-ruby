@@ -29,17 +29,33 @@ module AiMaterials
       "summary_daily_requests" => (2**31 - 1), "summary_monthly_requests" => (2**31 - 1)
     }.freeze
 
+    # The organization's allocation for a period is used up. When the
+    # request fits in an allocation that is not zero, it recovers when the
+    # period ends (UTC, as counted): the work waits instead of failing. A
+    # zero allocation (switched off by an administrator) or a request larger
+    # than the whole allocation never recovers.
     class Limit < StandardError
-      attr_reader :details
+      attr_reader :details, :recovers_at
 
-      def initialize(scope:, period:, attribute:, maximum:, used:, requested:)
+      def initialize(scope:, period:, attribute:, maximum:, used:, requested:, recovers_at: nil)
         super("analysis_limit")
+        @recovers_at = recovers_at
         @details = {
           limit_scope: scope, limit_period: period, limit_unit: attribute,
           limit_maximum: maximum, limit_used: used, limit_requested: requested
         }
+        @details[:limit_recovers_at] = recovers_at.utc.iso8601 if recovers_at
+      end
+
+      def recoverable?
+        !recovers_at.nil?
       end
     end
+
+    PERIOD_ENDS = {
+      daily: ->(now) { now.beginning_of_day + 1.day },
+      monthly: ->(now) { now.beginning_of_month.next_month }
+    }.freeze
     class InvalidLimit < StandardError; end
 
     def self.settings_input(raw)
@@ -115,12 +131,9 @@ module AiMaterials
           # A reservation from an earlier day counts again in the period it is admitted.
           requested = charges.sum { |_, charge| charge.fetch(attribute) } +
             reserved.sum { |usage| usage.created_at.utc.to_date == now.to_date ? 0 : usage.public_send(attribute) }
-          period = periods.keys.find do |key|
-            used.fetch(key) + requested > limits.fetch("#{prefix}_#{key}_#{suffix}")
-          end
-          if period
-            refusals[group.fetch(:key)] = Limit.new(scope: :organization, period: period, attribute: attribute,
-              maximum: limits.fetch("#{prefix}_#{period}_#{suffix}"), used: used.fetch(period), requested: requested)
+          limit = refusal(used, periods.keys.index_with { |key| limits.fetch("#{prefix}_#{key}_#{suffix}") }, requested, attribute, now)
+          if limit
+            refusals[group.fetch(:key)] = limit
             next
           end
 
@@ -168,20 +181,26 @@ module AiMaterials
       organization = job.organization
       organization_limits = self.class.limits(organization.ai_material_tenant_setting)
       windows = { daily: day, monthly: month }
-      windows.each do |period, relation|
-        matching = relation.where(organization: organization, operation: operation)
-        limit = "#{prefix}_#{period}_#{suffix}"
-        reject_if_exceeds!(matching, attribute, charge, organization_limits.fetch(limit),
-          scope: :organization, period: period)
+      used = windows.to_h do |period, relation|
+        [ period, relation.where(organization: organization, operation: operation).sum(attribute) ]
       end
+      limits = windows.keys.index_with { |period| organization_limits.fetch("#{prefix}_#{period}_#{suffix}") }
+      limit = refusal(used, limits, charge.fetch(attribute), attribute, now)
+      raise limit if limit
     end
 
-    def reject_if_exceeds!(usage, attribute, charge, limit, scope:, period:)
-      used = usage.sum(attribute)
-      requested = charge.fetch(attribute)
-      return if used + requested <= limit
+    # The refusal for a request, or nil when every period has room. It names
+    # the first period that refuses and recovers when every refusing period
+    # has ended, unless one of them can never admit the request.
+    def refusal(used, limits, requested, attribute, now)
+      refusing = limits.keys.select { |period| used.fetch(period) + requested > limits.fetch(period) }
+      return if refusing.empty?
 
-      raise Limit.new(scope: scope, period: period, attribute: attribute, maximum: limit, used: used, requested: requested)
+      recoverable = refusing.all? { |period| limits.fetch(period).positive? && requested <= limits.fetch(period) }
+      period = refusing.first
+      Limit.new(scope: :organization, period: period, attribute: attribute, maximum: limits.fetch(period),
+        used: used.fetch(period), requested: requested,
+        recovers_at: (refusing.map { |key| PERIOD_ENDS.fetch(key).call(now) }.max if recoverable))
     end
 
     def estimate(analysis, operation)

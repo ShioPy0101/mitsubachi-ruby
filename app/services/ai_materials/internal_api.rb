@@ -15,8 +15,9 @@ module AiMaterials
       respond(409, error: "job_unavailable")
     rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable, BatchTranscription::Unavailable
       respond(409, error: "analysis_unavailable")
-    rescue UsageBudget::Limit
-      respond(429, error: "analysis_limit")
+    rescue UsageBudget::Limit => error
+      # retry_at only when the allocation recovers; the worker then waits.
+      respond(429, { error: "analysis_limit", retry_at: error.recovers_at&.utc&.iso8601 }.compact)
     rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput, AnalysisWorker::InvalidResult, CollectionReview::InvalidOutput, BatchTranscription::InvalidResult
       respond(422, error: "invalid_output")
     end
