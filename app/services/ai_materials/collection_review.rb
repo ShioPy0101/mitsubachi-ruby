@@ -59,7 +59,7 @@ module AiMaterials
             failed_segments.each { |segment| SegmentAnalyses.new.enqueue(segment, "transcription", correct_transcription: true) }
           end
           analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id),
-            summary_state: "failed", error_code: "collection_review_failed").order(:id).lock
+            summary_state: "failed", error_code: [ "collection_review_failed", QuotaWaitCancel::CODE ]).order(:id).lock
           analyses.each do |analysis|
             next unless analysis.transcription_state == "succeeded" && analysis.transcription.present?
 
@@ -81,6 +81,23 @@ module AiMaterials
         end
         true
       end
+    end
+
+    # 利用枠の回復待ちだけを取り消す（Go の関数で、表は書かない）。
+    # Go の migration より先に Rails が出ても失敗させない。
+    def self.cancel_quota_wait(job_id)
+      return false unless available?
+      return false unless connection.select_value("SELECT to_regprocedure('cancel_ai_audio_collection_quota_wait(bigint)') IS NOT NULL")
+
+      connection.select_value("SELECT cancel_ai_audio_collection_quota_wait($1)", "Cancel AI collection quota wait",
+        [ job_id_bind(job_id) ]) == true
+    end
+
+    # 利用枠待ちの取り消しで止めた全体補正を、前段の再開に合わせて待機に戻す。
+    def self.resume_cancelled(job_id)
+      return false unless status(job_id)&.fetch("error_code", nil) == "review_cancelled"
+
+      connection.select_value("SELECT retry_ai_audio_collection_review($1)", "Resume AI collection review", [ job_id_bind(job_id) ]) == true
     end
 
     def self.available?

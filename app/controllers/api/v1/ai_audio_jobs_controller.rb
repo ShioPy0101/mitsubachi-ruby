@@ -157,6 +157,16 @@ class Api::V1::AiAudioJobsController < ApplicationController
     render json: { data: job.status_json }, status: :accepted
   end
 
+  # 利用枠の回復待ちを取り消す。完了した工程と素材は残り、後から再試行で再開できる。
+  def cancel_quota_wait
+    job = jobs_for_membership.find(params[:id])
+    if AiMaterials::QuotaWaitCancel.call(job, actor: current_user, via: "uploader").empty?
+      return render_api_error(:conflict, "取り消せる利用枠の回復待ちはありません", status: :conflict)
+    end
+
+    render json: { data: job.reload.status_json }, status: :accepted
+  end
+
   def retry_collection_review
     job = jobs_for_membership.find(params[:id])
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
