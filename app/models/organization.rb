@@ -1,5 +1,6 @@
 class Organization < ApplicationRecord
   has_one :ai_material_tenant_setting, dependent: :destroy
+  belongs_to :ai_usage_policy
   has_many :upload_metrics, dependent: :restrict_with_error
     has_many :organization_memberships,
              dependent: :destroy
@@ -21,4 +22,13 @@ class Organization < ApplicationRecord
     has_many :system_events, dependent: :restrict_with_error
     has_many :external_shares, dependent: :restrict_with_error
     validates :name, presence: true
+
+    # 新しい組織には、作成時点の標準ポリシーを適用する。
+    before_validation :assign_default_ai_usage_policy, on: :create
+
+    private
+
+    def assign_default_ai_usage_policy
+      self.ai_usage_policy ||= AiUsagePolicy.default!
+    end
 end
