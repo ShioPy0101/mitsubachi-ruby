@@ -666,14 +666,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     today = Time.utc(2026, 12, 10, 0, 1)
     budget = AiMaterials::UsageBudget.new
     travel_to(today - 2.minutes) { analysis.with_lock { old = budget.reserve!(analysis, "summary") } }
+    other = create_analysis_segment!
+    other_analysis = other.create_ai_audio_analysis!(source_sha256: other.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
     travel_to(today) do
-      current = analysis.with_lock { budget.reserve!(analysis, "summary") }
+      # 同じ素材の予約は二重に作らず、残っている予約を返す。
+      assert_equal old, analysis.with_lock { budget.reserve!(analysis, "summary") }
+      current = other_analysis.with_lock { budget.reserve!(other_analysis, "summary") }
       assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.admit!(old) } }
       assert_nil old.reload.admitted_at
       current.update!(state: "released")
       analysis.with_lock { budget.admit!(old) }
       assert_equal today, old.reload.admitted_at
-      assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.reserve!(analysis, "summary") } }
+      assert_raises(AiMaterials::UsageBudget::Limit) { other_analysis.with_lock { budget.reserve!(other_analysis, "summary") } }
     end
 
     travel_to(today + 1.day) do
@@ -1386,7 +1391,61 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal AiMaterials::Limits::MAX_SEGMENTS, limits.fetch("max_segments")
   end
 
+  test "長い音声の区間を分けて受け取り、失敗した分割は公開済みの区間の続きから再開する" do
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "cloud" })
+    audio = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    assert_equal [ 0, 0 ], lease.values_at(:published_segments, :published_until_ms)
+    job = AiAudioJob.find(lease[:id])
+    expires = job.lease_expires_at
+
+    travel 1.minute do
+      assert_equal 200, post_part(lease, "segments", [ [ 0, 1000 ], [ 2000, 3000 ] ], offset: 0).status
+    end
+    job.reload
+    assert_equal "running", job.state
+    assert_operator job.lease_expires_at, :>, expires
+    assert_equal [ 1, 2 ], job.ai_audio_segments.order(:position).pluck(:position)
+    assert_equal 0, AiAudioAnalysis.where(ai_audio_segment: job.ai_audio_segments).count, "解析は分割の完了後に予約する"
+    # 公開済みの数と合わない offset、前の区間と重なる区間、offset の無い従来の完了は受け付けない。
+    assert_equal 422, post_part(lease, "segments", [ [ 4000, 5000 ] ], offset: 1).status
+    assert_equal 422, post_part(lease, "segments", [ [ 2500, 5000 ] ], offset: 2).status
+    assert_equal 422, post_part(lease, "complete", [ [ 4000, 5000 ] ]).status
+
+    worker.fail(job_id: job.id, token: lease[:lease_token])
+    assert_equal 2, job.ai_audio_segments.count, "公開済みの区間は残す"
+    job.update!(state: "queued", error_code: nil)
+    lease = worker.claim
+    assert_equal [ 2, 3000 ], lease.values_at(:published_segments, :published_until_ms)
+    assert_equal 200, post_part(lease, "complete", [ [ 4000, 5000 ] ], offset: 2).status
+    job.reload
+    assert_equal "completed", job.state
+    assert_equal [ [ 1, 0 ], [ 2, 2000 ], [ 3, 4000 ] ], job.ai_audio_segments.order(:position).pluck(:position, :start_ms)
+    assert_equal %w[queued queued queued], job.ai_audio_segments.map { |segment| segment.ai_audio_analysis.transcription_state }
+    assert_equal 3, AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "split").sole.details.fetch("segment_count")
+  end
+
   private
+
+  def post_part(lease, action, intervals, offset: nil)
+    rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+    internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+    internal.header("X-AI-Lease", lease[:lease_token])
+    files = intervals.map do
+      mp3 = Tempfile.new([ "segment", ".mp3" ], binmode: true)
+      mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+      mp3.flush
+      Rack::Test::UploadedFile.new(mp3.path, "audio/mpeg")
+    end
+    body = { intervals: intervals.to_json, files: files }
+    body[:offset] = offset.to_s unless offset.nil?
+    internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
+    AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
+    internal.last_response
+  end
 
   def create_analysis_segment!
     original = create_audio!(organization: @organization)
