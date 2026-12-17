@@ -33,11 +33,8 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
     organization = Organization.new(organization_params)
     organization.audio_only_uploads = true if template == "audio_materials"
     Organization.transaction do
+      # AI の利用許可と文字起こし方式は、作成時の標準 AI利用ポリシーが決める。
       organization.save!
-      if template == "audio_materials"
-        options = AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "browser")
-        organization.create_ai_material_tenant_setting!(processing_options: options)
-      end
       record_admin_operation!(
         operation_type: "organization.created",
         target: organization,

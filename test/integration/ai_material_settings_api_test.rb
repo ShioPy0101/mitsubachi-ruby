@@ -18,55 +18,49 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  test "音声整理の処理方式と組織上限の変更はシステム管理者に限定される" do
+  test "組織のAI設定は音声処理の調整値だけをシステム管理者が変更し、ポリシーの項目は拒否する" do
     path = "/api/v1/system_admin/organizations/#{@organization.id}/ai_audio_settings"
     @membership.update!(role: :organization_admin)
     sign_in_with_magic_link(@member)
-    patch path, params: { processing_options: { enabled: true } }, as: :json
+    patch path, params: { processing_options: { bitrate_kbps: 128 } }, as: :json
     assert_response :forbidden
     admin = users(:two)
     admin.update!(role: :system_admin)
     sign_in_with_magic_link(admin)
-    patch path, params: { processing_options: { enabled: true, detection: "silence", transcription: "cloud", gemini: true }, limits: { summary_daily_requests: 5 } }, as: :json
-    assert_response :ok
-    assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
-    assert_equal 5, response.parsed_body.dig("data", "limits", "summary_daily_requests")
+    @organization.update!(ai_usage_policy: ai_usage_policies(:whisper))
 
-    patch path, params: { limits: { summary_daily_requests: 120, cloud_audio_daily_ms: 7_200_000 } }, as: :json
+    get path
     assert_response :ok
-    assert_equal 120, response.parsed_body.dig("data", "limits", "summary_daily_requests")
-    assert_equal 7_200_000, response.parsed_body.dig("data", "limits", "cloud_audio_daily_ms")
+    data = response.parsed_body.fetch("data")
+    assert_equal "Whisper", data.dig("ai_usage_policy", "name")
+    assert data.fetch("materials_allowed")
+    assert_equal "cloud", data.dig("processing_options", "transcription")
+    assert_equal "whisper", data.fetch("cloud_transcription_provider")
+
+    [ { materials_allowed: true }, { limits: { summary_daily_requests: 5 } }, { cloud_transcription_provider: "whisper" },
+      { analysis_paused: true }, { processing_options: { transcription: "browser" } } ].each do |body|
+      patch path, params: body, as: :json
+      assert_response :unprocessable_content
+      assert_equal "managed_by_policy", response.parsed_body.dig("error", "code")
+    end
 
     patch path, params: { processing_options: { bitrate_kbps: 128 } }, as: :json
     assert_response :ok
     assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
     assert_equal 128, response.parsed_body.dig("data", "processing_options", "bitrate_kbps")
+    assert_equal({ "bitrate_kbps" => 128 }, @organization.reload.ai_material_tenant_setting.processing_options.slice("bitrate_kbps"))
+    assert_not @organization.ai_material_tenant_setting.processing_options.key?("transcription")
 
-    [ -1, 1.5, 2**31 ].each do |invalid|
-      patch path, params: { limits: { summary_daily_requests: invalid } }, as: :json
-      assert_response :unprocessable_content
-    end
+    patch path, params: { processing_options: { bitrate_kbps: 100 } }, as: :json
+    assert_response :unprocessable_content
   end
 
-  test "新規組織の有効なメンバーは組織設定だけで素材整理を利用できる" do
+  test "新規組織は標準ポリシーで素材整理を利用でき、ポリシーの変更がすぐ反映される" do
     admin = users(:two)
     admin.update!(role: :system_admin)
     organization = Organization.create!(name: "New audio tenant")
-    system_path = "/api/v1/system_admin/organizations/#{organization.id}"
+    assert_equal ai_usage_policies(:browser), organization.ai_usage_policy
     base_path = "/api/v1/organizations/#{organization.id}"
-
-    sign_in_with_magic_link(admin)
-    patch "#{system_path}/ai_audio_settings", params: {
-      materials_allowed: true, processing_options: { transcription: "cloud", gemini: true }
-    }, as: :json
-    assert_response :ok
-    assert response.parsed_body.dig("data", "materials_allowed")
-
-    get "#{base_path}/audio_preferences"
-    assert_response :ok
-    assert_nil response.parsed_body.dig("data", "audio_organizing")
-    post "#{base_path}/ai_audio_uploads"
-    assert_response :forbidden
 
     # 有効な所属の作成は招待受諾後と同じ状態で、AI用のレコードは作らない。
     membership = organization.organization_memberships.create!(user: @member, role: :member, status: :active)
@@ -76,15 +70,16 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
       get "#{base_path}/audio_preferences"
       assert_response :ok
       assert response.parsed_body.dig("data", "enabled")
-      assert_equal "cloud", response.parsed_body.dig("data", "audio_organizing", "transcription")
+      assert_equal "browser", response.parsed_body.dig("data", "audio_organizing", "transcription")
       get "/api/v1/organizations/#{organizations(:two).id}/audio_preferences"
       assert_response :not_found
     end
+    assert_nil organization.reload.ai_material_tenant_setting
 
     sign_in_with_magic_link(admin)
-    patch "#{system_path}/ai_audio_settings", params: { materials_allowed: false }, as: :json
+    patch "/api/v1/system_admin/ai_usage_policies/assignments",
+      params: { organization_ids: [ organization.id ], ai_usage_policy_id: ai_usage_policies(:disabled).id }, as: :json
     assert_response :ok
-    assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
 
     sign_in_with_magic_link(@member)
     get "#{base_path}/audio_preferences"
@@ -96,10 +91,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     post "#{base_path}/ai_audio_jobs"
     assert_response :forbidden
 
-    sign_in_with_magic_link(admin)
-    patch "#{system_path}/ai_audio_settings", params: { materials_allowed: true }, as: :json
-    assert_response :ok
-    sign_in_with_magic_link(@member)
+    ai_usage_policies(:disabled).update!(ai_enabled: true, transcription_method: "gemini", cloud_correction: true)
     get "#{base_path}/audio_preferences"
     assert_response :ok
     assert_equal "cloud", response.parsed_body.dig("data", "audio_organizing", "transcription")
@@ -146,7 +138,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     post "#{@base_path}/ai_audio_uploads"
     assert_response :forbidden
 
-    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
+    configure_ai!(@organization, { "enabled" => true })
     Tempfile.create([ "fake-audio", ".mp3" ]) do |file|
       file.write("this file is not audio")
       file.flush

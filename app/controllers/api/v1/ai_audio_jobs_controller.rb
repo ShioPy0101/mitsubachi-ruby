@@ -87,7 +87,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
       else
         options
       end
-      provider = current_organization.ai_material_tenant_setting&.cloud_transcription_provider || "whisper"
+      provider = current_organization.ai_usage_policy.cloud_transcription_provider
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
           organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options,

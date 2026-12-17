@@ -6,7 +6,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @organization = organizations(:one)
     @path = "/api/v1/organizations/#{@organization.id}/ai_audio_jobs"
     @membership = @actor.active_membership_for(@organization)
-    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
+    configure_ai!(@organization, { "enabled" => true })
     @saved_paths = []
     sign_in_with_magic_link(@actor)
   end
@@ -41,10 +41,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     parent = @organization.drive_items.create!(name: "source folder", owner_user: @actor, item_type: :directory)
     audio.update!(parent: parent)
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
-    @organization.ai_material_tenant_setting.update!(processing_options: {})
+    configure_ai!(@organization, {})
     post @path, params: body, as: :json
     assert_response :forbidden
-    @organization.ai_material_tenant_setting.update!(processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
     post @path, params: body, as: :json
     assert_response :accepted
     prepared_folder_id = response.parsed_body.fetch("data").sole.fetch("output_folder_id")
@@ -74,14 +74,13 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   test "一括文字起こしはプロバイダーを固定し、利用枠待ちの処理を先送りする" do
     first = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(cloud_transcription_provider: "gemini_transcribe",
-      processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"))
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
     post @path, params: { source_ids: [ first.id, second.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
     assert_response :accepted
     jobs = response.parsed_body.fetch("data").map { |entry| AiAudioJob.find(entry.fetch("id")) }
     assert jobs.all?(&:batch_transcription?)
-    settings.update!(cloud_transcription_provider: "whisper")
+    configure_ai!(@organization, provider: "whisper")
 
     splitter = AiMaterials::WorkerJobs.new
     2.times do
@@ -159,7 +158,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   def enqueue_two_part_batch!(scheduler)
-    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "transcription" => "cloud" })
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "cloud" })
     source = create_audio!(organization: @organization)
     source.update!(file_hash: Digest::SHA256.hexdigest(wav))
     job = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
@@ -173,8 +172,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   def enqueue_dispatch_batch!(scheduler, organization: @organization, membership: @membership, ranges: [ [ 0, 2_000 ] ])
-    setting = organization.ai_material_tenant_setting || organization.build_ai_material_tenant_setting
-    setting.update!(processing_options: { "enabled" => true, "transcription" => "cloud" })
+    configure_ai!(organization, { "enabled" => true, "transcription" => "cloud" })
     source = create_audio!(organization: organization)
     source.update!(file_hash: Digest::SHA256.hexdigest(wav))
     job = AiAudioJob.create!(organization: organization, organization_membership: membership,
@@ -242,7 +240,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     unleased = enqueue_dispatch_batch!(scheduler)
     leases = scheduler.lease(limit: 3, per_owner: 5).map(&:stringify_keys)
     # Two batches of 2 seconds fit; the third waits for the next UTC day.
-    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 4_500)
+    configure_ai!(@organization, cloud_audio_daily_ms: 4_500)
     answers = internal_bulk("permit", batches: leases.map { |lease| lease.slice("id", "lease_token") } +
       [ { "id" => unleased.id, "lease_token" => SecureRandom.uuid } ])
     assert_equal [ %w[permitted permitted deferred], "unavailable" ], [ answers.first(3).pluck("status"), answers.last.fetch("status") ]
@@ -256,14 +254,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ "quota_waiting", 0 ], batches.third.reload.slice(:state, :attempts).values
 
     # An allocation switched off never recovers: the batch is finished.
-    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
+    configure_ai!(@organization, cloud_audio_daily_ms: 0)
     fresh = enqueue_dispatch_batch!(scheduler)
     refused = scheduler.lease(limit: 5, per_owner: 5).map(&:stringify_keys)
     assert_equal [ unleased.id, fresh.id ], refused.pluck("id")
     assert_equal %w[rejected rejected], scheduler.permit_all(refused.map { |lease| lease.slice("id", "lease_token") }).pluck(:status)
     assert_equal "failed", fresh.reload.state
     assert_equal "analysis_limit", AiAuditEvent.where(event: "failed", audio_job_id: fresh.ai_audio_job_id).sole.details.fetch("reason")
-    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 4_500)
+    configure_ai!(@organization, cloud_audio_daily_ms: 4_500)
 
     # Permitting again does not reserve twice.
     assert_equal %w[permitted permitted], internal_bulk("permit", batches: leases.first(2).map { |lease| lease.slice("id", "lease_token") }).pluck("status")
@@ -385,9 +383,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     original_name = audio.filename
     original_path = audio.absolute_storage_path
     audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
-    @organization.ai_material_tenant_setting.update!(
-      processing_options: { "enabled" => true, "detection" => "browser_vad" }
-    )
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad" })
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
 
     assert_difference "DriveItem.count", 1 do
@@ -444,7 +440,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
     assert_response :accepted
     job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
-    @organization.ai_material_tenant_setting.update!(materials_allowed: false)
+    @organization.ai_usage_policy.update!(ai_enabled: false)
     assert_nil AiMaterials::WorkerJobs.new.claim
     assert_equal "failed", job.reload.state
     assert_equal "source_unavailable", job.error_code
@@ -539,9 +535,32 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal turbo_model, AiAuditEvent.find_by!(analysis_id: job[:id], event: "saved").details.fetch("model")
   end
 
+  test "利用量制限が無効なポリシーは上限値を保持したまま拒否せず、利用実績は記録する" do
+    policy = configure_ai!(@organization, summary_daily_requests: 1, summary_monthly_requests: 1)
+    policy.update!(usage_limits_enabled: false)
+    segments = 2.times.map do
+      segment = create_analysis_segment!
+      segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+        transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+      segment
+    end
+    segments.each do |segment|
+      post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+      assert_response :accepted
+    end
+
+    worker = AiMaterials::AnalysisWorker.new
+    2.times do
+      job = worker.claim
+      worker.permit(id: job[:id], token: job[:lease_token])
+    end
+    assert_equal 2, AiAudioAnalysisUsage.where(organization: @organization, operation: "summary").count
+    assert segments.none? { |segment| segment.ai_audio_analysis.reload.error_code == "quota_waiting" }
+    assert_equal 1, policy.reload.summary_daily_requests
+  end
+
   test "組織の配分を使い切った補正は失敗にせず回復時刻まで待ち、回復後に予約して実行する" do
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(summary_daily_requests: 1)
+    configure_ai!(@organization, summary_daily_requests: 1)
     first, second = 2.times.map do
       segment = create_analysis_segment!
       segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
@@ -574,7 +593,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "実行直前に配分が足りない補正は回復時刻を返し、ワーカーの報告で試行回数を使わずに待つ" do
-    settings = @organization.ai_material_tenant_setting
     segment = create_analysis_segment!
     analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
       transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
@@ -585,7 +603,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     job = worker.claim
     # The reservation is from yesterday and today's allocation is already used.
     usage.update_columns(created_at: 1.day.ago)
-    settings.update!(summary_daily_requests: 1)
+    configure_ai!(@organization, summary_daily_requests: 1)
     other = create_analysis_segment!
     other_analysis = other.create_ai_audio_analysis!(source_sha256: other.drive_item.file_hash,
       transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
@@ -606,7 +624,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "reserved", usage.reload.state
 
     # An allocation an administrator switched off still fails at once.
-    settings.update!(summary_daily_requests: 0)
+    configure_ai!(@organization, summary_daily_requests: 0)
     zero = create_analysis_segment!
     zero.create_ai_audio_analysis!(source_sha256: zero.drive_item.file_hash,
       transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
@@ -640,8 +658,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "UTC日付をまたいだ予約は初回推論前に新しい日次枠を確認する" do
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(summary_daily_requests: 1)
+    configure_ai!(@organization, summary_daily_requests: 1)
     segment = create_analysis_segment!
     analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
       transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
@@ -919,7 +936,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
-    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
+    configure_ai!(@organization, cloud_audio_daily_ms: 0)
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     assert_no_difference "AiAudioAnalysisUsage.count" do
@@ -934,8 +951,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
     previous = ENV[key]
     ENV[key] = "0"
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(summary_daily_requests: 0)
+    configure_ai!(@organization, summary_daily_requests: 0)
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
@@ -969,7 +985,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
     segment = create_analysis_segment!
     job = segment.ai_audio_job
     root = @organization.drive_items.create!(name: "放送", owner_user: @actor, item_type: :directory)
@@ -1082,7 +1098,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(schema))
-    @organization.ai_material_tenant_setting.update!(processing_options: {
+    configure_ai!(@organization, {
       "enabled" => true, "gemini" => true, "transcription" => "browser"
     })
     segment = create_analysis_segment!
@@ -1147,8 +1163,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
         SELECT EXISTS (SELECT 1 FROM changed)
       $$;
     SQL
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" },
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" },
       summary_daily_requests: 1)
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -1160,7 +1175,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     connection.execute("INSERT INTO ai_audio_collection_reviews (audio_job_id, state) VALUES (#{job.id}, 'failed')")
 
     # An allocation switched off refuses, and the review stays failed.
-    settings.update!(summary_daily_requests: 0)
+    configure_ai!(@organization, summary_daily_requests: 0)
     post "#{@path}/#{job.id}/retry_collection_review"
     assert_response :too_many_requests
     assert_equal "failed", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
@@ -1169,7 +1184,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     # An allocation used up for today accepts the retry; the summary waits
     # for the next UTC day without a reservation, and the review reserves it.
-    settings.update!(summary_daily_requests: 1)
+    configure_ai!(@organization, summary_daily_requests: 1)
     post "#{@path}/#{job.id}/retry_collection_review"
     assert_response :accepted
     assert_equal "waiting", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
@@ -1179,7 +1194,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection.execute("UPDATE ai_audio_collection_reviews SET state = 'failed'")
     analysis.update_columns(summary_state: "failed", error_code: "collection_review_failed", available_at: nil)
-    settings.update!(summary_daily_requests: 2)
+    configure_ai!(@organization, summary_daily_requests: 2)
     before = analysis.updated_at
     post "#{@path}/#{job.id}/retry_collection_review"
     assert_response :accepted
@@ -1197,7 +1212,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
     segment = create_analysis_segment!
     job = segment.ai_audio_job
     job.update!(processing_options: { "gemini" => true, "transcription" => "browser" })
@@ -1227,8 +1242,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    tenant = @organization.ai_material_tenant_setting
-    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
     audio = create_audio!(organization: @organization)
     audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
     root = @organization.drive_items.create!(name: "保存先", owner_user: @actor, item_type: :directory)
@@ -1265,11 +1279,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       "execution_mode" => "fast", "configured_mode" => "fast", "attempt" => "webgpu-turbo",
       "model" => "onnx-community/whisper-large-v3-turbo" }, audit.where(event: "failed").sole.details)
     assert_nil AiMaterials::WorkerJobs.new.claim
-    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
     new_token = SecureRandom.uuid
     post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
     assert_response :conflict
-    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser" })
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser" })
     assert_no_difference "DriveItem.count" do
       post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
       assert_response :ok

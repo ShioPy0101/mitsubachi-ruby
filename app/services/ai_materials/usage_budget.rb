@@ -7,22 +7,6 @@ module AiMaterials
     # Gateway precharges each attempt. At most six Agent requests use up to
     # 173,304 micro-USD each. The worker settles the reservation after success.
     SUMMARY_RESERVATION_MICRO_USD = 1_040_000
-    # Defaults allow an organization the most the Gemini free tier can serve
-    # in a day, so the allocation never stops work the provider would accept.
-    # The Gateway still admits every request against the real shared quota.
-    #   summary: gemini-3.1-flash-lite, 200 requests a day (RPD).
-    #   audio: gemini-transcribe-1, 300 requests a day of at most one batch
-    #   each (3,599,000 ms, about 90k tokens, within 100k TPM): RPD binds.
-    # Months use 31 days. An organization administrator can set lower values.
-    FREE_TIER_SUMMARY_REQUESTS_PER_DAY = 200
-    FREE_TIER_TRANSCRIPTION_REQUESTS_PER_DAY = 300
-    LIMIT_DEFAULTS = {
-      cloud_audio_daily_ms: FREE_TIER_TRANSCRIPTION_REQUESTS_PER_DAY * TranscriptionBatchPlan::MAXIMUM_MS,
-      cloud_audio_monthly_ms: FREE_TIER_TRANSCRIPTION_REQUESTS_PER_DAY * TranscriptionBatchPlan::MAXIMUM_MS * 31,
-      summary_daily_requests: FREE_TIER_SUMMARY_REQUESTS_PER_DAY,
-      summary_monthly_requests: FREE_TIER_SUMMARY_REQUESTS_PER_DAY * 31
-    }.freeze
-
     # 音声時間はWeb APIのJSONで正確に扱える整数、回数はPostgreSQLのintegerの範囲に収める。
     MAXIMUMS = {
       "cloud_audio_daily_ms" => (2**53 - 1), "cloud_audio_monthly_ms" => (2**53 - 1),
@@ -71,14 +55,13 @@ module AiMaterials
       settings
     end
 
-    def self.limits(settings)
-      LIMIT_DEFAULTS.to_h do |key, default|
-        [ key.to_s, settings&.public_send(key) || default ]
-      end
+    # 組織の上限は AI利用ポリシーが決める。利用量制限が無効なポリシーでは、利用実績は
+    # 記録するが、判定のための集計と全体のロックを省く（拒否しない）。値が nil の期間は上限なし。
+    def self.enforced_limits(organization)
+      organization.ai_usage_policy.enforced_limits
     end
 
     def reserve!(analysis, operation)
-      lock_accounting!
       charge = estimate(analysis, operation)
       check_limits!(analysis, operation, charge, Time.current.utc)
       job = analysis.ai_audio_segment.ai_audio_job
@@ -93,7 +76,6 @@ module AiMaterials
     def admit!(usage)
       return if usage.admitted_at?
 
-      lock_accounting!
       now = Time.current.utc
       if usage.created_at.utc.to_date != now.to_date
         charge = usage.attributes.symbolize_keys
@@ -110,19 +92,25 @@ module AiMaterials
     def admit_groups!(groups, operation)
       return {} if groups.empty?
 
-      lock_accounting!
       now = Time.current.utc
       attribute = operation == "transcription" ? :audio_ms : :request_count
       prefix, suffix = operation == "transcription" ? [ "cloud_audio", "ms" ] : [ "summary", "requests" ]
       refusals = {}
       created = []
       admitted = []
-      groups.group_by { |group| group.fetch(:job).organization_id }.each_value do |list|
+      by_organization = groups.group_by { |group| group.fetch(:job).organization_id }.values
+      limits_by_organization = by_organization.to_h do |list|
+        [ list.first.fetch(:job).organization_id, self.class.enforced_limits(list.first.fetch(:job).organization) ]
+      end
+      lock_accounting! if limits_by_organization.values.any?
+      by_organization.each do |list|
         organization = list.first.fetch(:job).organization
-        limits = self.class.limits(organization.ai_material_tenant_setting)
-        accounted = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES, organization: organization, operation: operation)
+        limits = limits_by_organization.fetch(organization.id)
         periods = { daily: now.beginning_of_day, monthly: now.beginning_of_month }
-        used = periods.transform_values { |start| accounted.where("COALESCE(admitted_at, created_at) >= ?", start).sum(attribute) }
+        if limits
+          accounted = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES, organization: organization, operation: operation)
+          used = periods.transform_values { |start| accounted.where("COALESCE(admitted_at, created_at) >= ?", start).sum(attribute) }
+        end
         list.each do |group|
           reserved = group.fetch(:reserved).reject(&:admitted_at?)
           reserved_ids = group.fetch(:reserved).map(&:ai_audio_analysis_id)
@@ -131,13 +119,15 @@ module AiMaterials
           # A reservation from an earlier day counts again in the period it is admitted.
           requested = charges.sum { |_, charge| charge.fetch(attribute) } +
             reserved.sum { |usage| usage.created_at.utc.to_date == now.to_date ? 0 : usage.public_send(attribute) }
-          limit = refusal(used, periods.keys.index_with { |key| limits.fetch("#{prefix}_#{key}_#{suffix}") }, requested, attribute, now)
-          if limit
-            refusals[group.fetch(:key)] = limit
-            next
-          end
+          if limits
+            limit = refusal(used, periods.keys.index_with { |key| limits.fetch("#{prefix}_#{key}_#{suffix}") }, requested, attribute, now)
+            if limit
+              refusals[group.fetch(:key)] = limit
+              next
+            end
 
-          used.transform_values! { |value| value + requested }
+            used.transform_values! { |value| value + requested }
+          end
           job = group.fetch(:job)
           charges.each do |analysis, charge|
             created << charge.merge(ai_audio_analysis_id: analysis.id, operation: operation, state: "reserved",
@@ -169,6 +159,10 @@ module AiMaterials
 
     def check_limits!(analysis, operation, charge, now, exclude_id: nil)
       job = analysis.ai_audio_segment.ai_audio_job
+      organization_limits = self.class.enforced_limits(job.organization)
+      return unless organization_limits
+
+      lock_accounting!
       usage = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES)
       usage = usage.where.not(id: exclude_id) if exclude_id
       month = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_month)
@@ -179,7 +173,6 @@ module AiMaterials
       attribute = operation == "transcription" ? :audio_ms : :request_count
       prefix, suffix = operation == "transcription" ? [ "cloud_audio", "ms" ] : [ "summary", "requests" ]
       organization = job.organization
-      organization_limits = self.class.limits(organization.ai_material_tenant_setting)
       windows = { daily: day, monthly: month }
       used = windows.to_h do |period, relation|
         [ period, relation.where(organization: organization, operation: operation).sum(attribute) ]
@@ -193,7 +186,7 @@ module AiMaterials
     # the first period that refuses and recovers when every refusing period
     # has ended, unless one of them can never admit the request.
     def refusal(used, limits, requested, attribute, now)
-      refusing = limits.keys.select { |period| used.fetch(period) + requested > limits.fetch(period) }
+      refusing = limits.keys.select { |period| limits.fetch(period) && used.fetch(period) + requested > limits.fetch(period) }
       return if refusing.empty?
 
       recoverable = refusing.all? { |period| limits.fetch(period).positive? && requested <= limits.fetch(period) }
