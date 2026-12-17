@@ -198,8 +198,9 @@ module AiMaterials
           # that fits. This is the only case that changes the batch layout.
           repack!(batch, maximum, now, attempts: batch.attempts - 1)
         elsif payload["quota"] == true
+          # analysis_limit はテナントの利用枠（組織の上限）による待機。ポリシーを緩めたときに再評価する。
           batch.update!(state: "quota_waiting", available_at: retry_at, lease_token: nil, lease_expires_at: nil,
-            attempts: batch.attempts - 1, quota_wait_started_at: now)
+            attempts: batch.attempts - 1, quota_wait_started_at: now, allocation_wait: code == "analysis_limit")
           audit(batch, "quota_waiting", reason: code, retry_after_seconds: delay, **details)
         elsif payload["retryable"] == true && requested_time.is_a?(Time) && batch.attempts < MAX_ATTEMPTS
           # The worker sends retry_at only for transient failures it retries.
