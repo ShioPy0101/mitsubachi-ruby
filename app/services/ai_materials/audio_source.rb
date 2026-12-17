@@ -5,23 +5,33 @@ module AiMaterials
       "wav" => %w[audio/x-wav audio/wav],
       "flac" => %w[audio/flac audio/x-flac]
     }.freeze
-    MAX_BYTES = 100.megabytes
 
     class Unsupported < StandardError; end
     class TooLarge < StandardError; end
 
-    def self.path!(item)
+    # 利用者が選んだ元音声。上限はシステム共通設定（ai_system_settings）の値。
+    def self.source_path!(item)
+      path!(item, Limits.max_source_bytes)
+    end
+
+    # 分割で作った区間ファイル。上限は内部の定数で、元音声の設定とは独立している。
+    def self.segment_path!(item)
+      path!(item, Limits::MAX_SEGMENT_FILE_BYTES)
+    end
+
+    def self.path!(item, max_bytes)
       raise Unsupported unless item.file? && DriveItem.valid_storage_key?(item.effective_storage_key)
 
       path = item.absolute_storage_path
       stat = path.lstat
       raise Unsupported unless stat.file? && stat.size.positive?
-      raise TooLarge if stat.size > MAX_BYTES
+      raise TooLarge if stat.size > max_bytes
       raise Unsupported unless TYPES.fetch(item.extension.to_s.downcase, []).include?(Marcel::MimeType.for(path))
 
       path.to_s
     rescue SystemCallError
       raise ActiveRecord::RecordNotFound
     end
+    private_class_method :path!
   end
 end
