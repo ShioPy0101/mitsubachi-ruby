@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_17_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_000100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -145,18 +145,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_000000) do
   end
 
   create_table "ai_material_tenant_settings", force: :cascade do |t|
-    t.boolean "analysis_paused", default: false, null: false
     t.jsonb "processing_options", default: {}, null: false
     t.datetime "created_at", null: false
     t.bigint "organization_id", null: false
     t.datetime "updated_at", null: false
-    t.bigint "cloud_audio_daily_ms"
-    t.bigint "cloud_audio_monthly_ms"
-    t.integer "summary_daily_requests"
-    t.integer "summary_monthly_requests"
-    t.string "cloud_transcription_provider", default: "whisper", null: false
     t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
-    t.check_constraint "cloud_transcription_provider::text = ANY (ARRAY['whisper'::character varying, 'gemini_transcribe'::character varying]::text[])", name: "ai_material_tenant_cloud_transcription_provider"
   end
 
   create_table "ai_usage_policies", force: :cascade do |t|

@@ -33,8 +33,7 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
         current = AiMaterials::ProcessingOptions.for(current_organization)
         tuning = AiMaterials::ProcessingOptions.validate!(current.merge(options)).except(*AiMaterials::ProcessingOptions::POLICY_KEYS)
         record = current_organization.ai_material_tenant_setting || current_organization.build_ai_material_tenant_setting
-        # 旧項目（ポリシーへ移した値）は削除用の後続リリースまで残し、音声処理の調整値だけを書き換える。
-        record.update!(processing_options: record.processing_options.slice(*AiMaterials::ProcessingOptions::POLICY_KEYS).merge(tuning))
+        record.update!(processing_options: tuning)
         changes.merge!(record.previous_changes.slice("processing_options"))
       end
       unless audio_only.nil?
