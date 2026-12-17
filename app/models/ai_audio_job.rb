@@ -64,10 +64,18 @@ class AiAudioJob < ApplicationRecord
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
+      quota_wait_cancelled: quota_wait_cancelled?,
       **batch_transcription_status,
       **(processing_options ? analysis_progress : {})
     }
   end
+  # 利用枠の回復待ちを取り消した工程が残っている（失敗ではない）。再試行すると消える。
+  def quota_wait_cancelled?
+    AiAudioAnalysis.joins(:ai_audio_segment).where(ai_audio_segments: { ai_audio_job_id: id },
+      error_code: AiMaterials::QuotaWaitCancel::CODE).exists? ||
+      AiMaterials::CollectionReview.status(id)&.fetch("error_code", nil) == "review_cancelled"
+  end
+
   def organizing_in_progress?
     return false unless processing_options
     return false if browser_run_state == "ended"
