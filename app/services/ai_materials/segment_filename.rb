@@ -1,12 +1,15 @@
 module AiMaterials
   class SegmentFilename
+    # A proposed title is cleaned, not refused: characters a name cannot hold
+    # become spaces and it is cut to a length a file name holds. Whatever its
+    # length or script, a title with something left is used.
     def self.clean(title)
-      return unless title.is_a?(String) && title.valid_encoding? && title.length.between?(1, 100)
+      return unless title.is_a?(String)
 
-      stem = title.unicode_normalize(:nfkc).gsub(/[<>:"\/\\|?*\p{Cc}\p{Cf}]/, " ")
+      stem = title.scrub("").unicode_normalize(:nfkc).gsub(/[<>:"\/\\|?*\p{Cc}\p{Cf}]/, " ")
         .strip.sub(/(?:\.mp3)+\z/i, "").gsub(/\s+/, " ").gsub(/\A[. ]+|[. ]+\z/, "")
-      stem = stem.each_grapheme_cluster.take(60).join
-      stem if stem.match?(/[\p{Han}\p{Hiragana}\p{Katakana}]/)
+      stem = stem.each_grapheme_cluster.take(60).join.rstrip
+      stem.presence
     end
 
     def self.apply(item, segment, title)

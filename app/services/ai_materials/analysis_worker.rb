@@ -26,9 +26,22 @@ module AiMaterials
                       gateway_settings_unavailable meter_unavailable inference_paused
                       quota_not_configured quota_request_too_large] + QUOTA_CODES,
       "gemini" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_safety_block provider_timeout
-                     provider_unreachable provider_quota_exhausted provider_quota_disabled],
+                     provider_unreachable provider_quota_exhausted provider_quota_disabled provider_invalid_json
+                     provider_invalid_review_items provider_output_truncated quota_unavailable],
       "workers_ai" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_timeout]
     }.freeze
+
+    MODEL_NAME = /\A[a-z0-9][a-z0-9._-]{0,99}\z/
+
+    # Who stopped the work, as the worker and the Gateway report it. Kept apart
+    # from the HTTP statuses and the failure code.
+    FAILURE_CLASSES = %w[provider_error provider_quota network provider_contract provider_rejected
+                         rejected apply_failed stale stalled timeout prerequisite internal].freeze
+
+    # A model name the Gateway reported, or nil.
+    def self.model_name(value)
+      value if value.is_a?(String) && value.match?(MODEL_NAME)
+    end
 
     # Waits the worker may report. Older Gateways refused with their own codes.
     WAITABLE_CODES = {
@@ -105,8 +118,11 @@ module AiMaterials
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
           lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))
-        usage.update!(state: "consumed")
-        AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
+        # The reservation names the model planned; the result names the one
+        # the Gateway used from its pool, which is what is kept.
+        model = fields[(operation == "summary" ? :summary_model : :transcription_model)]
+        usage.update!(state: "consumed", model: model)
+        AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
           filename_changed: renamed, **provider_post_metadata(result))
         SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
@@ -154,9 +170,14 @@ module AiMaterials
       return {} unless FAILURE_CODES.fetch(source, []).include?(code)
 
       details = { failure_source: source, failure_code: code }
+      details[:failure_class] = failure["failure_class"] if FAILURE_CLASSES.include?(failure["failure_class"])
+      details[:model] = failure["model"] if failure["model"].is_a?(String) && failure["model"].match?(MODEL_NAME)
+      reason = failure["provider_block_reason"]
+      details[:provider_block_reason] = reason if reason.is_a?(String) && reason.match?(/\A[A-Z_]{1,64}\z/)
       %w[provider_status gateway_status].each do |key|
         value = failure[key]
-        details[key.to_sym] = value if value.is_a?(Integer) && value.between?(300, 599)
+        # A provider that answered HTTP 200 with something unreadable keeps its 200.
+        details[key.to_sym] = value if value.is_a?(Integer) && value.between?(200, 599)
       end
       id = failure["gateway_request_id"]
       details[:gateway_request_id] = id if id.is_a?(String) && id.match?(/\A[0-9a-f-]{36}\z/i)
@@ -191,7 +212,7 @@ module AiMaterials
 
     def validate_transcription!(result, usage, segment)
       text, language, model, duration, requests = result.values_at("transcription", "language", "model", "audio_ms", "request_count")
-      unless text.is_a?(String) && text.length <= SegmentAnalyses::MAX_TEXT &&
+      unless text.is_a?(String) &&
           (language.nil? || (language.is_a?(String) && language.length <= 32)) &&
           [ UsageBudget::TRANSCRIPTION_MODEL, "mock" ].include?(model) &&
           duration.is_a?(Integer) && duration.between?(1, usage.audio_ms) &&
@@ -210,12 +231,14 @@ module AiMaterials
     def validate_summary!(result, usage)
       text, category, keywords, entities, model = result.values_at("summary", "category", "keywords", "entities", "model")
       correction, status, version, cost = result.values_at("corrected_transcription", "correction_status", "railway_data_version", "estimated_cost_micro_usd")
-      unless text.is_a?(String) && text.length.between?(1, 4_000) &&
-          category.is_a?(String) && category.length <= 120 &&
-          [ keywords, entities ].all? { |items| items.is_a?(Array) && items.length <= 30 && items.all? { |item| item.is_a?(String) && item.length <= 120 } } &&
-          [ UsageBudget::SUMMARY_MODEL, "mock" ].include?(model) &&
+      # What the provider answered is stored as it is: only the types are
+      # checked, not lengths or counts. The model is the one the Gateway
+      # used from its pool.
+      unless text.is_a?(String) && text.present? && category.is_a?(String) &&
+          [ keywords, entities ].all? { |items| items.is_a?(Array) && items.all?(String) } &&
+          model.is_a?(String) && model.match?(MODEL_NAME) &&
           [ nil, "applied", "not_applied", "non_transit" ].include?(status) &&
-          (status == "applied" ? correction.is_a?(String) && correction.present? && correction.length <= 18_000 : correction.nil?) &&
+          (status == "applied" ? correction.is_a?(String) && correction.present? : correction.nil?) &&
           (version.nil? || version.is_a?(String) && version.match?(/\A[0-9a-f]{64}\z/)) &&
           (cost.nil? || cost.is_a?(Integer) && cost.between?(0, usage.estimated_cost_micro_usd))
         raise InvalidResult
