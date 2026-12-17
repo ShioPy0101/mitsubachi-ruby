@@ -1,7 +1,6 @@
 module AiMaterials
   class WorkerJobs
     LEASE = 15.minutes
-    MAX_SEGMENTS = 100
     class InvalidLease < StandardError; end
     class InvalidOutput < StandardError; end
     class NotAuthorized < StandardError; end
@@ -23,7 +22,7 @@ module AiMaterials
 
           begin
             source, = authorized_items!(job)
-            source_path = AudioSource.path!(source)
+            source_path = AudioSource.source_path!(source)
           rescue ActiveRecord::RecordNotFound, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid, NotAuthorized
             job.update!(state: "failed", error_code: "source_unavailable")
             next
@@ -32,7 +31,7 @@ module AiMaterials
           {
             id: job.id, organization_id: job.organization_id, source_path: source_path,
             lease_token: job.lease_token, browser_vad: job.browser_vad,
-            split_options: job.processing_options&.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")&.merge("browser_transcription" => job.processing_options["transcription"] == "browser")
+            split_options: split_options(job)
           }
         end
         return if result == :empty
@@ -58,7 +57,7 @@ module AiMaterials
       job.with_lock do
         verify_lease!(job, token)
         source, destination, folder = authorized_items!(job, lock: true)
-        AudioSource.path!(source)
+        AudioSource.source_path!(source)
         folder ||= create_output_folder!(job, source, destination) if intervals.any?
         segments = intervals.zip(files).map.with_index do |((start_ms, end_ms), file), index|
           segment = publish_segment!(job, folder, file, index + 1, published)
@@ -93,6 +92,15 @@ module AiMaterials
 
     private
 
+    # 音声処理の値はジョブ作成時のスナップショット、長さ・区間数の上限は Ruby の今の値。
+    # browser_transcription は maximum_segment_ms を読まない古い Go のために残す。
+    def split_options(job)
+      options = ProcessingOptions::DEFAULTS.merge(job.processing_options || {})
+      browser = options["transcription"] == "browser"
+      options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
+        .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser))
+    end
+
     def create_output_folder!(job, source, destination)
       job.organization.drive_items.create!(
         parent: destination, owner_user: job.organization_membership.user,
@@ -125,7 +133,7 @@ module AiMaterials
     end
 
     def validate_outputs!(intervals, files)
-      unless intervals.is_a?(Array) && files.is_a?(Array) && intervals.length == files.length && intervals.length <= MAX_SEGMENTS
+      unless intervals.is_a?(Array) && files.is_a?(Array) && intervals.length == files.length && intervals.length <= Limits::MAX_SEGMENTS
         raise InvalidOutput
       end
 
@@ -139,7 +147,7 @@ module AiMaterials
 
         start_ms, end_ms = interval
         unless start_ms.is_a?(Integer) && end_ms.is_a?(Integer) &&
-            start_ms >= cursor && end_ms > start_ms && end_ms <= 2.hours.to_i * 1000
+            start_ms >= cursor && end_ms > start_ms && end_ms <= Limits::MAX_SOURCE_DURATION_MS
           raise InvalidOutput
         end
 

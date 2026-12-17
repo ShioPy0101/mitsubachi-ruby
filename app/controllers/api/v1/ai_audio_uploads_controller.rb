@@ -6,7 +6,7 @@ class Api::V1::AiAudioUploadsController < Api::V1::DriveItemsController
     unless file.is_a?(ActionDispatch::Http::UploadedFile)
       return render_api_error(:invalid_file, "音声ファイルを指定してください", status: :unprocessable_content)
     end
-    if file.size > [ AiMaterials::AudioSource::MAX_BYTES, Rails.configuration.x.max_upload_size_bytes ].min
+    if file.size > [ AiMaterials::Limits.max_source_bytes, Rails.configuration.x.max_upload_size_bytes ].min
       return render_api_error(:payload_too_large, "音声ファイルが上限を超えています", status: :content_too_large)
     end
 

@@ -1343,6 +1343,49 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal folder_id, audio.reload.parent_id
   end
 
+  test "元音声の最大サイズはシステム共通設定で判定し、区間ファイルの上限とは分ける" do
+    AiSystemSetting.create!(max_source_bytes: 1.megabyte)
+    large = create_audio!(organization: @organization, content: wav(1.megabyte))
+    post @path, params: { source_ids: [ large.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :content_too_large
+    # 区間ファイルは内部の上限で判定し、元音声の設定に左右されない。
+    assert_equal large.absolute_storage_path.to_s, AiMaterials::AudioSource.segment_path!(large)
+
+    AiSystemSetting.current.update!(max_source_bytes: 2.megabytes)
+    post @path, params: { source_ids: [ large.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    AiSystemSetting.current.update!(max_source_bytes: 1.megabyte)
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    assert_equal "source_unavailable", AiAudioJob.find(response.parsed_body.dig("data", 0, "id")).error_code
+  end
+
+  test "claim は音声処理の値と長さ・区間数の上限を Go に渡す" do
+    audio = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    options = AiMaterials::WorkerJobs.new.claim.fetch(:split_options)
+    assert_equal({ "bitrate_kbps" => 96, "minimum_silence_ms" => 500, "noise_db" => -35, "padding_ms" => 150,
+      "browser_transcription" => false, "maximum_duration_ms" => AiMaterials::Limits::MAX_SOURCE_DURATION_MS,
+      "maximum_segments" => AiMaterials::Limits::MAX_SEGMENTS }, options)
+
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "browser", "noise_db" => -40 })
+    second = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ second.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    options = AiMaterials::WorkerJobs.new.claim.fetch(:split_options)
+    assert_equal [ -40, true, AiMaterials::Limits::BROWSER_SEGMENT_MS ], options.values_at("noise_db", "browser_transcription", "maximum_segment_ms")
+  end
+
+  test "利用者の設定 API は入力の確認に使う上限を返す" do
+    AiSystemSetting.create!(max_source_bytes: 200.megabytes)
+    get "/api/v1/organizations/#{@organization.id}/audio_preferences"
+    assert_response :ok
+    limits = response.parsed_body.dig("data", "limits")
+    assert_equal 200.megabytes, limits.fetch("max_source_bytes")
+    assert_equal AiMaterials::Limits::MAX_SOURCES, limits.fetch("max_sources")
+    assert_equal AiMaterials::Limits::MAX_SEGMENTS, limits.fetch("max_segments")
+  end
+
   private
 
   def create_analysis_segment!
@@ -1365,8 +1408,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     file
   end
 
-  def wav
-    samples = "\0" * 160
+  def wav(bytes = 160)
+    samples = "\0" * bytes
     "RIFF" + [ 36 + samples.bytesize ].pack("V") + "WAVEfmt " +
       [ 16, 1, 1, 8000, 16000, 2, 16 ].pack("VvvVVvv") + "data" + [ samples.bytesize ].pack("V") + samples
   end

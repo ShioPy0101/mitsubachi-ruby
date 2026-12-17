@@ -1,16 +1,14 @@
 module AiMaterials
   module BrowserVad
     FIELDS = %w[schema_version method model duration_ms speech_ms segment_count segments source_sha256].sort.freeze
-    MAX_DURATION_MS = 2.hours.in_milliseconds.to_i
-    MAX_SEGMENTS = 100
 
     class Invalid < StandardError; end
 
     def self.validate!(result, source)
       unless result.is_a?(Hash) && result.keys.sort == FIELDS &&
           result["schema_version"].eql?(1) && result["method"] == "browser" && result["model"] == "silero-vad-legacy" &&
-          result["duration_ms"].is_a?(Integer) && result["duration_ms"].between?(1, MAX_DURATION_MS) &&
-          result["segments"].is_a?(Array) && result["segments"].length <= MAX_SEGMENTS &&
+          result["duration_ms"].is_a?(Integer) && result["duration_ms"].between?(1, Limits::MAX_SOURCE_DURATION_MS) &&
+          result["segments"].is_a?(Array) && result["segments"].length <= Limits::MAX_SEGMENTS &&
           result["segment_count"].eql?(result["segments"].length)
         raise Invalid
       end

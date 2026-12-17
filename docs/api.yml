@@ -2473,8 +2473,37 @@ paths:
       operationId: readOrganizationAudioPreferences
       summary: Read upload format restrictions and organization AI processing preferences for the active member.
       responses:
-        "200": { description: Organization preferences and effective AI availability. }
+        "200":
+          description: >-
+            Organization preferences and effective AI availability. When AI is available, limits carries
+            max_source_bytes, max_sources, max_source_duration_ms and max_segments for input checks and guidance;
+            the APIs still decide.
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/ai_system_settings:
+    get:
+      operationId: readAiSystemSettings
+      summary: Read the AI system settings (max_source_bytes), their allowed range, and the fixed constraints.
+      responses:
+        "200": { description: "data: { max_source_bytes, lock_version }, ranges, fixed." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateAiSystemSettings
+      summary: Update the maximum source audio size. The change is recorded in ai_audit_events (operation ai_system_settings).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [max_source_bytes, lock_version]
+              properties:
+                max_source_bytes: { type: integer, minimum: 1048576, maximum: 524288000 }
+                lock_version: { type: integer }
+      responses:
+        "200": { description: Updated settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Another administrator changed the settings first. }
+        "422": { description: The size is outside the allowed range. }
   /api/v1/system_admin/organizations/{organization_id}/ai_audio_settings:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"

@@ -127,7 +127,7 @@ class Api::V1::DriveItemsController < ApplicationController
           return render_api_error(:forbidden, "AI素材アップロードの利用権限がありません", status: :forbidden)
         end
       end
-      if upload_too_large?(uploaded_file) || (ai_intake && uploaded_file.size > AiMaterials::AudioSource::MAX_BYTES)
+      if upload_too_large?(uploaded_file) || (ai_intake && uploaded_file.size > AiMaterials::Limits.max_source_bytes)
         render_api_error(:payload_too_large, "ファイルサイズが上限を超えています", status: :content_too_large)
         return
       end
