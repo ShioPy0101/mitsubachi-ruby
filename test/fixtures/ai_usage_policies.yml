@@ -1,0 +1,25 @@
+# マイグレーションで作る初期ポリシーと同じ内容。標準はブラウザ。
+browser:
+  name: ブラウザ
+  ai_enabled: true
+  transcription_method: browser
+  cloud_correction: true
+  default_policy: true
+
+whisper:
+  name: Whisper
+  ai_enabled: true
+  transcription_method: whisper
+  cloud_correction: true
+
+gemini:
+  name: Gemini
+  ai_enabled: true
+  transcription_method: gemini
+  cloud_correction: true
+
+disabled:
+  name: 使用不可
+  ai_enabled: false
+  transcription_method: none
+  cloud_correction: false

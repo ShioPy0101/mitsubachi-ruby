@@ -1,6 +1,5 @@
 module AiMaterials
   class SegmentAnalyses
-    MAX_TEXT = 12_000
     MAX_ATTEMPTS = 4
     BROWSER_MODEL = "onnx-community/whisper-base"
     BROWSER_MODELS = [ BROWSER_MODEL, "onnx-community/whisper-large-v3-turbo", "onnx-community/whisper-tiny" ].freeze
@@ -63,9 +62,9 @@ module AiMaterials
       duration_ms = payload["duration_ms"]
       expected_duration = segment.end_ms - segment.start_ms
       unless payload["schema_version"].eql?(1) && BROWSER_MODELS.include?(model) &&
-          text.is_a?(String) && text.length <= MAX_TEXT &&
+          text.is_a?(String) && text.length <= Limits::MAX_TRANSCRIPT_CHARS &&
           [ nil, "ja", "en" ].include?(language) &&
-          duration_ms.is_a?(Integer) && duration_ms.positive? && duration_ms <= 300_000 &&
+          duration_ms.is_a?(Integer) && duration_ms.positive? && duration_ms <= Limits::BROWSER_TRANSCRIPT_MS &&
           (duration_ms - expected_duration).abs <= 500 &&
           payload["source_sha256"] == segment.drive_item.file_hash
         raise Rejected, "端末の解析結果と元音声が一致しません"
@@ -134,7 +133,7 @@ module AiMaterials
       end
 
       reservation = UsageBudget.new.reserve!(analysis, operation)
-      analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: nil))
+      analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: nil, allocation_wait: false))
       AnalysisLog.record(analysis, "queued", operation, reservation_id: reservation.id,
         audio_ms: reservation.audio_ms, request_count: reservation.request_count)
     rescue UsageBudget::Limit => error
@@ -144,7 +143,7 @@ module AiMaterials
       # waits until then, like a provider quota wait; it is reserved when it
       # runs. A switched-off or too small allocation still refuses.
       analysis.update!(changes.merge(analysis.state_column(operation) => "queued", error_code: "quota_waiting",
-        available_at: error.recovers_at))
+        available_at: error.recovers_at, allocation_wait: true))
       AnalysisLog.record(analysis, "quota_waiting", operation, reason: "analysis_limit",
         retry_at: error.recovers_at.utc.iso8601, **error.details)
     end

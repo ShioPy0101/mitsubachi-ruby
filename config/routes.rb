@@ -150,6 +150,13 @@ Rails.application.routes.draw do
         patch "organizations/:organization_id/upload_policy", to: "organization_upload_policies#update"
         get "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#show"
         patch "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#update"
+        patch "ai_usage_policies/assignments", to: "ai_usage_policies#assign"
+        resources :ai_usage_policies, only: %i[index create destroy] do
+          post :default, on: :member, action: :make_default
+        end
+        patch "ai_usage_policies/:id", to: "ai_usage_policies#update"
+        get "ai_system_settings", to: "ai_system_settings#show"
+        patch "ai_system_settings", to: "ai_system_settings#update"
         resources :system_events, only: %i[index show]
         get "upload_metrics/summary", to: "upload_metrics#summary"
         get "upload_metrics/timeseries", to: "upload_metrics#timeseries"

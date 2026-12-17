@@ -5,7 +5,7 @@ class AiQuotaWaitCancelTest < ActionDispatch::IntegrationTest
     @actor = users(:one)
     @organization = organizations(:one)
     @membership = @actor.active_membership_for(@organization)
-    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "cloud" })
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "cloud" })
     sign_in_with_magic_link(@actor)
     # Go の migration（0001 の表、0004 の再試行、0006 の取り消し）と同じ契約。
     connection.execute(<<~SQL)

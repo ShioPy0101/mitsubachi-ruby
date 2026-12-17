@@ -2473,20 +2473,53 @@ paths:
       operationId: readOrganizationAudioPreferences
       summary: Read upload format restrictions and organization AI processing preferences for the active member.
       responses:
-        "200": { description: Organization preferences and effective AI availability. }
+        "200":
+          description: >-
+            Organization preferences and effective AI availability. When AI is available, limits carries
+            max_source_bytes, max_sources, max_source_duration_ms and max_segments for input checks and guidance;
+            the APIs still decide.
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/ai_system_settings:
+    get:
+      operationId: readAiSystemSettings
+      summary: Read the AI system settings (max_source_bytes), their allowed range, and the fixed constraints.
+      responses:
+        "200": { description: "data: { max_source_bytes, lock_version }, ranges, fixed." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateAiSystemSettings
+      summary: Update the maximum source audio size. The change is recorded in ai_audit_events (operation ai_system_settings).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [max_source_bytes, lock_version]
+              properties:
+                max_source_bytes: { type: integer, minimum: 1048576, maximum: 524288000 }
+                lock_version: { type: integer }
+      responses:
+        "200": { description: Updated settings. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Another administrator changed the settings first. }
+        "422": { description: The size is outside the allowed range. }
   /api/v1/system_admin/organizations/{organization_id}/ai_audio_settings:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
     get:
       operationId: readOrganizationAudioOrganizingSettings
-      summary: Read processing settings, models, and usage limits as a system administrator.
+      summary: Read the applied AI usage policy, the effective processing settings, and models as a system administrator.
       responses:
-        "200": { description: Audio organizing settings. }
+        "200": { description: Audio organizing settings (ai_usage_policy, materials_allowed, processing_options, limits). }
         "403": { $ref: "#/components/responses/Forbidden" }
     patch:
       operationId: updateOrganizationAudioOrganizingSettings
-      summary: Update the organization processing settings as a system administrator.
+      summary: Update the organization's audio processing tuning as a system administrator.
+      description: >-
+        AI availability, transcription method, cloud correction and usage limits belong to the AI usage policy.
+        Sending materials_allowed, analysis_paused, cloud_transcription_provider, limits, or the processing_options
+        keys enabled, transcription or gemini returns 422 managed_by_policy.
       requestBody:
         required: true
         content:
@@ -2494,28 +2527,94 @@ paths:
             schema:
               type: object
               properties:
-                materials_allowed: { type: boolean, description: Allow audio organizing for eligible memberships. }
                 audio_only_uploads: { type: boolean, deprecated: true }
-                analysis_paused: { type: boolean, deprecated: true }
-                cloud_transcription_provider: { type: string, enum: [whisper, gemini_transcribe], default: whisper }
                 processing_options:
                   type: object
                   properties:
-                    enabled: { type: boolean, deprecated: true }
                     detection: { type: string, enum: [silence, browser_vad] }
-                    transcription: { type: string, enum: [none, browser, cloud] }
-                    gemini: { type: boolean }
                     bitrate_kbps: { type: integer, enum: [64, 96, 128, 192] }
                     minimum_silence_ms: { type: integer, minimum: 100, maximum: 5000 }
                     noise_db: { type: integer, minimum: -80, maximum: -10 }
                     padding_ms: { type: integer, minimum: 0, maximum: 1000 }
-                limits:
-                  type: object
-                  additionalProperties: { type: integer, minimum: 0, nullable: true }
       responses:
         "200": { description: Saved settings. }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "422": { description: Invalid processing settings or usage limits. }
+        "422": { description: Invalid processing settings, or a field managed by the AI usage policy. }
+  /api/v1/system_admin/ai_usage_policies:
+    get:
+      operationId: listAiUsagePolicies
+      summary: List AI usage policies with organization counts, every organization's policy, and limit maximums.
+      responses:
+        "200": { description: "data: policies, organizations: [{id, name, ai_usage_policy_id}], maximums." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      operationId: createAiUsagePolicy
+      summary: Create an AI usage policy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AiUsagePolicyInput" }
+      responses:
+        "201": { description: Created policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid policy. }
+  /api/v1/system_admin/ai_usage_policies/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    patch:
+      operationId: updateAiUsagePolicy
+      summary: Update an AI usage policy. The change applies to every organization that uses it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/AiUsagePolicyInput"
+                - type: object
+                  required: [lock_version]
+                  properties:
+                    lock_version: { type: integer }
+      responses:
+        "200": { description: Saved policy. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The policy was changed by someone else. }
+        "422": { description: Invalid policy. }
+    delete:
+      operationId: deleteAiUsagePolicy
+      summary: Delete a policy that is not the default and has no organizations.
+      responses:
+        "204": { description: Deleted. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { description: The policy is the default or still has organizations. }
+  /api/v1/system_admin/ai_usage_policies/{id}/default:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: makeDefaultAiUsagePolicy
+      summary: Make the policy the default for organizations created from now on.
+      responses:
+        "200": { description: The new default policy. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/ai_usage_policies/assignments:
+    patch:
+      operationId: assignAiUsagePolicy
+      summary: Move one or more organizations to a policy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization_ids, ai_usage_policy_id]
+              properties:
+                organization_ids: { type: array, items: { type: integer }, minItems: 1, maxItems: 1000 }
+                ai_usage_policy_id: { type: integer }
+      responses:
+        "200": { description: The organizations and their policy. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { description: Invalid input. }
   /api/v1/organizations/{organization_id}/drive_items/{id}/ai_analysis:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -3917,6 +4016,21 @@ components:
                 items:
                   type: string
   schemas:
+    AiUsagePolicyInput:
+      type: object
+      properties:
+        name: { type: string, maxLength: 100 }
+        ai_enabled: { type: boolean }
+        transcription_method: { type: string, enum: [browser, whisper, gemini, none] }
+        cloud_correction: { type: boolean, description: Cloud correction and naming. Not allowed with transcription_method none. }
+        usage_limits_enabled: { type: boolean, description: When false the limits are kept but not enforced. }
+        limits:
+          type: object
+          properties:
+            cloud_audio_daily_ms: { type: integer, minimum: 0, nullable: true }
+            cloud_audio_monthly_ms: { type: integer, minimum: 0, nullable: true }
+            summary_daily_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
+            summary_monthly_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
     AdminDriveItem:
       type: object
       properties:

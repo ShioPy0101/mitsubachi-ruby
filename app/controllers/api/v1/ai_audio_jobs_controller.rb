@@ -1,5 +1,5 @@
 class Api::V1::AiAudioJobsController < ApplicationController
-  MAX_SOURCES = 20
+  MAX_SOURCES = AiMaterials::Limits::MAX_SOURCES
   UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i
 
   before_action :authenticate_user!
@@ -32,7 +32,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
     organize = request.request_parameters["organize"] == true
     destination = current_organization.drive_items.active.directory.find(raw_destination) if raw_destination
     sources = current_organization.drive_items.active.find(ids.uniq)
-    sources.each { |source| AiMaterials::AudioSource.path!(source) }
+    sources.each { |source| AiMaterials::AudioSource.source_path!(source) }
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
     unless policy.enabled?
       return render_api_error(:forbidden, "この組織でAI素材整理を実行できません", status: :forbidden)
@@ -87,7 +87,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
       else
         options
       end
-      provider = current_organization.ai_material_tenant_setting&.cloud_transcription_provider || "whisper"
+      provider = current_organization.ai_usage_policy.cloud_transcription_provider
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
           organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options,

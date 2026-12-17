@@ -6,7 +6,7 @@ module AiMaterials
     end
 
     def enabled?
-      return false unless @user && !@user.suspended? && @organization.ai_material_tenant_setting&.materials_allowed?
+      return false unless @user && !@user.suspended? && @organization.ai_usage_policy.ai_enabled
 
       @user.active_membership_for(@organization).present?
     end

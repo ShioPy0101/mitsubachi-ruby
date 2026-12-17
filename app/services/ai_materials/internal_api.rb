@@ -52,7 +52,7 @@ module AiMaterials
         return respond(200, data: worker.claim)
       end
 
-      path = %r{\A/internal/ai/v1/audio_jobs/([1-9][0-9]*)/(complete|fail|generating)\z}.match(request.path_info)
+      path = %r{\A/internal/ai/v1/audio_jobs/([1-9][0-9]*)/(segments|complete|fail|generating)\z}.match(request.path_info)
       return respond(404, error: "not_found") unless path
 
       token = request.get_header("HTTP_X_AI_LEASE")
@@ -66,7 +66,16 @@ module AiMaterials
         return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_OUTPUT_BYTES)
 
         form = request.POST
-        worker.complete(job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []))
+        part = { job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []) }
+        # 区間を何回かに分けて送る Go は、公開済みの区間の数を offset で送る。
+        offset = Integer(form["offset"], exception: false) if form.key?("offset")
+        raise WorkerJobs::InvalidOutput if form.key?("offset") && offset.nil?
+
+        if path[2] == "segments"
+          worker.append(**part, offset: offset)
+        else
+          worker.complete(**part, offset: offset)
+        end
       end
       respond(200, data: nil)
     end

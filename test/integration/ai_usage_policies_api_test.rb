@@ -1,0 +1,113 @@
+require "test_helper"
+
+class AiUsagePoliciesApiTest < ActionDispatch::IntegrationTest
+  setup do
+    @path = "/api/v1/system_admin/ai_usage_policies"
+    @admin = users(:two)
+    @admin.update!(role: :system_admin)
+  end
+
+  test "システム管理者以外は利用できない" do
+    sign_in_with_magic_link(users(:one))
+    get @path
+    assert_response :forbidden
+    patch "#{@path}/assignments", params: { organization_ids: [ organizations(:one).id ], ai_usage_policy_id: ai_usage_policies(:browser).id }, as: :json
+    assert_response :forbidden
+    assert_equal ai_usage_policies(:disabled), organizations(:one).reload.ai_usage_policy
+  end
+
+  test "一覧は所属組織数と組織の所属を返す" do
+    sign_in_with_magic_link(@admin)
+    get @path
+    assert_response :ok
+    body = response.parsed_body
+    disabled = body.fetch("data").find { |policy| policy.fetch("name") == "使用不可" }
+    assert_equal 2, disabled.fetch("organization_count")
+    assert body.fetch("data").find { |policy| policy.fetch("name") == "ブラウザ" }.fetch("default_policy")
+    assert_equal [ ai_usage_policies(:disabled).id ], body.fetch("organizations").map { |row| row.fetch("ai_usage_policy_id") }.uniq
+    assert body.fetch("maximums").key?("summary_daily_requests")
+  end
+
+  test "作成・編集・標準の指定・削除を監査ログに残す" do
+    sign_in_with_magic_link(@admin)
+    post @path, params: { name: "Whisper（上限あり）", ai_enabled: true, transcription_method: "whisper", cloud_correction: true,
+      usage_limits_enabled: true, limits: { summary_daily_requests: 10, cloud_audio_daily_ms: 3_600_000 } }, as: :json
+    assert_response :created
+    created = response.parsed_body.fetch("data")
+    assert_equal [ 10, 3_600_000, nil ], created.fetch("limits").values_at("summary_daily_requests", "cloud_audio_daily_ms", "summary_monthly_requests")
+    policy = AiUsagePolicy.find(created.fetch("id"))
+
+    patch "#{@path}/#{policy.id}", params: { usage_limits_enabled: false, lock_version: created.fetch("lock_version") }, as: :json
+    assert_response :ok
+    assert_not policy.reload.usage_limits_enabled
+    assert_equal 10, policy.summary_daily_requests, "上限値は制限を無効にしても残す"
+
+    patch "#{@path}/#{policy.id}", params: { name: "古い版からの更新", lock_version: created.fetch("lock_version") }, as: :json
+    assert_response :conflict
+
+    post "#{@path}/#{policy.id}/default", as: :json
+    assert_response :ok
+    assert_equal policy, AiUsagePolicy.default!
+    delete "#{@path}/#{policy.id}"
+    assert_response :unprocessable_content
+    post "#{@path}/#{ai_usage_policies(:browser).id}/default", as: :json
+    assert_response :ok
+    delete "#{@path}/#{policy.id}"
+    assert_response :no_content
+
+    events = AiAuditEvent.where(operation: "ai_usage_policy").order(:id).pluck(:event)
+    assert_equal %w[policy_created policy_updated policy_default_changed policy_default_changed policy_deleted], events
+  end
+
+  test "所属組織があるポリシーは削除できない" do
+    sign_in_with_magic_link(@admin)
+    delete "#{@path}/#{ai_usage_policies(:disabled).id}"
+    assert_response :unprocessable_content
+    assert_equal "組織が所属しているポリシーは削除できません。先に別のポリシーへ移してください", response.parsed_body.dig("error", "message")
+    assert AiUsagePolicy.exists?(ai_usage_policies(:disabled).id)
+  end
+
+  test "保存できない理由は項目名を付けない日本語で返す" do
+    sign_in_with_magic_link(@admin)
+    base = { name: "x", ai_enabled: true, transcription_method: "browser", cloud_correction: false }
+    {
+      base.merge(name: "ブラウザ") => "同じ名前のポリシーがあります",
+      base.merge(name: " ") => "名前を入力してください",
+      base.merge(name: "あ" * 101) => "名前は100文字以内で入力してください",
+      base.merge(transcription_method: "none", cloud_correction: true) => "クラウド補正・自動命名は、文字起こしなしでは使えません"
+    }.each do |body, message|
+      post @path, params: body, as: :json
+      assert_response :unprocessable_content
+      assert_equal message, response.parsed_body.dig("error", "message")
+      assert_equal [ message ], response.parsed_body.dig("error", "details", "errors")
+    end
+  end
+
+  test "入力の型と値を検査する" do
+    sign_in_with_magic_link(@admin)
+    base = { name: "x", ai_enabled: true, transcription_method: "browser", cloud_correction: false }
+    [ base.merge(ai_enabled: "yes"), base.merge(transcription_method: "cloud"), base.merge(limits: { summary_daily_requests: -1 }),
+      base.merge(limits: { unknown: 1 }), base.merge(transcription_method: "none", cloud_correction: true), base.merge(name: "ブラウザ") ].each do |body|
+      assert_no_difference "AiUsagePolicy.count" do
+        post @path, params: body, as: :json
+        assert_response :unprocessable_content
+      end
+    end
+  end
+
+  test "複数の組織の所属をまとめて変え、組織ごとに監査ログを残す" do
+    sign_in_with_magic_link(@admin)
+    ids = [ organizations(:one).id, organizations(:two).id ]
+    patch "#{@path}/assignments", params: { organization_ids: ids, ai_usage_policy_id: ai_usage_policies(:gemini).id }, as: :json
+    assert_response :ok
+    assert_equal [ ai_usage_policies(:gemini).id ], Organization.where(id: ids).distinct.pluck(:ai_usage_policy_id)
+    events = AiAuditEvent.where(event: "policy_assigned").order(:organization_id)
+    assert_equal ids.sort, events.pluck(:organization_id)
+    assert_equal ai_usage_policies(:disabled).id, events.first.details.fetch("previous_policy_id")
+
+    patch "#{@path}/assignments", params: { organization_ids: [ 0 ], ai_usage_policy_id: ai_usage_policies(:gemini).id }, as: :json
+    assert_response :not_found
+    patch "#{@path}/assignments", params: { organization_ids: [ "1" ], ai_usage_policy_id: ai_usage_policies(:gemini).id }, as: :json
+    assert_response :unprocessable_content
+  end
+end

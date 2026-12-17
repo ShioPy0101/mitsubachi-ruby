@@ -1,7 +1,6 @@
 module AiMaterials
   class WorkerJobs
     LEASE = 15.minutes
-    MAX_SEGMENTS = 100
     class InvalidLease < StandardError; end
     class InvalidOutput < StandardError; end
     class NotAuthorized < StandardError; end
@@ -23,16 +22,19 @@ module AiMaterials
 
           begin
             source, = authorized_items!(job)
-            source_path = AudioSource.path!(source)
+            source_path = AudioSource.source_path!(source)
           rescue ActiveRecord::RecordNotFound, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid, NotAuthorized
             job.update!(state: "failed", error_code: "source_unavailable")
             next
           end
           job.update!(state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
+          published = job.ai_audio_segments
           {
             id: job.id, organization_id: job.organization_id, source_path: source_path,
             lease_token: job.lease_token, browser_vad: job.browser_vad,
-            split_options: job.processing_options&.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")&.merge("browser_transcription" => job.processing_options["transcription"] == "browser")
+            split_options: split_options(job),
+            # 中断した分割の続き。Go は同じ区間を作り直し、公開済みの分を飛ばして続きから送る。
+            published_segments: published.count, published_until_ms: published.maximum(:end_ms) || 0
           }
         end
         return if result == :empty
@@ -46,39 +48,36 @@ module AiMaterials
       job.with_lock do
         verify_lease!(job, token)
         authorized_items!(job)
-        job.update!(split_stage: "generating")
+        job.update!(split_stage: "generating", lease_expires_at: LEASE.from_now)
       end
     end
 
-    def complete(job_id:, token:, intervals:, files:)
-      validate_outputs!(intervals, files)
-      published = []
-      committed = false
-      job = AiAudioJob.find(job_id)
-      job.with_lock do
-        verify_lease!(job, token)
-        source, destination, folder = authorized_items!(job, lock: true)
-        AudioSource.path!(source)
-        folder ||= create_output_folder!(job, source, destination) if intervals.any?
-        segments = intervals.zip(files).map.with_index do |((start_ms, end_ms), file), index|
-          segment = publish_segment!(job, folder, file, index + 1, published)
-          saved = job.ai_audio_segments.create!(drive_item: segment, position: index + 1, start_ms: start_ms, end_ms: end_ms)
-          if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
-            SegmentAnalyses.new.enqueue_organized_cloud!(saved, job)
-          end
-          saved
+    # 長い音声の区間は、Go が何回かに分けて送る（計算資源とリクエストの大きさを抑えるための内部の分割）。
+    # 区間の境界は元音声全体の発話検出で決まり、送る単位には左右されない。受け取るたびにリースを延ばす。
+    # 公開した区間は、分割が失敗しても残り、再試行のときに続きから処理する。
+    def append(job_id:, token:, offset:, intervals:, files:)
+      raise InvalidOutput if intervals.empty?
+
+      publish(job_id, token, offset, intervals, files) do |job, folder|
+        job.update!(output_folder: folder, lease_expires_at: LEASE.from_now)
+      end
+    end
+
+    # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
+    def complete(job_id:, token:, intervals:, files:, offset: nil)
+      publish(job_id, token, offset, intervals, files) do |job, folder|
+        segments = job.ai_audio_segments.order(:position).to_a
+        if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
+          segments.each { |segment| SegmentAnalyses.new.enqueue_organized_cloud!(segment, job) }
         end
         BatchTranscription.new.enqueue!(job, segments) if job.batch_transcription?
         job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
-        if intervals.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
+        if segments.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
           BrowserRun.transition(job, "handoff", run.fetch("lease_token"))
         end
         AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
-          audio_job_id: job.id, event: "completed", operation: "split", details: { segment_count: intervals.length })
+          audio_job_id: job.id, event: "completed", operation: "split", details: { segment_count: segments.size })
       end
-      committed = true
-    ensure
-      published&.each { |path| FileUtils.rm_f(path) } unless committed
     end
 
     def fail(job_id:, token:)
@@ -92,6 +91,37 @@ module AiMaterials
     end
 
     private
+
+    def publish(job_id, token, offset, intervals, files)
+      validate_files!(intervals, files)
+      published = []
+      committed = false
+      job = AiAudioJob.find(job_id)
+      job.with_lock do
+        verify_lease!(job, token)
+        source, destination, folder = authorized_items!(job, lock: true)
+        AudioSource.source_path!(source)
+        start = validate_part!(job, offset, intervals)
+        folder ||= create_output_folder!(job, source, destination) if intervals.any?
+        intervals.zip(files).each.with_index(start + 1) do |((start_ms, end_ms), file), position|
+          segment = publish_segment!(job, folder, file, position, published)
+          job.ai_audio_segments.create!(drive_item: segment, position: position, start_ms: start_ms, end_ms: end_ms)
+        end
+        yield job, folder
+      end
+      committed = true
+    ensure
+      published&.each { |path| FileUtils.rm_f(path) } unless committed
+    end
+
+    # 音声処理の値はジョブ作成時のスナップショット、長さ・区間数の上限は Ruby の今の値。
+    # browser_transcription は maximum_segment_ms を読まない古い Go のために残す。
+    def split_options(job)
+      options = ProcessingOptions::DEFAULTS.merge(job.processing_options || {})
+      browser = options["transcription"] == "browser"
+      options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
+        .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser))
+    end
 
     def create_output_folder!(job, source, destination)
       job.organization.drive_items.create!(
@@ -124,27 +154,34 @@ module AiMaterials
       [ source, destination, folder ]
     end
 
-    def validate_outputs!(intervals, files)
-      unless intervals.is_a?(Array) && files.is_a?(Array) && intervals.length == files.length && intervals.length <= MAX_SEGMENTS
+    def validate_files!(intervals, files)
+      unless intervals.is_a?(Array) && files.is_a?(Array) && intervals.length == files.length
         raise InvalidOutput
       end
 
-      cursor = 0
       intervals.zip(files).each do |interval, file|
-        unless interval.is_a?(Array) && interval.length == 2 &&
+        unless interval.is_a?(Array) && interval.length == 2 && interval.all?(Integer) &&
             file.is_a?(Hash) && file[:tempfile].is_a?(Tempfile) &&
             AudioSource::TYPES.fetch("mp3").include?(Marcel::MimeType.for(file[:tempfile]))
           raise InvalidOutput
         end
+      end
+    end
 
-        start_ms, end_ms = interval
-        unless start_ms.is_a?(Integer) && end_ms.is_a?(Integer) &&
-            start_ms >= cursor && end_ms > start_ms && end_ms <= 2.hours.to_i * 1000
-          raise InvalidOutput
-        end
+    # 公開済みの区間の続きであることを確かめ、最初の区間の位置（0 始まり）を返す。
+    def validate_part!(job, offset, intervals)
+      published = job.ai_audio_segments
+      count = published.count
+      raise InvalidOutput unless (offset.nil? && count.zero?) || offset.eql?(count)
+      raise InvalidOutput if count + intervals.length > Limits::MAX_SEGMENTS
+
+      cursor = published.maximum(:end_ms) || 0
+      intervals.each do |start_ms, end_ms|
+        raise InvalidOutput unless start_ms >= cursor && end_ms > start_ms && end_ms <= Limits::MAX_SOURCE_DURATION_MS
 
         cursor = end_ms
       end
+      count
     end
 
     def publish_segment!(job, folder, file, position, published)

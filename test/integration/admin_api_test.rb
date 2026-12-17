@@ -173,7 +173,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_nil organization.ai_material_tenant_setting
   end
 
-  test "音声素材整理テンプレートは変更可能な通常の組織設定を作成する" do
+  test "音声素材整理テンプレートは音声限定にし、AIの設定は標準ポリシーに任せる" do
     sign_in_with_magic_link(@system_admin)
     post api_v1_admin_organizations_url, params: {
       organization: { name: "音声運用", template: "audio_materials" }
@@ -181,12 +181,8 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_response :created
     organization = Organization.find(response.parsed_body.dig("data", "id"))
     assert organization.audio_only_uploads?
-    assert organization.ai_material_tenant_setting.materials_allowed?
-    assert_equal "browser", organization.ai_material_tenant_setting.processing_options["transcription"]
-    patch "/api/v1/system_admin/organizations/#{organization.id}/ai_audio_settings",
-      params: { materials_allowed: false }, as: :json
-    assert_response :ok
-    assert_not organization.reload.ai_material_tenant_setting.materials_allowed?
+    assert_nil organization.ai_material_tenant_setting
+    assert_equal AiUsagePolicy.default!, organization.ai_usage_policy
 
     assert_no_difference "Organization.count" do
       post api_v1_admin_organizations_url, params: {

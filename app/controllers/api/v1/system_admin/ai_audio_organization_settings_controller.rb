@@ -1,8 +1,11 @@
 class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::SystemAdmin::BaseController
   before_action :set_current_organization
 
-  rescue_from AiMaterials::ProcessingOptions::Invalid, AiMaterials::UsageBudget::InvalidLimit, with: -> {
-    render_api_error(:invalid_settings, "音声処理方式または使用量上限を確認してください", status: :unprocessable_content)
+  # 利用許可・文字起こし方式・利用量の上限は AI利用ポリシーで管理する（組織ごとに二重に持たない）。
+  POLICY_FIELDS = %w[materials_allowed analysis_paused cloud_transcription_provider limits].freeze
+
+  rescue_from AiMaterials::ProcessingOptions::Invalid, with: -> {
+    render_api_error(:invalid_settings, "音声処理方式を確認してください", status: :unprocessable_content)
   }
 
   def show
@@ -15,40 +18,23 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
     if body.key?("processing_options") && !options.is_a?(Hash)
       raise AiMaterials::ProcessingOptions::Invalid
     end
-    allowed = body["materials_allowed"]
-    raise AiMaterials::ProcessingOptions::Invalid if body.key?("materials_allowed") && ![ true, false ].include?(allowed)
-
-    provider = body["cloud_transcription_provider"]
-    if body.key?("cloud_transcription_provider") && !%w[whisper gemini_transcribe].include?(provider)
-      raise AiMaterials::ProcessingOptions::Invalid
+    if (body.keys & POLICY_FIELDS).any? || (options && (options.keys & AiMaterials::ProcessingOptions::POLICY_KEYS).any?)
+      return render_api_error(:managed_by_policy, "AIの利用許可・文字起こし方式・利用量の上限はAI利用ポリシーで設定してください",
+        status: :unprocessable_content)
     end
 
     # 既存の Front からの更新を段階的なデプロイ中も受け付ける。
     audio_only = body["audio_only_uploads"]
     raise AiMaterials::ProcessingOptions::Invalid if body.key?("audio_only_uploads") && ![ true, false ].include?(audio_only)
-    settings = AiMaterials::UsageBudget.settings_input(params[:limits])
-    settings["cloud_transcription_provider"] = provider if provider
-    if body.key?("analysis_paused")
-      raise AiMaterials::ProcessingOptions::Invalid unless [ true, false ].include?(body["analysis_paused"])
 
-      settings["analysis_paused"] = body["analysis_paused"]
-    end
     current_organization.with_lock do
       changes = {}
-      if options || settings.any? || !allowed.nil?
-        if options
-          current = AiMaterials::ProcessingOptions.for(current_organization)
-          options = AiMaterials::ProcessingOptions.validate!(current.merge(options))
-        end
+      if options
+        current = AiMaterials::ProcessingOptions.for(current_organization)
+        tuning = AiMaterials::ProcessingOptions.validate!(current.merge(options)).except(*AiMaterials::ProcessingOptions::POLICY_KEYS)
         record = current_organization.ai_material_tenant_setting || current_organization.build_ai_material_tenant_setting
-        previously_allowed = record.materials_allowed?
-        record.assign_attributes(options ? settings.merge("processing_options" => options) : settings)
-        record.materials_allowed = allowed unless allowed.nil?
-        record.save!
-        changes.merge!(record.previous_changes.slice("processing_options", "analysis_paused", *settings.keys))
-        if record.materials_allowed? != previously_allowed
-          changes["materials_allowed"] = [ previously_allowed, record.materials_allowed? ]
-        end
+        record.update!(processing_options: tuning)
+        changes.merge!(record.previous_changes.slice("processing_options"))
       end
       unless audio_only.nil?
         current_organization.update!(audio_only_uploads: audio_only)
@@ -65,15 +51,30 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
   private
 
   def settings_json
+    policy = current_organization.ai_usage_policy
     {
-      materials_allowed: current_organization.ai_material_tenant_setting&.materials_allowed? || false,
-      analysis_paused: current_organization.ai_material_tenant_setting&.analysis_paused? || false,
+      ai_usage_policy: policy.summary_json,
+      materials_allowed: policy.ai_enabled,
       audio_only_uploads: current_organization.audio_only_uploads?,
-      cloud_transcription_provider: current_organization.ai_material_tenant_setting&.cloud_transcription_provider || "whisper",
+      cloud_transcription_provider: policy.cloud_transcription_provider,
       processing_options: AiMaterials::ProcessingOptions.for(current_organization),
       models: AiMaterials::ProcessingOptions::MODELS,
-      limits: AiMaterials::UsageBudget.limits(current_organization.ai_material_tenant_setting),
-      maximums: AiMaterials::UsageBudget::MAXIMUMS
+      limits: policy.summary_json.fetch(:limits),
+      maximums: AiMaterials::UsageBudget::MAXIMUMS,
+      usage: usage_json
+    }
+  end
+
+  # 今の期間の利用実績（UTC の日・月）。上限の判定と同じ数え方（AiAudioAnalysisUsage.counted）。
+  # 上限の4項目と同じ名前で返す。補正・要約は素材の数。
+  def usage_json
+    now = Time.current.utc
+    periods = { daily: now.beginning_of_day, monthly: now.beginning_of_month }
+    audio = AiAudioAnalysisUsage.period_totals(current_organization.id, "transcription", :audio_ms, periods)
+    items = AiAudioAnalysisUsage.period_totals(current_organization.id, "summary", :request_count, periods)
+    {
+      cloud_audio_daily_ms: audio[:daily], cloud_audio_monthly_ms: audio[:monthly],
+      summary_daily_requests: items[:daily], summary_monthly_requests: items[:monthly]
     }
   end
 end
