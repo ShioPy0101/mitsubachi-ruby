@@ -132,7 +132,8 @@ module AiMaterials
     def fail(id:, token:, dispatched:, failure: nil)
       with_lease(id, token) do |analysis, operation|
         if (retry_at = quota_retry_at(failure))
-          defer_for_quota!(analysis, operation, retry_at, **failure_metadata(failure), **provider_post_metadata(failure))
+          defer_for_quota!(analysis, operation, retry_at, allocation: failure["failure_source"] == "mitsubachi",
+            **failure_metadata(failure), **provider_post_metadata(failure))
         else
           finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
             **failure_metadata(failure), **provider_post_metadata(failure))
@@ -156,9 +157,10 @@ module AiMaterials
       (retry_at || now + 1.minute).clamp(now + 1.second, now + maximum)
     end
 
-    def defer_for_quota!(analysis, operation, retry_at, **metadata)
+    # allocation はテナントの利用枠（組織の上限）による待機。ポリシーを緩めたときに再評価する。
+    def defer_for_quota!(analysis, operation, retry_at, allocation:, **metadata)
       analysis.update!(analysis.state_column(operation) => "queued", error_code: "quota_waiting",
-        lease_token: nil, lease_expires_at: nil, available_at: retry_at)
+        lease_token: nil, lease_expires_at: nil, available_at: retry_at, allocation_wait: allocation)
       AnalysisLog.record(analysis, "quota_waiting", operation, reason: "quota_waiting",
         retry_at: retry_at.utc.iso8601, retry_after_seconds: (retry_at - Time.current).ceil, **metadata)
     end
@@ -219,8 +221,7 @@ module AiMaterials
           requests.is_a?(Integer) && requests.between?(1, usage.request_count)
         raise InvalidResult
       end
-      usage.update!(audio_ms: duration, request_count: requests,
-        estimated_neurons: UsageBudget.neurons(duration), estimated_cost_micro_usd: UsageBudget.cloud_cost(duration) + requests)
+      usage.update!(UsageMeasure.whisper_settled(duration, requests))
       segments = TranscriptionSegments.validate!(result["segments"], segment.end_ms - segment.start_ms)
       { transcription: text, transcription_model: model, language: language, transcription_segments: segments,
         summary_state: "idle", summary: nil, summary_model: nil }

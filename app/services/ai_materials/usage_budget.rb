@@ -1,12 +1,11 @@
 module AiMaterials
   class UsageBudget
-    ACCOUNTED_STATES = %w[reserved consumed unknown].freeze
-    TRANSCRIPTION_MODEL = "@cf/openai/whisper-large-v3-turbo"
-    SUMMARY_MODEL = "gemini-3.1-flash-lite"
-    CLOUD_CHUNK_MS = 55_000
-    # Gateway precharges each attempt. At most six Agent requests use up to
-    # 173,304 micro-USD each. The worker settles the reservation after success.
-    SUMMARY_RESERVATION_MICRO_USD = 1_040_000
+    # テナントの利用量の上限の判定・予約・受付を行う。1回の処理の量の計算は UsageMeasure、
+    # 数える行の決まりは AiAudioAnalysisUsage.counted にある。提供元の利用枠は Gateway が管理する。
+    ACCOUNTED_STATES = AiAudioAnalysisUsage::ACCOUNTED_STATES
+    TRANSCRIPTION_MODEL = UsageMeasure::WHISPER_MODEL
+    # 組織ごとの advisory lock の1つ目の鍵（2つ目は組織 ID）。
+    LOCK_NAMESPACE = 1_734_026_881
     # 音声時間はWeb APIのJSONで正確に扱える整数、回数はPostgreSQLのintegerの範囲に収める。
     MAXIMUMS = {
       "cloud_audio_daily_ms" => (2**53 - 1), "cloud_audio_monthly_ms" => (2**53 - 1),
@@ -61,7 +60,11 @@ module AiMaterials
       organization.ai_usage_policy.enforced_limits
     end
 
+    # 同じ素材・同じ処理の予約が残っていれば、それを返す（二重に予約しない）。
     def reserve!(analysis, operation)
+      existing = analysis.ai_audio_analysis_usages.find_by(operation: operation, state: "reserved")
+      return existing if existing
+
       charge = estimate(analysis, operation)
       check_limits!(analysis, operation, charge, Time.current.utc)
       job = analysis.ai_audio_segment.ai_audio_job
@@ -102,15 +105,13 @@ module AiMaterials
       limits_by_organization = by_organization.to_h do |list|
         [ list.first.fetch(:job).organization_id, self.class.enforced_limits(list.first.fetch(:job).organization) ]
       end
-      lock_accounting! if limits_by_organization.values.any?
+      # 上限のある組織だけを、組織ごとの鍵で順に排他する。無制限の組織は集計も排他もしない。
+      lock_accounting!(limits_by_organization.select { |_, limits| limits }.keys)
       by_organization.each do |list|
         organization = list.first.fetch(:job).organization
         limits = limits_by_organization.fetch(organization.id)
         periods = { daily: now.beginning_of_day, monthly: now.beginning_of_month }
-        if limits
-          accounted = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES, organization: organization, operation: operation)
-          used = periods.transform_values { |start| accounted.where("COALESCE(admitted_at, created_at) >= ?", start).sum(attribute) }
-        end
+        used = AiAudioAnalysisUsage.period_totals(organization.id, operation, attribute, periods) if limits
         list.each do |group|
           reserved = group.fetch(:reserved).reject(&:admitted_at?)
           reserved_ids = group.fetch(:reserved).map(&:ai_audio_analysis_id)
@@ -142,19 +143,17 @@ module AiMaterials
       refusals
     end
 
-    def self.cloud_cost(duration)
-      (duration * 520).fdiv(60_000).ceil
-    end
-
-    def self.neurons(duration)
-      (duration * 4_663).fdiv(6_000_000).ceil
-    end
-
     private
 
-    def lock_accounting!
-      # The caller's transaction holds this lock until the reservation update commits.
-      AiAudioAnalysisUsage.connection.execute("SELECT pg_advisory_xact_lock(1734026881)")
+    # 組織ごとの鍵で排他する（別の組織の受付を待たせない）。複数の組織は ID の順に取り、
+    # 互いに待ち合わないようにする。鍵は呼び出し側のトランザクションの終わりまで保たれる。
+    def lock_accounting!(organization_ids)
+      connection = AiAudioAnalysisUsage.connection
+      organization_ids.uniq.sort.each do |id|
+        connection.execute(
+          AiAudioAnalysisUsage.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(?, ?)", LOCK_NAMESPACE, id % (2**31) ])
+        )
+      end
     end
 
     def check_limits!(analysis, operation, charge, now, exclude_id: nil)
@@ -162,22 +161,19 @@ module AiMaterials
       organization_limits = self.class.enforced_limits(job.organization)
       return unless organization_limits
 
-      lock_accounting!
-      usage = AiAudioAnalysisUsage.where(state: ACCOUNTED_STATES)
-      usage = usage.where.not(id: exclude_id) if exclude_id
-      month = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_month)
-      day = usage.where("COALESCE(admitted_at, created_at) >= ?", now.beginning_of_day)
+      lock_accounting!([ job.organization_id ])
       # 組織ごとの配分だけを確認する。外部APIの利用枠（Workers AIのNeuron、GeminiのRPM・RPDなど）は
       # Gatewayが送信直前に確保し、金額による上限は持たない。
-
       attribute = operation == "transcription" ? :audio_ms : :request_count
       prefix, suffix = operation == "transcription" ? [ "cloud_audio", "ms" ] : [ "summary", "requests" ]
-      organization = job.organization
-      windows = { daily: day, monthly: month }
-      used = windows.to_h do |period, relation|
-        [ period, relation.where(organization: organization, operation: operation).sum(attribute) ]
+      periods = { daily: now.beginning_of_day, monthly: now.beginning_of_month }
+      used = AiAudioAnalysisUsage.period_totals(job.organization_id, operation, attribute, periods)
+      # 受付し直す予約は、まだ前の日の期間に数えられている。今の期間からは除いて数え直す。
+      if exclude_id
+        excluded = AiAudioAnalysisUsage.counted.where(id: exclude_id)
+        used = used.to_h { |period, value| [ period, value - excluded.accounted_since(periods.fetch(period)).sum(attribute) ] }
       end
-      limits = windows.keys.index_with { |period| organization_limits.fetch("#{prefix}_#{period}_#{suffix}") }
+      limits = periods.keys.index_with { |period| organization_limits.fetch("#{prefix}_#{period}_#{suffix}") }
       limit = refusal(used, limits, charge.fetch(attribute), attribute, now)
       raise limit if limit
     end
@@ -196,25 +192,13 @@ module AiMaterials
         recovers_at: (refusing.map { |key| PERIOD_ENDS.fetch(key).call(now) }.max if recoverable))
     end
 
+    # 方式はジョブ作成時のスナップショット（ポリシーを変えても、作成済みのジョブの数え方は変わらない）。
     def estimate(analysis, operation)
-      if operation == "transcription"
-        segment = analysis.ai_audio_segment
-        if segment.ai_audio_job.batch_transcription?
-          return { model: BatchTranscription::MODEL, audio_ms: segment.end_ms - segment.start_ms,
-            request_count: 0, estimated_neurons: 0, estimated_cost_micro_usd: 0 }
-        end
-        # Include MP3 frame rounding and one chunk boundary per nominal window.
-        duration = segment.end_ms - segment.start_ms
-        requests = (duration + CLOUD_CHUNK_MS - 1) / CLOUD_CHUNK_MS
-        predicted = duration + requests * 500
-        {
-          model: TRANSCRIPTION_MODEL, audio_ms: predicted, request_count: requests,
-          estimated_neurons: self.class.neurons(predicted),
-          estimated_cost_micro_usd: self.class.cloud_cost(predicted) + requests
-        }
-      else
-        { model: SUMMARY_MODEL, audio_ms: 0, request_count: 1, estimated_cost_micro_usd: SUMMARY_RESERVATION_MICRO_USD }
-      end
+      return UsageMeasure.summary_item unless operation == "transcription"
+
+      segment = analysis.ai_audio_segment
+      duration = segment.end_ms - segment.start_ms
+      segment.ai_audio_job.batch_transcription? ? UsageMeasure.gemini_batch(duration) : UsageMeasure.whisper(duration)
     end
   end
 end

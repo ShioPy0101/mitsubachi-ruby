@@ -666,14 +666,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     today = Time.utc(2026, 12, 10, 0, 1)
     budget = AiMaterials::UsageBudget.new
     travel_to(today - 2.minutes) { analysis.with_lock { old = budget.reserve!(analysis, "summary") } }
+    other = create_analysis_segment!
+    other_analysis = other.create_ai_audio_analysis!(source_sha256: other.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
     travel_to(today) do
-      current = analysis.with_lock { budget.reserve!(analysis, "summary") }
+      # 同じ素材の予約は二重に作らず、残っている予約を返す。
+      assert_equal old, analysis.with_lock { budget.reserve!(analysis, "summary") }
+      current = other_analysis.with_lock { budget.reserve!(other_analysis, "summary") }
       assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.admit!(old) } }
       assert_nil old.reload.admitted_at
       current.update!(state: "released")
       analysis.with_lock { budget.admit!(old) }
       assert_equal today, old.reload.admitted_at
-      assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.reserve!(analysis, "summary") } }
+      assert_raises(AiMaterials::UsageBudget::Limit) { other_analysis.with_lock { budget.reserve!(other_analysis, "summary") } }
     end
 
     travel_to(today + 1.day) do
