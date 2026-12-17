@@ -36,7 +36,8 @@ module AiMaterials
     end
 
     test "組織の設定に残る旧項目は使わず、音声処理の調整値だけを読む" do
-      @organization.ai_material_tenant_setting.update_columns(analysis_paused: true,
+      setting = @organization.ai_material_tenant_setting
+      AiMaterialTenantSetting.where(id: setting.id).update_all(analysis_paused: true,
         processing_options: { "enabled" => false, "transcription" => "cloud", "noise_db" => -40 })
       @organization.update!(ai_usage_policy: ai_usage_policies(:browser))
 
