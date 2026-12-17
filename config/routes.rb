@@ -71,6 +71,7 @@ Rails.application.routes.draw do
           post :browser_run, on: :member
           resources :analyses, only: %i[index create], controller: :ai_audio_analyses
         end
+        resources :feature_flags, only: :index, controller: :organization_feature_flags
         resource :group, only: %i[show update], controller: :groups
         resources :external_shares, only: %i[index show create update destroy] do
           member do
@@ -150,6 +151,10 @@ Rails.application.routes.draw do
         patch "organizations/:organization_id/upload_policy", to: "organization_upload_policies#update"
         get "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#show"
         patch "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#update"
+        resources :feature_flags, only: %i[index create]
+        patch "feature_flags/:key", to: "feature_flags#update"
+        get "organizations/:organization_id/feature_flags", to: "feature_flags#organization_index"
+        patch "organizations/:organization_id/feature_flags/:key", to: "feature_flags#organization_update"
         resources :system_events, only: %i[index show]
         get "upload_metrics/summary", to: "upload_metrics#summary"
         get "upload_metrics/timeseries", to: "upload_metrics#timeseries"
