@@ -69,7 +69,7 @@ module AiMaterials
             item = authorized_source!(analysis, operation)
             attributes = if operation == "transcription"
               segment = analysis.ai_audio_segment
-              { source_path: AudioSource.path!(item), duration_ms: segment.end_ms - segment.start_ms }
+              { source_path: AudioSource.segment_path!(item), duration_ms: segment.end_ms - segment.start_ms }
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end

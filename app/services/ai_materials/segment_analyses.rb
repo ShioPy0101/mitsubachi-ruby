@@ -1,6 +1,5 @@
 module AiMaterials
   class SegmentAnalyses
-    MAX_TEXT = 12_000
     MAX_ATTEMPTS = 4
     BROWSER_MODEL = "onnx-community/whisper-base"
     BROWSER_MODELS = [ BROWSER_MODEL, "onnx-community/whisper-large-v3-turbo", "onnx-community/whisper-tiny" ].freeze
@@ -63,9 +62,9 @@ module AiMaterials
       duration_ms = payload["duration_ms"]
       expected_duration = segment.end_ms - segment.start_ms
       unless payload["schema_version"].eql?(1) && BROWSER_MODELS.include?(model) &&
-          text.is_a?(String) && text.length <= MAX_TEXT &&
+          text.is_a?(String) && text.length <= Limits::MAX_TRANSCRIPT_CHARS &&
           [ nil, "ja", "en" ].include?(language) &&
-          duration_ms.is_a?(Integer) && duration_ms.positive? && duration_ms <= 300_000 &&
+          duration_ms.is_a?(Integer) && duration_ms.positive? && duration_ms <= Limits::BROWSER_TRANSCRIPT_MS &&
           (duration_ms - expected_duration).abs <= 500 &&
           payload["source_sha256"] == segment.drive_item.file_hash
         raise Rejected, "端末の解析結果と元音声が一致しません"

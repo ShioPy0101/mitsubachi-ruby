@@ -63,7 +63,24 @@ class AiUsagePoliciesApiTest < ActionDispatch::IntegrationTest
     sign_in_with_magic_link(@admin)
     delete "#{@path}/#{ai_usage_policies(:disabled).id}"
     assert_response :unprocessable_content
+    assert_equal "組織が所属しているポリシーは削除できません。先に別のポリシーへ移してください", response.parsed_body.dig("error", "message")
     assert AiUsagePolicy.exists?(ai_usage_policies(:disabled).id)
+  end
+
+  test "保存できない理由は項目名を付けない日本語で返す" do
+    sign_in_with_magic_link(@admin)
+    base = { name: "x", ai_enabled: true, transcription_method: "browser", cloud_correction: false }
+    {
+      base.merge(name: "ブラウザ") => "同じ名前のポリシーがあります",
+      base.merge(name: " ") => "名前を入力してください",
+      base.merge(name: "あ" * 101) => "名前は100文字以内で入力してください",
+      base.merge(transcription_method: "none", cloud_correction: true) => "クラウド補正・自動命名は、文字起こしなしでは使えません"
+    }.each do |body, message|
+      post @path, params: body, as: :json
+      assert_response :unprocessable_content
+      assert_equal message, response.parsed_body.dig("error", "message")
+      assert_equal [ message ], response.parsed_body.dig("error", "details", "errors")
+    end
   end
 
   test "入力の型と値を検査する" do

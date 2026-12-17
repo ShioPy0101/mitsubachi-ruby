@@ -369,7 +369,7 @@ module AiMaterials
             raise Unavailable
           end
 
-          part.merge("source_path" => paths[item.id] ||= AudioSource.path!(item))
+          part.merge("source_path" => paths[item.id] ||= AudioSource.segment_path!(item))
         end
         [ batch.id, parts ]
       rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
@@ -450,7 +450,7 @@ module AiMaterials
         item = job.organization.drive_items.active.find(segment.drive_item_id)
         raise Unavailable unless analyses[segment.id]&.source_sha256 == item.file_hash
 
-        [ segment.id, AudioSource.path!(item) ]
+        [ segment.id, AudioSource.segment_path!(item) ]
       end
       batch.parts.map { |part| part.merge("source_path" => paths.fetch(part.fetch("segment_id"))) }
     end

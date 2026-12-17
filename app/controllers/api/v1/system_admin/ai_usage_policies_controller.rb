@@ -142,7 +142,7 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
   end
 
   def render_invalid(policy)
-    render_api_error(:invalid_policy, policy.errors.full_messages.first || "ポリシーを保存できません",
-      status: :unprocessable_content, details: { errors: policy.errors.full_messages })
+    render_api_error(:invalid_policy, policy.error_messages.first || "ポリシーを保存できません",
+      status: :unprocessable_content, details: { errors: policy.error_messages })
   end
 end
