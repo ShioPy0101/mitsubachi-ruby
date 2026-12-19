@@ -19,11 +19,14 @@ class Api::V1::SystemAdmin::AiSystemSettingsController < Api::V1::SystemAdmin::B
     if body.key?("compression_enabled") && ![ true, false ].include?(body["compression_enabled"])
       return render_api_error(:invalid_settings, "設定を確認してください", status: :unprocessable_content)
     end
-    unless (values.any? || body.key?("compression_enabled")) && values.values.all?(Integer) && lock_version.is_a?(Integer)
+    if body.key?("audio_speed") && !valid_audio_speed?(body["audio_speed"])
+      return render_api_error(:invalid_settings, "音声速度は1.0〜2.0倍の範囲で指定してください", status: :unprocessable_content)
+    end
+    unless (values.any? || body.key?("compression_enabled") || body.key?("audio_speed")) && values.values.all?(Integer) && lock_version.is_a?(Integer)
       return render_api_error(:invalid_settings, "設定を確認してください", status: :unprocessable_content)
     end
 
-    values.merge!(body.slice("compression_enabled"))
+    values.merge!(body.slice("compression_enabled", "audio_speed"))
     setting = AiSystemSetting.transaction do
       record = AiSystemSetting.find_or_create_by!(singleton: true)
       raise ActiveRecord::StaleObjectError unless record.lock_version == lock_version
@@ -46,10 +49,15 @@ class Api::V1::SystemAdmin::AiSystemSettingsController < Api::V1::SystemAdmin::B
 
   private
 
+  def valid_audio_speed?(value)
+    value.is_a?(Numeric) && value.finite? && value.between?(1.0, 2.0) && value.round(2) == value
+  end
+
   def payload(setting)
     {
       data: setting.settings_json,
-      ranges: AiMaterials::Limits::SETTING_RANGES.transform_values { |range| { minimum: range.min, maximum: range.max } },
+      ranges: AiMaterials::Limits::SETTING_RANGES.transform_values { |range| { minimum: range.min, maximum: range.max } }
+        .merge(audio_speed: { minimum: 1.0, maximum: 2.0 }),
       # 旧画面も更新後の値を表示できるようにする。
       fixed: setting.limits_json.except(:max_source_bytes)
     }

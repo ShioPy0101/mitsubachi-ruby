@@ -69,7 +69,8 @@ module AiMaterials
             item = authorized_source!(analysis, operation)
             attributes = if operation == "transcription"
               segment = analysis.ai_audio_segment
-              { source_path: AudioSource.segment_path!(item), duration_ms: segment.end_ms - segment.start_ms }
+              { source_path: AudioSource.segment_path!(item), duration_ms: segment.end_ms - segment.start_ms,
+                audio_speed: segment.ai_audio_job.audio_speed, source_is_original: segment.ai_audio_job.processing_options&.fetch("naming_only", false) == true }.compact
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
@@ -122,9 +123,10 @@ module AiMaterials
         # the Gateway used from its pool, which is what is kept.
         model = fields[(operation == "summary" ? :summary_model : :transcription_model)]
         usage.update!(state: "consumed", model: model)
+        playback = operation == "transcription" ? PlaybackMetrics.from(result) : {}
         AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
-          filename_changed: renamed, **provider_post_metadata(result))
+          filename_changed: renamed, **playback, **provider_post_metadata(result))
         SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
       end
     end
@@ -133,10 +135,10 @@ module AiMaterials
       with_lease(id, token) do |analysis, operation|
         if (retry_at = quota_retry_at(failure))
           defer_for_quota!(analysis, operation, retry_at, allocation: failure["failure_source"] == "mitsubachi",
-            **failure_metadata(failure), **provider_post_metadata(failure))
+            **failure_metadata(failure), **PlaybackMetrics.from(failure), **provider_post_metadata(failure))
         else
           finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
-            **failure_metadata(failure), **provider_post_metadata(failure))
+            **failure_metadata(failure), **PlaybackMetrics.from(failure), **provider_post_metadata(failure))
         end
       end
     end

@@ -60,6 +60,10 @@ class AiAudioJob < ApplicationRecord
     split_limits || AiMaterials::Limits.current_split_limits
   end
 
+  def audio_speed
+    effective_split_limits.fetch("audio_speed", 1.0)
+  end
+
   def status_json
     {
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,

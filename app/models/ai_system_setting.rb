@@ -2,6 +2,7 @@
 class AiSystemSetting < ApplicationRecord
   validates :singleton, inclusion: { in: [ true ] }
   validates :compression_enabled, inclusion: { in: [ true, false ] }
+  validates :audio_speed, numericality: { in: 1.0..2.0 }
   AiMaterials::Limits::SETTING_RANGES.each do |attribute, range|
     validates attribute, numericality: { only_integer: true, in: range }
   end
@@ -21,10 +22,10 @@ class AiSystemSetting < ApplicationRecord
   end
 
   def split_settings_json
-    limits_json.slice(:max_source_duration_ms, :max_segments).merge(compression_json)
+    limits_json.slice(:max_source_duration_ms, :max_segments).merge(compression_json, audio_speed: audio_speed.to_f)
   end
 
   def settings_json
-    limits_json.merge(compression_json, lock_version: lock_version)
+    limits_json.merge(compression_json, audio_speed: audio_speed.to_f, lock_version: lock_version)
   end
 end

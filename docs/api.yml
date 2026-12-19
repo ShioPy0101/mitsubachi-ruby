@@ -2484,7 +2484,7 @@ paths:
       operationId: readAiSystemSettings
       summary: Read the common AI limits and recognition compression settings.
       responses:
-        "200": { description: "data: { max_source_bytes, max_sources, max_source_duration_ms, max_segments, compression_enabled, compression_threshold_db, lock_version }, ranges, fixed (legacy display)." }
+        "200": { description: "data: { max_source_bytes, max_sources, max_source_duration_ms, max_segments, compression_enabled, compression_threshold_db, audio_speed, lock_version }, ranges, fixed (legacy display)." }
         "403": { $ref: "#/components/responses/Forbidden" }
     patch:
       operationId: updateAiSystemSettings
@@ -2504,6 +2504,7 @@ paths:
                 max_segments: { type: integer, minimum: 1, maximum: 1000 }
                 compression_enabled: { type: boolean }
                 compression_threshold_db: { type: integer, minimum: 0, maximum: 80 }
+                audio_speed: { type: number, minimum: 1.0, maximum: 2.0, multipleOf: 0.01 }
                 lock_version: { type: integer }
       responses:
         "200": { description: Updated settings. }

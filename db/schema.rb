@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_010100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -167,8 +167,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010000) do
     t.integer "max_segments", default: 1000, null: false
     t.boolean "compression_enabled", default: true, null: false
     t.integer "compression_threshold_db", default: 18, null: false
+    t.decimal "audio_speed", precision: 3, scale: 2, default: "1.0", null: false
     t.index [ "singleton" ], name: "index_ai_system_settings_on_singleton", unique: true
     t.check_constraint "max_source_bytes >= 1048576 AND max_source_bytes <= 524288000", name: "ai_system_settings_max_source_bytes"
+    t.check_constraint "audio_speed >= 1.0 AND audio_speed <= 2.0", name: "ai_system_settings_audio_speed"
     t.check_constraint "compression_threshold_db >= 0 AND compression_threshold_db <= 80", name: "ai_system_settings_compression_threshold"
     t.check_constraint "max_segments >= 1 AND max_segments <= 1000", name: "ai_system_settings_max_segments"
     t.check_constraint "max_source_duration_ms >= 3600000 AND max_source_duration_ms <= 43200000", name: "ai_system_settings_max_source_duration"
