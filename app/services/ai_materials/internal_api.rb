@@ -76,7 +76,8 @@ module AiMaterials
         if path[2] == "segments"
           worker.append(**part, offset: offset)
         else
-          worker.complete(**part, offset: offset)
+          # 分割の計測値（元ファイルの長さ・前処理時間）。記録だけに使う。
+          worker.complete(**part, offset: offset, metrics: AudioMetrics.reported_split(form["metrics"]))
         end
       end
       respond(200, data: nil)

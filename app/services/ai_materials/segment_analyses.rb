@@ -94,8 +94,10 @@ module AiMaterials
           summary_state: "idle", summary: nil, summary_model: nil, error_code: nil,
           correction_requested: payload["correct_transcription"] == true
         )
-        AnalysisLog.record(analysis, "saved", "browser_transcription", model: model, audio_ms: duration_ms)
+        AnalysisLog.record(analysis, "saved", "browser_transcription", model: model, audio_ms: duration_ms,
+          **AudioMetrics.segment(segment))
         enqueue_requested_summary!(analysis)
+        AudioMetrics.transcription_finished!(segment.ai_audio_job)
         analysis
       end
     rescue TranscriptionSegments::Invalid
