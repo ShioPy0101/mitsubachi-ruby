@@ -5,7 +5,7 @@ class EmailIdentities::MigrationTest < ActiveSupport::TestCase
     @previous_key = ENV["EMAIL_IDENTITY_HMAC_KEY"]
     ENV["EMAIL_IDENTITY_HMAC_KEY"] = "migration-test-key-" * 3
     EmailIdentityKey.delete_all
-    User.connection.execute("UPDATE users SET email_digest = NULL")
+    User.connection.execute("UPDATE users SET email_digest = NULL, email_ciphertext = NULL")
     User.connection.execute("UPDATE users SET email = 'test1@example.com' WHERE id = #{users(:one).id}")
     User.connection.execute("UPDATE users SET email = 'test2@example.com' WHERE id = #{users(:two).id}")
   end
@@ -19,7 +19,41 @@ class EmailIdentities::MigrationTest < ActiveSupport::TestCase
     2.times { migration.backfill! }
     assert_equal "test1@example.com", User.connection.select_value("SELECT email FROM users WHERE id = #{users(:one).id}")
     assert_equal EmailIdentities::Digest.call("test1@example.com"), users(:one).reload.email_digest
+    assert_equal "test1@example.com", users(:one).decrypted_email
     assert migration.verify!
+  end
+
+  test "backfills restricted invitation addresses as digest and ciphertext" do
+    invite = organization_invites(:one)
+    OrganizationInvite.connection.execute("UPDATE organization_invites SET email = 'Invitee@Example.com', email_digest = NULL, email_ciphertext = NULL WHERE id = #{invite.id}")
+    EmailIdentities::Migration.new.backfill!
+    assert_equal EmailIdentities::Digest.call("invitee@example.com"), invite.reload.email_digest
+    assert_equal "invitee@example.com", invite.decrypted_email
+  end
+
+  test "ciphertext that does not match the source or digest blocks the migration" do
+    migration = EmailIdentities::Migration.new
+    users(:one).update_column(:email_ciphertext, EmailIdentities::Encryption.encrypt("other@example.com"))
+    assert_raises(RuntimeError) { migration.backfill! }
+    assert_nil users(:one).reload.email_digest
+
+    users(:one).update_column(:email_ciphertext, nil)
+    migration.backfill!
+    users(:one).update_column(:email_ciphertext, EmailIdentities::Encryption.encrypt("other@example.com"))
+    assert_raises(RuntimeError) { migration.finalize! }
+    assert User.connection.column_exists?(:users, :email)
+  end
+
+  test "changed encryption key fails closed without rewriting data" do
+    migration = EmailIdentities::Migration.new
+    migration.backfill!
+    original = users(:one).reload.email_ciphertext
+    with_env("EMAIL_ENCRYPTION_KEY" => "changed-encryption-key-for-migration-test") do
+      assert_raises(EmailIdentities::Encryption::ConfigurationError) { migration.backfill! }
+      assert_raises(EmailIdentities::Encryption::ConfigurationError) { migration.finalize! }
+    end
+    assert_equal original, users(:one).reload.email_ciphertext
+    assert User.connection.column_exists?(:users, :email)
   end
 
   test "changed key fails closed without rewriting data" do
@@ -60,6 +94,7 @@ class EmailIdentities::MigrationTest < ActiveSupport::TestCase
     migration.backfill!
     migration.finalize!
     assert_not User.connection.column_exists?(:users, :email)
+    assert_not User.connection.columns(:users).find { |column| column.name == "email_ciphertext" }.null
     assert migration.verify!
     migration.finalize!
     assert_raises(ActiveRecord::StatementInvalid) do
