@@ -162,6 +162,11 @@ module AiMaterials
         edits = plan.fetch("items").index_by { |edit| edit.fetch("id") }
         raise InvalidOutput unless edits.size == data[:segments].size && plan["items"].size == edits.size
 
+        if job.naming_only?
+          apply_source_name!(job, token, data, saved, plan, edits)
+          next
+        end
+
         renamed_count = 0
         data[:segments].each do |segment, item|
           edit = edits.fetch(segment.id) { raise InvalidOutput }
@@ -253,17 +258,20 @@ module AiMaterials
     def snapshot(job)
       segments = job.ai_audio_segments.order(:position).to_a
       analyses = AiAudioAnalysis.where(ai_audio_segment_id: segments.map(&:id)).order(:id).lock.index_by(&:ai_audio_segment_id)
-      ids = [ job.source_id, job.output_folder_id, *segments.map(&:drive_item_id) ]
+      naming_only = job.naming_only?
+      ids = [ job.source_id, job.output_folder_id, *segments.map(&:drive_item_id) ].compact
       items = job.organization.drive_items.active.where(id: ids).order(:id).lock.index_by(&:id)
       source = items.fetch(job.source_id) { raise Unavailable }
-      folder = items.fetch(job.output_folder_id) { raise Unavailable }
-      raise Unavailable unless source.file? && folder.directory? && segments.any?
+      # 命名のみは出力フォルダを持たず、どの区間も元ファイルの範囲を指す。
+      folder = naming_only ? nil : items.fetch(job.output_folder_id) { raise Unavailable }
+      raise Unavailable unless source.file? && (naming_only || folder.directory?) && segments.any?
 
-      identity = [ source, folder ].map { |item| item.attributes.slice("id", "parent_id", "name", "extension", "updated_at") }
+      identity = [ source, folder ].compact.map { |item| item.attributes.slice("id", "parent_id", "name", "extension", "updated_at") }
       records = segments.map do |segment|
         item = items.fetch(segment.drive_item_id) { raise Unavailable }
         analysis = analyses[segment.id]
-        unless item.file? && item.extension == "mp3" && item.parent_id == folder.id &&
+        material = naming_only ? item.id == source.id : item.extension == "mp3" && item.parent_id == folder.id
+        unless item.file? && material &&
             analysis&.transcription_state == "succeeded" && item.file_hash == analysis.source_sha256 &&
             !analysis.invalid_browser_transcript? &&
             (analysis.transcription.blank? || analysis.summary_state == "succeeded" ||
@@ -282,12 +290,41 @@ module AiMaterials
           entities: analysis.summary&.fetch("entities", []) || []
         }
       end
+      # 命名のみでは、録音全体に提案された名前（folder_title）を元ファイルの名前にする。
       input = {
-        source_filename: source.filename, folder_name: folder.name, items: records,
+        source_filename: source.filename, folder_name: naming_only ? source.name : folder.name, items: records,
         snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
       }
       input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
       { input: input, source: source, folder: folder, analyses: analyses, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    # 命名のみ：区間ごとの補正結果は保存し、元ファイルは移動・分割せず名前（拡張子は残す）だけを変える。
+    def apply_source_name!(job, token, data, saved, plan, edits)
+      data[:segments].each_key do |segment|
+        edit = edits.fetch(segment.id) { raise InvalidOutput }
+        save_organized_analysis!(data.fetch(:analyses).fetch(segment.id), edit) if job.two_stage_collection?
+      end
+      source = data.fetch(:source)
+      previous = source.name
+      title = clean_name(plan.fetch("folder_title"))
+      if title && title != source.name
+        siblings = job.organization.drive_items.active.where(parent_id: source.parent_id, extension: source.extension).where.not(id: source.id)
+        source.update!(name: available_folder_name(siblings, title))
+      end
+      finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
+      raise Unavailable unless finished == true
+
+      corrected_count = saved.fetch("items").count do |before|
+        revised = edits.fetch(before.fetch("id"))["text"]
+        revised.present? && revised != (before["corrected"].presence || before["raw"])
+      end
+      AiAuditEvent.create!(
+        organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
+        audio_job_id: job.id, event: "completed", operation: "collection_review",
+        details: { source_id: source.id, naming_only: true, segment_count: edits.size, corrected_count: corrected_count,
+          source_renamed: source.name != previous }
+      )
     end
 
     def save_organized_analysis!(analysis, edit)

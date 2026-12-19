@@ -48,6 +48,12 @@ module AiMaterials
       ranges.nil? || ranges.empty? ? [ [ 0, segment.end_ms - segment.start_ms ] ] : ranges
     end
 
+    # 区間のファイルの中での範囲（命名のみの区間は元ファイルの中にある）。
+    def self.in_file(segment)
+      offset = segment.item_start_ms
+      self.for(segment).map { |start_ms, end_ms| [ start_ms + offset, end_ms + offset ] }
+    end
+
     def self.duration_ms(segment)
       self.for(segment).sum { |start_ms, end_ms| end_ms - start_ms }
     end
