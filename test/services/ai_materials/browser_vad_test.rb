@@ -34,7 +34,7 @@ class AiMaterials::BrowserVadTest < ActiveSupport::TestCase
 
   test "accepts a 6-hour recording with 1,000 segments and refuses longer or more" do
     source = Struct.new(:file_hash).new("a" * 64)
-    duration = AiMaterials::Limits::MAX_SOURCE_DURATION_MS
+    duration = AiMaterials::Limits::DEFAULT_MAX_SOURCE_DURATION_MS
     build = lambda do |count, length|
       segments = Array.new(count) { |index| [ index * 20_000, index * 20_000 + 10_000 ] }
       { "schema_version" => 1, "method" => "browser", "model" => "silero-vad-legacy", "duration_ms" => length,

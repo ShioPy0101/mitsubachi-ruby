@@ -56,6 +56,10 @@ class AiAudioJob < ApplicationRecord
     processing_options&.fetch("collection_pipeline", nil) == "two_stage"
   end
 
+  def effective_split_limits
+    split_limits || AiMaterials::Limits.current_split_limits
+  end
+
   def status_json
     {
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
@@ -64,6 +68,7 @@ class AiAudioJob < ApplicationRecord
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
+      split_limits: effective_split_limits,
       quota_wait_cancelled: quota_wait_cancelled?,
       **batch_transcription_status,
       **(processing_options ? analysis_progress : {})

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -83,6 +83,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
     t.jsonb "processing_options"
     t.string "split_stage"
     t.string "cloud_transcription_provider", default: "whisper", null: false
+    t.jsonb "split_limits"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -161,8 +162,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
     t.bigint "max_source_bytes", default: 157286400, null: false
     t.boolean "singleton", default: true, null: false
     t.datetime "updated_at", null: false
+    t.integer "max_sources", default: 20, null: false
+    t.integer "max_source_duration_ms", default: 21600000, null: false
+    t.integer "max_segments", default: 1000, null: false
+    t.boolean "compression_enabled", default: true, null: false
+    t.integer "compression_threshold_db", default: 18, null: false
     t.index [ "singleton" ], name: "index_ai_system_settings_on_singleton", unique: true
     t.check_constraint "max_source_bytes >= 1048576 AND max_source_bytes <= 524288000", name: "ai_system_settings_max_source_bytes"
+    t.check_constraint "compression_threshold_db >= 0 AND compression_threshold_db <= 80", name: "ai_system_settings_compression_threshold"
+    t.check_constraint "max_segments >= 1 AND max_segments <= 1000", name: "ai_system_settings_max_segments"
+    t.check_constraint "max_source_duration_ms >= 3600000 AND max_source_duration_ms <= 43200000", name: "ai_system_settings_max_source_duration"
+    t.check_constraint "max_sources > 0", name: "ai_system_settings_max_sources"
     t.check_constraint "singleton", name: "ai_system_settings_singleton"
   end
 

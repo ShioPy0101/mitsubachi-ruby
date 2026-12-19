@@ -1,14 +1,30 @@
-# AI素材整理のシステム共通設定（1行）。運用中に変える値だけを置く。行が無いときは既定値を使う。
+# AI素材整理のシステム共通設定（1行）。行が無いときもDBと同じ既定値を使う。
 class AiSystemSetting < ApplicationRecord
   validates :singleton, inclusion: { in: [ true ] }
-  validates :max_source_bytes, numericality: { only_integer: true, in: AiMaterials::Limits::SOURCE_BYTES_RANGE }
+  validates :compression_enabled, inclusion: { in: [ true, false ] }
+  AiMaterials::Limits::SETTING_RANGES.each do |attribute, range|
+    validates attribute, numericality: { only_integer: true, in: range }
+  end
 
-  # キャッシュしない。変更は次の要求から効く。
+  # キャッシュしない。変更は次の操作から効く。
   def self.current
-    find_by(singleton: true) || new(singleton: true, max_source_bytes: AiMaterials::Limits::DEFAULT_SOURCE_BYTES)
+    find_by(singleton: true) || new(singleton: true)
+  end
+
+  def limits_json
+    { max_source_bytes: max_source_bytes, max_sources: max_sources,
+      max_source_duration_ms: max_source_duration_ms, max_segments: max_segments }
+  end
+
+  def compression_json
+    { compression_enabled: compression_enabled, compression_threshold_db: compression_threshold_db }
+  end
+
+  def split_settings_json
+    limits_json.slice(:max_source_duration_ms, :max_segments).merge(compression_json)
   end
 
   def settings_json
-    { max_source_bytes: max_source_bytes, lock_version: lock_version }
+    limits_json.merge(compression_json, lock_version: lock_version)
   end
 end

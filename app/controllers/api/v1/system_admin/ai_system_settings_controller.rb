@@ -1,4 +1,4 @@
-# AI素材整理のシステム共通設定（元音声の最大サイズ）。固定の制約は表示だけする。
+# AI素材整理のシステム共通設定。
 # 変更は ai_audit_events に残す（組織を持たない行）。
 class Api::V1::SystemAdmin::AiSystemSettingsController < Api::V1::SystemAdmin::BaseController
   AUDIT_OPERATION = "ai_system_settings"
@@ -14,25 +14,32 @@ class Api::V1::SystemAdmin::AiSystemSettingsController < Api::V1::SystemAdmin::B
 
   def update
     body = request.request_parameters
-    value, lock_version = body.values_at("max_source_bytes", "lock_version")
-    unless value.is_a?(Integer) && lock_version.is_a?(Integer)
+    values = body.slice(*AiMaterials::Limits::SETTING_RANGES.keys.map(&:to_s))
+    lock_version = body["lock_version"]
+    if body.key?("compression_enabled") && ![ true, false ].include?(body["compression_enabled"])
+      return render_api_error(:invalid_settings, "設定を確認してください", status: :unprocessable_content)
+    end
+    unless (values.any? || body.key?("compression_enabled")) && values.values.all?(Integer) && lock_version.is_a?(Integer)
       return render_api_error(:invalid_settings, "設定を確認してください", status: :unprocessable_content)
     end
 
-    setting = AiSystemSetting.find_or_create_by!(singleton: true) do |record|
-      record.max_source_bytes = AiMaterials::Limits::DEFAULT_SOURCE_BYTES
-    end
-    setting.assign_attributes(max_source_bytes: value, lock_version: lock_version)
-    changes = setting.changes.except("lock_version")
-    unless setting.save
-      return render_api_error(:invalid_settings, "元音声の最大サイズは1 MB以上500 MB以下で指定してください", status: :unprocessable_content)
-    end
+    values.merge!(body.slice("compression_enabled"))
+    setting = AiSystemSetting.transaction do
+      record = AiSystemSetting.find_or_create_by!(singleton: true)
+      raise ActiveRecord::StaleObjectError unless record.lock_version == lock_version
 
-    if changes.any?
-      AiAuditEvent.create!(actor_user: current_user, event: "system_settings_updated", operation: AUDIT_OPERATION,
-        details: { changes: changes })
+      record.assign_attributes(values)
+      changes = values.keys.index_with { |key| record.changes[key] }.compact
+      record.save!
+      if changes.any?
+        AiAuditEvent.create!(actor_user: current_user, event: "system_settings_updated", operation: AUDIT_OPERATION,
+          details: { changes: changes })
+      end
+      record
     end
     render json: payload(setting)
+  rescue ActiveRecord::RecordInvalid
+    render_api_error(:invalid_settings, "設定値を入力できる範囲で指定してください", status: :unprocessable_content)
   rescue ActiveRecord::RecordNotUnique
     raise ActiveRecord::StaleObjectError
   end
@@ -40,12 +47,11 @@ class Api::V1::SystemAdmin::AiSystemSettingsController < Api::V1::SystemAdmin::B
   private
 
   def payload(setting)
-    range = AiMaterials::Limits::SOURCE_BYTES_RANGE
     {
       data: setting.settings_json,
-      ranges: { max_source_bytes: { minimum: range.min, maximum: range.max } },
-      # コードで固定している制約。変更はデプロイで行う。
-      fixed: AiMaterials::Limits.for_client.except(:max_source_bytes)
+      ranges: AiMaterials::Limits::SETTING_RANGES.transform_values { |range| { minimum: range.min, maximum: range.max } },
+      # 旧画面も更新後の値を表示できるようにする。
+      fixed: setting.limits_json.except(:max_source_bytes)
     }
   end
 end
