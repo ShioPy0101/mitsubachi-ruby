@@ -1470,15 +1470,20 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
     lease = AiMaterials::WorkerJobs.new.claim
     response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ], recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ],
-      metrics: { source_duration_ms: 10_000, detection: "silence", detect_ms: 40, encode_ms: 60 })
+      metrics: { source_duration_ms: 10_000, detection: "silence", detect_ms: 40, encode_ms: 60,
+        compression: { stages: %w[pauses stationary], input_ms: 4000, pauses_removed_ms: 800, stationary_removed_ms: 400, analysis_ms: 25 } })
     assert_equal 200, response.status, response.body
 
     # ファイル単位：元 10 秒 → 素材 5 秒（2 区間）→ AI認識用 2.8 秒（3 範囲）。
+    # AI認識用は、発話検出で 4 秒 → 間の圧縮で 3.2 秒 → 定常区間の圧縮で 2.8 秒。
     split = AiAuditEvent.find_by!(audio_job_id: lease[:id], operation: "split", event: "completed").details
     assert_equal({ "material_kind" => "files", "source_duration_ms" => 10_000, "material_count" => 2, "material_ms" => 5000,
       "recognition_count" => 3, "recognition_ms" => 2800, "source_to_material_reduction_percent" => 50.0,
       "material_to_recognition_reduction_percent" => 44.0, "total_reduction_percent" => 72.0, "detection" => "silence",
-      "detect_ms" => 40, "encode_ms" => 60, "preprocessing_ms" => 100 }, split.except("segment_count"))
+      "detect_ms" => 40, "encode_ms" => 60, "preprocessing_ms" => 125,
+      "compression_stages" => %w[pauses stationary], "vad_recognition_ms" => 4000, "vad_removed_ms" => 1000,
+      "vad_reduction_percent" => 20.0, "pauses_removed_ms" => 800, "pauses_reduction_percent" => 20.0,
+      "stationary_removed_ms" => 400, "stationary_reduction_percent" => 12.5, "analysis_ms" => 25 }, split.except("segment_count"))
 
     # 送信バッチ：1 回目は提供元の障害で再試行、2 回目で完了。複数バッチを結合した要求（全体 3.3 秒）。
     scheduler = AiMaterials::BatchTranscription.new
@@ -1509,6 +1514,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       summary.values_at("transcription_method", "material_kind", "source_duration_ms", "material_ms", "logical_input_ms", "gap_ms",
         "sent_audio_ms", "send_attempts", "sent_to_logical_ratio_percent", "transcription_prepare_ms", "transcribe_ms",
         "total_reduction_percent", "succeeded_count")
+    assert_equal [ %w[pauses stationary], 800, 400, 125 ],
+      summary.values_at("compression_stages", "pauses_removed_ms", "stationary_removed_ms", "preprocessing_ms")
   end
 
   test "AI認識用の範囲が区間と合わなければ区間を公開しない" do
@@ -1687,6 +1694,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     # 命名のみの素材出力用区間は、素材を作っていない比較用の長さ。
     split = AiAuditEvent.find_by!(audio_job_id: lease[:id], operation: "split", event: "completed").details
     assert_equal [ "comparison", 2500, 1700, 2 ], split.values_at("material_kind", "source_duration_ms", "material_ms", "material_count")
+    # 圧縮が動かなかったときは発話検出の段階だけ。
+    assert_equal [ [], 1700, 0 ], split.values_at("compression_stages", "vad_recognition_ms", "vad_removed_ms")
+    assert_nil split["pauses_removed_ms"]
 
     claims = 2.times.map { AiMaterials::AnalysisWorker.new.claim }
     assert_equal [ [ source.absolute_storage_path.to_s, 900, 0 ], [ source.absolute_storage_path.to_s, 800, 1200 ] ],
