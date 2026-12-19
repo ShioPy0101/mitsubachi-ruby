@@ -1463,6 +1463,54 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 0.3, 0.7 ], [ 2.6, 3.0 ] ], analysis.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
   end
 
+  test "音声長と削減率・処理時間を、ファイル・送信バッチ・ジョブの単位で監査ログに残す" do
+    source = create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    lease = AiMaterials::WorkerJobs.new.claim
+    response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ], recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ],
+      metrics: { source_duration_ms: 10_000, detection: "silence", detect_ms: 40, encode_ms: 60 })
+    assert_equal 200, response.status, response.body
+
+    # ファイル単位：元 10 秒 → 素材 5 秒（2 区間）→ AI認識用 2.8 秒（3 範囲）。
+    split = AiAuditEvent.find_by!(audio_job_id: lease[:id], operation: "split", event: "completed").details
+    assert_equal({ "material_kind" => "files", "source_duration_ms" => 10_000, "material_count" => 2, "material_ms" => 5000,
+      "recognition_count" => 3, "recognition_ms" => 2800, "source_to_material_reduction_percent" => 50.0,
+      "material_to_recognition_reduction_percent" => 44.0, "total_reduction_percent" => 72.0, "detection" => "silence",
+      "detect_ms" => 40, "encode_ms" => 60, "preprocessing_ms" => 100 }, split.except("segment_count"))
+
+    # 送信バッチ：1 回目は提供元の障害で再試行、2 回目で完了。複数バッチを結合した要求（全体 3.3 秒）。
+    scheduler = AiMaterials::BatchTranscription.new
+    batch = scheduler.claim
+    scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
+    scheduler.fail(batch.fetch(:id), batch.fetch(:lease_token), { "reason" => "provider_unavailable", "retryable" => true,
+      "retry_at" => 1.second.from_now.iso8601, "sent_audio_ms" => 3050, "request_audio_ms" => 3300, "render_ms" => 5,
+      "transcribe_ms" => 900, "dispatch_id" => SecureRandom.uuid })
+    AiAudioTranscriptionBatch.find(batch.fetch(:id)).update!(available_at: 1.second.ago)
+    batch = scheduler.claim
+    scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
+    parts = batch.fetch(:parts).map do |part|
+      part.slice("segment_id", "source_start_ms").merge("text" => "次は", "silence" => false,
+        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "次は" } ])
+    end
+    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1,
+      "sent_audio_ms" => 3050, "request_audio_ms" => 3050, "render_ms" => 7, "transcribe_ms" => 800 })
+
+    retried, completed = AiAuditEvent.where(audio_job_id: lease[:id], operation: "transcription", event: %w[retry_scheduled completed])
+      .order(:id).map(&:details)
+    assert_equal [ 3050, 3, 5000, 2800, 250, 3050, 3300 ],
+      retried.values_at("audio_ms", "part_count", "material_ms", "recognition_ms", "gap_ms", "sent_audio_ms", "request_audio_ms")
+    assert_equal [ 3050, 3050, 800 ], completed.values_at("sent_audio_ms", "request_audio_ms", "transcribe_ms")
+
+    # ジョブ単位：処理対象は 2.8 秒、実際に送ったのは再試行を含めて 6.1 秒。
+    summary = AiAuditEvent.find_by!(audio_job_id: lease[:id], event: "audio_metrics").details
+    assert_equal [ "gemini_transcribe", "files", 10_000, 5000, 2800, 250, 6100, 2, 217.9, 12, 1700, 72.0, 2 ],
+      summary.values_at("transcription_method", "material_kind", "source_duration_ms", "material_ms", "logical_input_ms", "gap_ms",
+        "sent_audio_ms", "send_attempts", "sent_to_logical_ratio_percent", "transcription_prepare_ms", "transcribe_ms",
+        "total_reduction_percent", "succeeded_count")
+  end
+
   test "AI認識用の範囲が区間と合わなければ区間を公開しない" do
     create_audio!(organization: @organization)
     configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
@@ -1633,8 +1681,12 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     lease = AiMaterials::WorkerJobs.new.claim
     assert lease.fetch(:split_options).key?("recognition_before_ms")
-    response = post_part(lease, "complete", [ [ 0, 900 ], [ 1200, 2000 ] ], files: false)
+    response = post_part(lease, "complete", [ [ 0, 900 ], [ 1200, 2000 ] ], files: false,
+      metrics: { source_duration_ms: 2500, detection: "silence", detect_ms: 30, encode_ms: 0 })
     assert_equal 200, response.status, response.body
+    # 命名のみの素材出力用区間は、素材を作っていない比較用の長さ。
+    split = AiAuditEvent.find_by!(audio_job_id: lease[:id], operation: "split", event: "completed").details
+    assert_equal [ "comparison", 2500, 1700, 2 ], split.values_at("material_kind", "source_duration_ms", "material_ms", "material_count")
 
     claims = 2.times.map { AiMaterials::AnalysisWorker.new.claim }
     assert_equal [ [ source.absolute_storage_path.to_s, 900, 0 ], [ source.absolute_storage_path.to_s, 800, 1200 ] ],
@@ -1645,7 +1697,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   private
 
-  def post_part(lease, action, intervals, offset: nil, recognition: nil, files: true)
+  def post_part(lease, action, intervals, offset: nil, recognition: nil, files: true, metrics: nil)
     rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
     internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
     internal.header("X-AI-Lease", lease[:lease_token])
@@ -1660,6 +1712,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     body[:files] = files if files_given
     body[:offset] = offset.to_s unless offset.nil?
     body[:recognition] = recognition.to_json unless recognition.nil?
+    body[:metrics] = metrics.to_json unless metrics.nil?
     internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
     AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
     internal.last_response

@@ -170,6 +170,7 @@ module AiMaterials
           analysis.with_lock { save_segment!(analysis, related) }
         end
         audit(batch, "completed", **metrics(payload))
+        AudioMetrics.transcription_finished!(batch.ai_audio_job)
         # The final transcript now lives on each segment. Keep durable completion
         # markers and mappings without duplicating the text after the job finishes.
         if related.all? { |part| part.state == "completed" }
@@ -564,6 +565,7 @@ module AiMaterials
         end
       end
       audit(batch, "failed", reason: reason, retryable: retryable, **details)
+      AudioMetrics.transcription_finished!(batch.ai_audio_job)
     end
 
     def metrics(payload)
@@ -580,6 +582,8 @@ module AiMaterials
         value = payload[key]
         data[key.to_sym] = value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
       end
+      # この試行で提供元へ送った長さ（このバッチの分と要求全体）・音声作成と文字起こしの時間。
+      metrics.merge(AudioMetrics.sent(payload))
     end
 
     def failure_details(payload, code)
@@ -600,8 +604,9 @@ module AiMaterials
 
     def audit(batch, event, **details)
       job = batch.ai_audio_job
+      # audio_ms はバッチの時間軸（区間の間の空白を含む）。recognition_ms がその中の処理対象。
       metadata = { provider: job.cloud_transcription_provider, batch_id: batch.id,
-        segment_count: segment_ids(batch).size, audio_ms: batch.duration_ms,
+        segment_count: segment_ids(batch).size, audio_ms: batch.duration_ms, **AudioMetrics.batch(batch),
         retry_count: [ batch.attempts - 1, 0 ].max, quota_wait_ms: batch.quota_wait_ms, **details }
       AiAuditEvent.create!(organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
         audio_job_id: job.id, event: event, operation: "transcription", details: metadata)
