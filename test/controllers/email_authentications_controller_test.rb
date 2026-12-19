@@ -141,6 +141,26 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     assert_response :ok
   end
 
+  test "magic link login continues while the encryption key is unavailable" do
+    user = users(:one)
+    with_env("EMAIL_ENCRYPTION_KEY" => nil) do
+      assert_difference "EmailAuthentication.count", 1 do
+        post api_v1_auth_login_url, params: { email: email_for(user) }
+      end
+      assert_generic_login_response
+
+      sign_in_with_magic_link(user)
+      assert_equal user.id, response.parsed_body.dig("user", "id")
+      assert_nil response.parsed_body.dig("user", "email")
+
+      get api_v1_me_url
+      assert_response :ok
+    end
+
+    sign_in_with_magic_link(user)
+    assert_equal "test1@example.com", response.parsed_body.dig("user", "email")
+  end
+
   test "login accepts active membership when legacy organization id is nil" do
     user = User.create!(
       organization: organizations(:one),

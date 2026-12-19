@@ -30,7 +30,12 @@ class User < ApplicationRecord
     return super unless values.key?(:email)
 
     email = values.delete(:email)
-    with_email(email).find_by(values.merge(opts)).tap { |user| user.email = email if user }
+    with_email(email).find_by(values.merge(opts)).tap { |user| user&.remember_input_email(email) }
+  end
+
+  # 照合済みの入力宛先をそのリクエストのメモリ内だけに置く。保存済みの暗号文は書き換えない。
+  def remember_input_email(value)
+    @email = EmailIdentities::Digest.normalize(value)
   end
 
   def reload(*)

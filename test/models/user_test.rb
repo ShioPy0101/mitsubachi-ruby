@@ -97,6 +97,9 @@ class UserTest < ActiveSupport::TestCase
   test "login lookup continues while the encryption key is unavailable" do
     with_env("EMAIL_ENCRYPTION_KEY" => nil) do
       assert_equal users(:one).id, User.with_email("TEST1@example.com").first.id
+      found = User.find_for_database_authentication(email: "TEST1@example.com")
+      assert_equal "test1@example.com", found.email
+      assert_not found.changed?
       assert_nil users(:one).decrypted_email
     end
   end
