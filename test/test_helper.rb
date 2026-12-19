@@ -1,5 +1,6 @@
 ENV["RAILS_ENV"] ||= "test"
 ENV["EMAIL_IDENTITY_HMAC_KEY"] = "test-only-email-hmac-key-never-use-in-production"
+ENV["EMAIL_ENCRYPTION_KEY"] = "test-only-email-encryption-key-never-use-in-production"
 require_relative "../config/environment"
 require "rails/test_help"
 require "devise"
@@ -31,6 +32,15 @@ module ActiveSupport
       return "test2@example.com" if user.id == users(:two).id
 
       raise "Provide the original input email explicitly in this test"
+    end
+
+    # 鍵の設定をテスト内だけ差し替える。nil は未設定を表す。
+    def with_env(values)
+      previous = values.keys.index_with { |name| ENV[name] }
+      values.each { |name, value| ENV[name] = value }
+      yield
+    ensure
+      previous&.each { |name, value| ENV[name] = value }
     end
 
     # Add more helper methods to be used by all tests here...
