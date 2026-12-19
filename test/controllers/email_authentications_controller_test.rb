@@ -330,6 +330,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     invite = OrganizationInvite.create!(
       organization: organizations(:two),
       code: "join-other-invite",
+      email: "join-other@example.com",
       expires_at: 1.day.from_now,
       stand_by_user: user,
       stand_by_at: Time.current
