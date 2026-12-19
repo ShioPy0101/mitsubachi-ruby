@@ -128,7 +128,8 @@ module AiMaterials
       split = options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
         .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser))
       split = split.merge("naming_only" => true) if job.naming_only?
-      job.batch_transcription? ? split.merge(RecognitionRanges.split_options) : split
+      # クラウドの文字起こし（まとめて送る方式・Whisper）は AI認識用の範囲だけを送る。
+      options["transcription"] == "cloud" ? split.merge(RecognitionRanges.split_options) : split
     end
 
     def create_output_folder!(job, source, destination)

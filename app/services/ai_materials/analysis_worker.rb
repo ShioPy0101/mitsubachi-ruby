@@ -70,8 +70,9 @@ module AiMaterials
             attributes = if operation == "transcription"
               segment = analysis.ai_audio_segment
               # 命名のみの区間は元ファイルの範囲。Go はその範囲だけを読む（分割した素材は 0 から全体）。
+              # AI認識用の範囲（区間の先頭から）があれば、Go はその部分だけを連結して送り、時刻は区間に戻す。
               { source_path: AudioSource.segment_audio_path!(segment, item), duration_ms: segment.end_ms - segment.start_ms,
-                source_start_ms: segment.item_start_ms }
+                source_start_ms: segment.item_start_ms, recognition_ranges: segment.recognition_ranges.presence }.compact
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
