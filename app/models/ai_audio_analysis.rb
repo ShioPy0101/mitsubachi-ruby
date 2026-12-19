@@ -1,5 +1,6 @@
 class AiAudioAnalysis < ApplicationRecord
   belongs_to :ai_audio_segment
+  has_many :ai_audio_transcript_spans, dependent: :delete_all
   has_many :ai_audio_analysis_usages, dependent: :restrict_with_error
 
   def active?

@@ -505,7 +505,7 @@ module AiMaterials
         timestamps = TranscriptionSegments.validate!(timestamps, duration)
         raise InvalidResult if !silence && timestamps.blank?
 
-        result.slice("segment_id", "source_start_ms", "text", "silence", "language").merge("timestamps" => timestamps)
+        result.slice("segment_id", "source_start_ms", "text", "silence", "language", "timed_spans_complete").merge("timestamps" => timestamps)
       end
     rescue TranscriptionSegments::Invalid
       raise InvalidResult
@@ -533,21 +533,11 @@ module AiMaterials
         offset = (part.fetch("source_start_ms") - item_start_ms) / 1000.0
         Array(part["timestamps"]).map { |item| item.merge("start" => item.fetch("start") + offset, "end" => item.fetch("end") + offset) }
       end
-      if timestamps.size > 256
-        timestamps = timestamps.each_slice((timestamps.size / 256.0).ceil).map do |group|
-          { "start" => group.first.fetch("start"), "end" => group.last.fetch("end"),
-            "text" => group.pluck("text").join(" ") }
-        end
-      end
-      [ 24, 12, 6, 3, 1 ].each do |limit|
-        break if timestamps.to_json.bytesize <= 32.kilobytes
-
-        timestamps.each { |span| span["text"] = span.fetch("text").truncate(limit, omission: "") }
-      end
       model = parts.filter_map { |part| part["model"] }.uniq.join(",").presence
       analysis.update!(transcription_state: "succeeded", transcription: text, transcription_model: model,
         language: parts.filter_map { |part| part["language"] }.first, transcription_segments: timestamps,
         transcribed_at: Time.current, error_code: nil)
+      TranscriptSpans.replace!(analysis, complete: parts.all? { |part| part["timed_spans_complete"] == true })
       analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
         .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all({ state: "consumed", model: model }.compact)
       SegmentAnalyses.new.enqueue_requested_summary!(analysis)
