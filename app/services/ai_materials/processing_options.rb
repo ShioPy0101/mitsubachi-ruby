@@ -34,14 +34,18 @@ module AiMaterials
     def self.for_run(policy, input)
       options = policy.options
       return options if input.nil?
-      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing]).empty?
+      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing naming_only]).empty?
 
       scope = input.fetch("scope", nil)
       mode = input.fetch("mode", nil)
       model = input.fetch("model", nil)
       routing = input.fetch("routing", false)
-      raise Invalid unless %w[split transcription full].include?(scope) && [ true, false ].include?(routing)
+      # 命名のみ：素材を切り出さず、元ファイルの名前だけを変える。命名まで行うときだけ選べ、振り分けはしない。
+      naming_only = input.fetch("naming_only", false)
+      raise Invalid unless %w[split transcription full].include?(scope) && [ true, false ].include?(routing) &&
+        [ true, false ].include?(naming_only)
       raise Invalid if routing && scope != "full"
+      raise Invalid if naming_only && (scope != "full" || routing)
       if scope == "split"
         raise Invalid unless mode.nil? && model.nil?
         return options.merge("transcription" => "none", "gemini" => false)
@@ -52,7 +56,8 @@ module AiMaterials
       raise Invalid unless transcription && transcription == options["transcription"] && models.fetch(mode).include?(model)
       raise Invalid if scope == "full" && !options["gemini"]
 
-      options.merge("gemini" => scope == "full", "mode" => mode, "model" => model, "routing" => routing)
+      options = options.merge("gemini" => scope == "full", "mode" => mode, "model" => model, "routing" => routing)
+      naming_only ? options.merge("naming_only" => true) : options
     end
 
     def self.permits?(job, operation)

@@ -3,7 +3,11 @@ require_relative "../../../app/services/ai_materials/transcription_batch_plan"
 require_relative "../../../app/services/ai_materials/recognition_ranges"
 
 class TranscriptionBatchPlanTest < Minitest::Test
-  Segment = Struct.new(:id, :start_ms, :end_ms, :recognition_ranges)
+  Segment = Struct.new(:id, :start_ms, :end_ms, :recognition_ranges, :item_start_ms) do
+    def initialize(id, start_ms, end_ms, recognition_ranges = nil, item_start_ms = 0)
+      super
+    end
+  end
 
   def test_next_fit_keeps_order_and_counts_the_padding
     items = [ Segment.new(3, 12, 412), Segment.new(1, 500, 850), Segment.new(2, 1_000, 1_325) ]
@@ -39,5 +43,12 @@ class TranscriptionBatchPlanTest < Minitest::Test
     assert_equal [ [ 1, 0, 500, 100, 600 ], [ 1, 500, 900, 3_000, 3_400 ], [ 2, 1_150, 1_650, 0, 500 ] ],
       batches.sole.fetch(:parts).map { |part| part.values_at(:segment_id, :start_ms, :end_ms, :source_start_ms, :source_end_ms) }
     assert_equal 1_650, batches.sole.fetch(:duration_ms)
+  end
+
+  def test_ranges_of_a_naming_only_segment_point_into_the_source
+    items = [ Segment.new(1, 5_000, 9_000, [ [ 100, 600 ] ], 5_000) ]
+    part = AiMaterials::TranscriptionBatchPlan.build(items, maximum_ms: 10_000).sole.fetch(:parts).sole
+
+    assert_equal [ 0, 500, 5_100, 5_600 ], part.values_at(:start_ms, :end_ms, :source_start_ms, :source_end_ms)
   end
 end

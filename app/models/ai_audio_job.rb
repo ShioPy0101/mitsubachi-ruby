@@ -10,6 +10,12 @@ class AiAudioJob < ApplicationRecord
   has_many :ai_audio_transcription_batches, dependent: :destroy
   has_many :ai_audio_segments, dependent: :destroy
 
+  # 命名のみ：元の素材を分割・再エンコードせず、ファイル全体の内容から元ファイルの名前だけを変える。
+  # 区間は文字起こしの単位として元ファイルの範囲を指し、新しいファイルは作らない。
+  def naming_only?
+    processing_options&.fetch("naming_only", false) == true
+  end
+
   def batch_transcription?
     cloud_transcription_provider == "gemini_transcribe" && processing_options&.fetch("transcription", nil) == "cloud"
   end
@@ -60,7 +66,7 @@ class AiAudioJob < ApplicationRecord
     {
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
-      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline"),
+      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline", "naming_only"),
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,

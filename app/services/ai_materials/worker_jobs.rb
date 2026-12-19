@@ -92,21 +92,24 @@ module AiMaterials
 
     private
 
+    # 命名のみのジョブは区間のファイルを受け取らず、区間は元ファイルの範囲を指す（フォルダも作らない）。
     def publish(job_id, token, offset, intervals, files, recognition)
-      validate_files!(intervals, files)
+      job = AiAudioJob.find(job_id)
+      naming_only = job.naming_only?
+      validate_files!(intervals, naming_only ? nil : files)
+      raise InvalidOutput if naming_only && files.present?
       recognition = validate_recognition!(intervals, recognition)
       published = []
       committed = false
-      job = AiAudioJob.find(job_id)
       job.with_lock do
         verify_lease!(job, token)
         source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.source_path!(source)
         start = validate_part!(job, offset, intervals)
-        folder ||= create_output_folder!(job, source, destination) if intervals.any?
-        intervals.zip(files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
-          segment = publish_segment!(job, folder, file, position, published)
-          job.ai_audio_segments.create!(drive_item: segment, position: position, start_ms: start_ms, end_ms: end_ms,
+        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !naming_only
+        intervals.zip(naming_only ? [] : files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
+          item = naming_only ? source : publish_segment!(job, folder, file, position, published)
+          job.ai_audio_segments.create!(drive_item: item, position: position, start_ms: start_ms, end_ms: end_ms,
             recognition_ranges: ranges)
         end
         yield job, folder
@@ -124,6 +127,7 @@ module AiMaterials
       browser = options["transcription"] == "browser"
       split = options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
         .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser))
+      split = split.merge("naming_only" => true) if job.naming_only?
       job.batch_transcription? ? split.merge(RecognitionRanges.split_options) : split
     end
 
@@ -158,15 +162,17 @@ module AiMaterials
       [ source, destination, folder ]
     end
 
+    # files が nil のときは区間だけを確かめる（命名のみ）。
     def validate_files!(intervals, files)
-      unless intervals.is_a?(Array) && files.is_a?(Array) && intervals.length == files.length
+      unless intervals.is_a?(Array) && (files.nil? || (files.is_a?(Array) && intervals.length == files.length))
         raise InvalidOutput
       end
 
-      intervals.zip(files).each do |interval, file|
+      intervals.each_with_index do |interval, index|
+        file = files&.at(index)
         unless interval.is_a?(Array) && interval.length == 2 && interval.all?(Integer) &&
-            file.is_a?(Hash) && file[:tempfile].is_a?(Tempfile) &&
-            AudioSource::TYPES.fetch("mp3").include?(Marcel::MimeType.for(file[:tempfile]))
+            (files.nil? || (file.is_a?(Hash) && file[:tempfile].is_a?(Tempfile) &&
+              AudioSource::TYPES.fetch("mp3").include?(Marcel::MimeType.for(file[:tempfile]))))
           raise InvalidOutput
         end
       end
