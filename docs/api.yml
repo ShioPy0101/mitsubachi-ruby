@@ -133,6 +133,29 @@ paths:
         '422':
           description: 不正なロール、状態、または変更できない所属
 
+  /api/v1/system_admin/ai_collection_board:
+    get:
+      operationId: readAiCollectionBoard
+      summary: Read the AI collection review board as a system administrator.
+      parameters:
+        - { name: view, in: query, schema: { type: string, enum: [files, requests] } }
+        - { name: organization_id, in: query, schema: { type: integer } }
+        - { name: submission_id, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Board data with view and generated_at. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid filter. }
+  /api/v1/system_admin/ai_collection_board/jobs/{audio_job_id}/cancel_quota_wait:
+    parameters:
+      - { name: audio_job_id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: cancelSystemAdminAudioQuotaWait
+      summary: Cancel quota waiting stages for the selected audio job.
+      responses:
+        "202": { description: Audio job ID and cancelled stages. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: No quota waiting stages can be cancelled. }
   /api/v1/system_admin/ai_provider_quota:
     get:
       operationId: readAiProviderQuota
@@ -278,7 +301,8 @@ paths:
     post:
       operationId: postApiV1MeEmailChange
       tags: [Session]
-      summary: Request an email address change for the authenticated user.
+      summary: Request an email address change after dedicated reauthentication.
+      description: Requires a login link verified with intent=email_change within five minutes. Sends approval to the old address; does not update the user yet. A 401 reauthentication_required response instructs the frontend to show its login screen.
       requestBody:
         required: true
         content:
@@ -292,7 +316,7 @@ paths:
                   format: email
       responses:
         "200":
-          description: Confirmation mail sent.
+          description: Old address approval mail sent. Response includes email_change_stage=awaiting_old_email_approval and pending_email=null.
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
@@ -308,6 +332,29 @@ paths:
           $ref: "#/components/responses/Message"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/me/email_change/approve:
+    post:
+      operationId: postApiV1MeEmailChangeApprove
+      tags: [Session]
+      summary: Approve the email change using the old address token and send confirmation to the new address.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "410":
+          $ref: "#/components/responses/ValidationError"
+        "422":
+          $ref: "#/components/responses/ValidationError"
   /api/v1/me/email_change/verify:
     post:
       operationId: postApiV1MeEmailChangeVerify
@@ -468,6 +515,10 @@ paths:
                 email:
                   type: string
                   format: email
+                intent:
+                  type: string
+                  enum: [email_change]
+                  description: Request a dedicated login before changing the email address.
       responses:
         "200":
           $ref: "#/components/responses/Message"
@@ -498,12 +549,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [message, data]
+                required: [message, user, email_change_reauthenticated]
                 properties:
                   message:
                     type: string
-                  data:
+                  user:
                     $ref: "#/components/schemas/User"
+                  email_change_reauthenticated:
+                    type: boolean
+                    description: Return to email change settings after this dedicated login.
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -531,12 +585,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [message, data]
+                required: [message, user, email_change_reauthenticated]
                 properties:
                   message:
                     type: string
-                  data:
+                  user:
                     $ref: "#/components/schemas/User"
+                  email_change_reauthenticated:
+                    type: boolean
+                    description: Return to email change settings after this dedicated login.
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -564,12 +621,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [message, data]
+                required: [message, user, email_change_reauthenticated]
                 properties:
                   message:
                     type: string
-                  data:
+                  user:
                     $ref: "#/components/schemas/User"
+                  email_change_reauthenticated:
+                    type: boolean
+                    description: Return to email change settings after this dedicated login.
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -2615,6 +2675,19 @@ paths:
         "200": { description: The organizations and their policy. }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { description: Invalid input. }
+  /api/v1/organizations/{organization_id}/drive_items/{id}/audio_split_relations:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: readOrganizationAudioSplitRelations
+      summary: Read visible audio split relations for a drive item.
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 1 } }
+      responses:
+        "200": { description: Audio split relation data for the requested page. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/organizations/{organization_id}/drive_items/{id}/ai_analysis:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2650,6 +2723,18 @@ paths:
                           filename_title: { type: string, nullable: true }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/cancel_quota_wait:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: cancelOrganizationAudioQuotaWait
+      summary: Cancel quota waiting stages for the current member's audio job.
+      responses:
+        "202": { description: Job and updated status. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: No quota waiting stages can be cancelled. }
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_split:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -4045,6 +4130,7 @@ components:
         owner_email:
           type: string
           format: email
+          nullable: true
         parent_id:
           type: integer
           nullable: true
@@ -4541,10 +4627,12 @@ components:
             email:
               type: string
               format: email
+              nullable: true
         email:
           type: string
           format: email
           nullable: true
+          description: Always null; this public invitation lookup does not return the restricted address.
         role:
           type: string
           enum: [member, organization_admin]
@@ -4591,10 +4679,17 @@ components:
         email:
           type: string
           format: email
+          nullable: true
+          description: Decrypted from the AES-256-GCM copy for the user or administrators; null when the encryption key is unavailable.
         pending_email:
           type: string
           format: email
           nullable: true
+          description: Always null; temporary delivery addresses are never returned.
+        email_change_stage:
+          type: string
+          nullable: true
+          enum: [awaiting_old_email_approval, awaiting_new_email_confirmation, null]
         name:
           type: string
         display_name:

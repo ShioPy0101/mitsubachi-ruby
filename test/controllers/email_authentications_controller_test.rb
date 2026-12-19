@@ -94,7 +94,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
       stand_by_at: 1.minute.ago
     )
     EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest("pending-registration-token"),
       expires_at: 15.minutes.from_now,
       purpose: "registration",
@@ -135,10 +135,30 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
 
     assert_difference "EmailAuthentication.count", 1 do
-      post api_v1_auth_login_url, params: { email: user.email }
+      post api_v1_auth_login_url, params: { email: email_for(user) }
     end
 
     assert_response :ok
+  end
+
+  test "magic link login continues while the encryption key is unavailable" do
+    user = users(:one)
+    with_env("EMAIL_ENCRYPTION_KEY" => nil) do
+      assert_difference "EmailAuthentication.count", 1 do
+        post api_v1_auth_login_url, params: { email: email_for(user) }
+      end
+      assert_generic_login_response
+
+      sign_in_with_magic_link(user)
+      assert_equal user.id, response.parsed_body.dig("user", "id")
+      assert_nil response.parsed_body.dig("user", "email")
+
+      get api_v1_me_url
+      assert_response :ok
+    end
+
+    sign_in_with_magic_link(user)
+    assert_equal "test1@example.com", response.parsed_body.dig("user", "email")
   end
 
   test "login accepts active membership when legacy organization id is nil" do
@@ -155,7 +175,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     user.update_column(:organization_id, nil)
 
     assert_difference "EmailAuthentication.count", 1 do
-      post api_v1_auth_login_url, params: { email: user.email }
+      post api_v1_auth_login_url, params: { email: email_for(user) }
     end
 
     assert_response :ok
@@ -180,7 +200,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
       used_by_user: user
     )
     EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest("used-registration-token-before-window"),
       expires_at: 1.minute.ago,
       purpose: "registration",
@@ -189,7 +209,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
 
     assert_difference "EmailAuthentication.count", 1 do
-      post api_v1_auth_login_url, params: { email: user.email }
+      post api_v1_auth_login_url, params: { email: email_for(user) }
     end
 
     assert_response :ok
@@ -203,7 +223,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
 
     assert_no_difference "EmailAuthentication.count" do
-      post api_v1_auth_login_url, params: { email: user.email }
+      post api_v1_auth_login_url, params: { email: email_for(user) }
     end
 
     assert_generic_login_response
@@ -236,7 +256,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
 
     assert_no_difference "EmailAuthentication.count" do
-      post api_v1_auth_login_url, params: { email: user.email }
+      post api_v1_auth_login_url, params: { email: email_for(user) }
     end
 
     assert_generic_login_response
@@ -330,13 +350,14 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     invite = OrganizationInvite.create!(
       organization: organizations(:two),
       code: "join-other-invite",
+      email: "join-other@example.com",
       expires_at: 1.day.from_now,
       stand_by_user: user,
       stand_by_at: Time.current
     )
     raw_token = "join-other-token"
     EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now,
       purpose: "registration",
@@ -416,7 +437,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
       status: :active
     )
     old_authentication = EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest("old-login-token"),
       expires_at: 15.minutes.from_now
     )
@@ -500,7 +521,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     user.update_column(:organization_id, nil)
     raw_token = "login-token-without-legacy-org"
     authentication = EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now
     )
@@ -517,7 +538,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
   test "verify rejects used token" do
     raw_token = "used-token"
     EmailAuthentication.create!(
-      email: users(:one).email,
+      email: email_for(users(:one)),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now,
       used_at: Time.current
@@ -532,7 +553,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
   test "verify rejects expired token without marking used" do
     raw_token = "expired-token"
     authentication = EmailAuthentication.create!(
-      email: users(:one).email,
+      email: email_for(users(:one)),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 1.second.ago
     )
@@ -552,7 +573,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
     raw_token = "pre-suspend-token"
     authentication = EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now
     )
@@ -581,7 +602,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
     raw_token = "suspended-registration-token"
     authentication = EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now,
       purpose: "registration",
@@ -599,7 +620,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
   test "same token cannot be verified twice" do
     raw_token = "single-use-token"
     authentication = EmailAuthentication.create!(
-      email: users(:one).email,
+      email: email_for(users(:one)),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now
     )
@@ -633,7 +654,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
     raw_token = "mismatch-token"
     authentication = EmailAuthentication.create!(
-      email: correct_user.email,
+      email: email_for(correct_user),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now,
       purpose: "registration",
@@ -650,7 +671,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
   test "registration verify endpoint rejects login token" do
     raw_token = "login-token-on-registration-endpoint"
     EmailAuthentication.create!(
-      email: users(:one).email,
+      email: email_for(users(:one)),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now,
       purpose: "login"
@@ -677,7 +698,7 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     )
     raw_token = "registration-token-on-login-endpoint"
     EmailAuthentication.create!(
-      email: user.email,
+      email: email_for(user),
       token: Digest::SHA256.hexdigest(raw_token),
       expires_at: 15.minutes.from_now,
       purpose: "registration",

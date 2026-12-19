@@ -1,4 +1,23 @@
 class OrganizationInvite < ApplicationRecord
+  self.ignored_columns += [ "email" ]
+  attr_reader :email
+
+  def email=(value)
+    EmailIdentityKey.verify_all!
+    @email = EmailIdentities::Digest.normalize(value).presence
+    self.email_digest = @email && EmailIdentities::Digest.call(@email)
+    self.email_ciphertext = @email && EmailIdentities::Encryption.encrypt(@email)
+  end
+
+  def decrypted_email
+    EmailIdentities::Encryption.decrypt_or_nil(email_ciphertext)
+  end
+
+  def reload(*)
+    @email = nil
+    super
+  end
+
   enum :role, {
     member: 0,
     organization_admin: 1
@@ -17,8 +36,6 @@ class OrganizationInvite < ApplicationRecord
 
   has_many :email_authentications, dependent: :restrict_with_error
 
-  before_validation :normalize_email
-
   validates :code, presence: true, uniqueness: true
   validates :expires_at, presence: true
   validates :role, presence: true
@@ -29,11 +46,5 @@ class OrganizationInvite < ApplicationRecord
 
   def revoked?
     revoked_at.present?
-  end
-
-  private
-
-  def normalize_email
-    self.email = email.to_s.strip.downcase.presence if email.present?
   end
 end

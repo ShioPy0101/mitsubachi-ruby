@@ -45,7 +45,7 @@ class UserTest < ActiveSupport::TestCase
     User.insert_all!([
       {
         organization_id: organization.id,
-        email: "DbCase@example.com",
+        email_digest: EmailIdentities::Digest.call("DbCase@example.com"),
         encrypted_password: "password",
         created_at: now,
         updated_at: now
@@ -56,12 +56,51 @@ class UserTest < ActiveSupport::TestCase
       User.insert_all!([
         {
           organization_id: organization.id,
-          email: "dbcase@example.com",
+          email_digest: EmailIdentities::Digest.call("dbcase@example.com"),
           encrypted_password: "password",
           created_at: now,
           updated_at: now
         }
       ])
+    end
+  end
+
+  test "email exists only in request memory and Devise lookup uses digest" do
+    user = User.create!(organization: organizations(:one), email: " Private@Example.com ", password: "password123")
+    assert_equal EmailIdentities::Digest.call("private@example.com"), user.email_digest
+    assert_nil User.connection.select_value("SELECT email FROM users WHERE id = #{user.id}")
+    assert_nil user.reload.email
+    found = User.find_for_database_authentication(email: " PRIVATE@example.com ")
+    assert_equal user.id, found.id
+    assert_equal "private@example.com", found.email
+    assert_equal user.id, User.find(user.id).tap { |record| record.update!(display_name: "Private") }.id
+  end
+
+  test "stores the address encrypted for recovery without plaintext" do
+    user = User.create!(organization: organizations(:one), email: " Cipher@Example.com ", password: "password123")
+    stored = User.connection.select_value("SELECT email_ciphertext FROM users WHERE id = #{user.id}")
+
+    refute_includes stored, "cipher@example.com"
+    assert_equal "cipher@example.com", EmailIdentities::Encryption.decrypt(stored)
+    assert_equal "cipher@example.com", user.reload.decrypted_email
+  end
+
+  test "rejects identity writes when the encryption key does not match" do
+    with_env("EMAIL_ENCRYPTION_KEY" => "a-different-email-encryption-key-123456") do
+      assert_raises(EmailIdentities::Encryption::ConfigurationError) do
+        User.create!(organization: organizations(:one), email: "wrongkey@example.com", password: "password123")
+      end
+    end
+    assert_not User.exists?(email_digest: EmailIdentities::Digest.call("wrongkey@example.com"))
+  end
+
+  test "login lookup continues while the encryption key is unavailable" do
+    with_env("EMAIL_ENCRYPTION_KEY" => nil) do
+      assert_equal users(:one).id, User.with_email("TEST1@example.com").first.id
+      found = User.find_for_database_authentication(email: "TEST1@example.com")
+      assert_equal "test1@example.com", found.email
+      assert_not found.changed?
+      assert_nil users(:one).decrypted_email
     end
   end
 

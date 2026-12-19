@@ -2,7 +2,6 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
   SORT_COLUMNS = {
     "created_at" => :created_at,
     "last_sign_in_at" => :last_sign_in_at,
-    "email" => :email,
     "name" => :name
   }.freeze
 
@@ -31,13 +30,13 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
     end
     return render_error(:forbidden, "最後の system_admin は変更できません", :forbidden) if demotes_last_system_admin?(user, attributes)
 
-    before = user.slice("name", "email", "role")
+    before = user.slice("name", "email_digest", "role")
     if user.update(attributes)
       record_admin_operation!(
         operation_type: "user.updated",
         target: user,
         organization: user.organization,
-        changes: changed_values(before, user.slice("name", "email", "role"))
+        changes: changed_values(before, user.slice("name", "email_digest", "role"))
       )
       render json: { data: user_json(user) }
     else
@@ -80,7 +79,9 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
   def apply_filters(scope)
     if params[:q].present?
       query = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q].to_s)}%"
-      scope = scope.where("users.name ILIKE :query OR users.email ILIKE :query", query: query)
+      # 不可逆identityには部分一致・辞書順がないため、メール検索は正規化後の完全一致だけ許可する。
+      EmailIdentityKey.verify!
+      scope = scope.where("users.name ILIKE :query OR users.email_digest = :digest", query: query, digest: EmailIdentities::Digest.call(params[:q]))
     end
 
     case params[:role]
@@ -129,7 +130,7 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
       id: user.id,
       organization_id: user.organization_id,
       organization_name: user.organization&.name,
-      email: user.email,
+      email: user.decrypted_email,
       name: user.name,
       role: user.system_admin? ? "system_admin" : "member",
       system_admin: user.system_admin?,

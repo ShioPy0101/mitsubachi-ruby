@@ -59,8 +59,9 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
         "id" => @user.id,
         "organization_id" => @user.organization_id,
         "organization_name" => @user.organization.name,
-        "email" => @user.email,
+        "email" => "test1@example.com",
         "pending_email" => nil,
+        "email_change_stage" => nil,
         "name" => @user.name,
         "display_name" => @user.display_name,
         "role" => @user.role,
@@ -237,6 +238,21 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
 
     assert_response :ok
     assert_equal({ "status" => "ready" }, response.parsed_body)
+  end
+
+  test "readiness fails without details when an email key does not match" do
+    { "EMAIL_IDENTITY_HMAC_KEY" => "mismatched-hmac-key-for-readiness-test",
+      "EMAIL_ENCRYPTION_KEY" => "mismatched-encryption-key-for-readiness" }.each do |name, value|
+      with_env(name => value) do
+        get api_health_ready_url
+
+        assert_response :service_unavailable
+        assert_equal({ "status" => "unavailable" }, response.parsed_body)
+      end
+    end
+
+    get api_health_live_url
+    assert_response :ok
   end
 
   private
