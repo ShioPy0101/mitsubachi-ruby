@@ -1428,9 +1428,65 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal 3, AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "split").sole.details.fetch("segment_count")
   end
 
+  test "AI認識用の範囲だけを文字起こしに送り、結果は素材の区間に戻す" do
+    source = create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal [ 150, 250 ], lease.dig(:split_options).values_at("recognition_before_ms", "recognition_after_ms")
+    # 素材1は発話の間（1000〜2500ms）を除いた2つの範囲、素材2は範囲を送らない古い Go の形。
+    response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ], recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ])
+    assert_equal 200, response.status, response.body
+    first, second = AiAudioJob.find(lease[:id]).ai_audio_segments.order(:position).to_a
+    assert_equal [ [ 200, 1000 ], [ 2500, 3500 ] ], first.recognition_ranges
+    assert_equal 1800, AiMaterials::RecognitionRanges.duration_ms(first)
+
+    scheduler = AiMaterials::BatchTranscription.new
+    batch = scheduler.claim
+    assert_equal [ [ first.id, 0, 800, 200, 1000 ], [ first.id, 800, 1800, 2500, 3500 ], [ second.id, 2050, 3050, 0, 1000 ] ],
+      batch.fetch(:parts).map { |part| part.values_at("segment_id", "start_ms", "end_ms", "source_start_ms", "source_end_ms") }
+    assert_equal 3050, batch.fetch(:duration_ms)
+    scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
+    assert_equal 1800, first.ai_audio_analysis.ai_audio_analysis_usages.sole.audio_ms
+    texts = [ "次は", "品川です", "" ]
+    parts = batch.fetch(:parts).each_with_index.map do |part, index|
+      part.slice("segment_id", "source_start_ms").merge("text" => texts[index], "silence" => texts[index].empty?,
+        "timestamps" => texts[index].empty? ? [] : [ { "start" => 0.1, "end" => 0.5, "text" => texts[index] } ])
+    end
+    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
+
+    analysis = first.ai_audio_analysis.reload
+    assert_equal "次は品川です", analysis.transcription
+    assert_equal [ [ 0.3, 0.7 ], [ 2.6, 3.0 ] ], analysis.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
+  end
+
+  test "AI認識用の範囲が区間と合わなければ区間を公開しない" do
+    create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
+    post @path, params: { source_ids: [ DriveItem.order(:id).last.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    lease = AiMaterials::WorkerJobs.new.claim
+    [ [ [ [ 0, 1200 ] ] ], [ [ [ 500, 600 ], [ 550, 700 ] ] ], [ [] ], [] ].each do |recognition|
+      response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition)
+      assert_equal 422, response.status, recognition.inspect
+    end
+    assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
+  end
+
+  test "範囲を使わないジョブの分割には AI認識用の値を渡さない" do
+    create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "whisper")
+    post @path, params: { source_ids: [ DriveItem.order(:id).last.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    refute AiMaterials::WorkerJobs.new.claim.fetch(:split_options).key?("recognition_before_ms")
+  end
+
   private
 
-  def post_part(lease, action, intervals, offset: nil)
+  def post_part(lease, action, intervals, offset: nil, recognition: nil)
     rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
     internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
     internal.header("X-AI-Lease", lease[:lease_token])
@@ -1442,6 +1498,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     end
     body = { intervals: intervals.to_json, files: files }
     body[:offset] = offset.to_s unless offset.nil?
+    body[:recognition] = recognition.to_json unless recognition.nil?
     internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
     AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
     internal.last_response
