@@ -1308,8 +1308,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "指定フォルダと処理範囲を記録し、ブラウザ処理を明示的に再開する" do
-    migrations = Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations")
-    migration = migrations.join("0002_browser_audio_runs.sql")
+    schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))
+    migration = Pathname.new(schema).dirname.join("0002_browser_audio_runs.sql")
     skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
 
     connection = ApplicationRecord.connection
