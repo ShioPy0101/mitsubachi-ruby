@@ -43,7 +43,7 @@
 - `ApplicationRecord` - Active Record 共通ベース
 
 ## Email Authentication
-- メールidentityは専用鍵のHMAC-SHA256で保存・検索する。入力値だけをstrip/downcaseし、復元や部分一致検索はしない
+- メールidentityは専用鍵のHMAC-SHA256で検索・照合し、独立した専用鍵のAES-256-GCM暗号文を表示・鍵の復旧用に併せて保存する。入力値だけをstrip/downcaseし、部分一致検索はしない
 - 再認証と二段階メール変更、既存データ移行、鍵管理の手順は [メールidentity移行](email-identity-migration.md) を参照する
 
 - 登録用リンク発行では、OrganizationInvite をトランザクション内でロックし、使用済み、有効期限、stand-by 状態をロック後に再検証する
