@@ -10,12 +10,16 @@ module EmailIdentities
       email.to_s.strip.downcase
     end
 
-    def self.call(email)
+    # key は鍵の再構築（KeyRotation）でだけ明示する。通常は設定済みの鍵を使う。
+    def self.call(email, key: self.key)
       OpenSSL::HMAC.hexdigest("SHA256", key, normalize(email))
     end
 
     def self.key
-      value = ENV["EMAIL_IDENTITY_HMAC_KEY"].presence || Rails.application.credentials[:email_identity_hmac_key]
+      validate_key!(ENV["EMAIL_IDENTITY_HMAC_KEY"].presence || Rails.application.credentials[:email_identity_hmac_key])
+    end
+
+    def self.validate_key!(value)
       unless value.is_a?(String) && value.bytesize >= 32
         raise ConfigurationError, "Configure a dedicated email_identity_hmac_key of at least 32 bytes"
       end
@@ -23,8 +27,8 @@ module EmailIdentities
       value
     end
 
-    # ダイジェストを復元できないため、鍵の変更は移行管理側で検知して停止する。
-    def self.fingerprint
+    # 既知の固定文字列に対するHMAC。鍵の変更・誤設定を検知して停止する。
+    def self.fingerprint(key: self.key)
       OpenSSL::HMAC.hexdigest("SHA256", key, "mitsubachi/email-identity/key-check/v1")
     end
   end
