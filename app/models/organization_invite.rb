@@ -3,9 +3,14 @@ class OrganizationInvite < ApplicationRecord
   attr_reader :email
 
   def email=(value)
-    EmailIdentityKey.verify!
+    EmailIdentityKey.verify_all!
     @email = EmailIdentities::Digest.normalize(value).presence
     self.email_digest = @email && EmailIdentities::Digest.call(@email)
+    self.email_ciphertext = @email && EmailIdentities::Encryption.encrypt(@email)
+  end
+
+  def decrypted_email
+    EmailIdentities::Encryption.decrypt_or_nil(email_ciphertext)
   end
 
   def reload(*)

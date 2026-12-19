@@ -76,6 +76,31 @@ class UserTest < ActiveSupport::TestCase
     assert_equal user.id, User.find(user.id).tap { |record| record.update!(display_name: "Private") }.id
   end
 
+  test "stores the address encrypted for recovery without plaintext" do
+    user = User.create!(organization: organizations(:one), email: " Cipher@Example.com ", password: "password123")
+    stored = User.connection.select_value("SELECT email_ciphertext FROM users WHERE id = #{user.id}")
+
+    refute_includes stored, "cipher@example.com"
+    assert_equal "cipher@example.com", EmailIdentities::Encryption.decrypt(stored)
+    assert_equal "cipher@example.com", user.reload.decrypted_email
+  end
+
+  test "rejects identity writes when the encryption key does not match" do
+    with_env("EMAIL_ENCRYPTION_KEY" => "a-different-email-encryption-key-123456") do
+      assert_raises(EmailIdentities::Encryption::ConfigurationError) do
+        User.create!(organization: organizations(:one), email: "wrongkey@example.com", password: "password123")
+      end
+    end
+    assert_not User.exists?(email_digest: EmailIdentities::Digest.call("wrongkey@example.com"))
+  end
+
+  test "login lookup continues while the encryption key is unavailable" do
+    with_env("EMAIL_ENCRYPTION_KEY" => nil) do
+      assert_equal users(:one).id, User.with_email("TEST1@example.com").first.id
+      assert_nil users(:one).decrypted_email
+    end
+  end
+
   test "display_name is normalized and unique within organization" do
     user = users(:one)
     user.update!(display_name: "  表示名テスト  ")

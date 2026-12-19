@@ -40,6 +40,7 @@ class UserEmailChanges::WorkflowTest < ActiveSupport::TestCase
     assert_raises(UserEmailChanges::ConfirmService::Failure) { UserEmailChanges::ConfirmService.new(token: result.token).approve }
     UserEmailChanges::ConfirmService.new(token: new_token).call
     assert_equal EmailIdentities::Digest.call("new@example.com"), @user.reload.email_digest
+    assert_equal "new@example.com", @user.decrypted_email
     assert_equal [ "test1@example.com" ], ActionMailer::Base.deliveries.last.to
     assert_nil change.reload.delivery_addresses_ciphertext
     assert_nil User.with_email("test1@example.com").first

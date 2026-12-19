@@ -3,11 +3,19 @@ class User < ApplicationRecord
   self.ignored_columns += [ "email" ]
   attr_reader :email
 
+  # 検索用HMACと復旧用暗号文は必ず同じ入力から同時に書き込む。どちらかの鍵が
+  # 検証できなければ、照合不能・復号不能なidentityを作らないよう書き込みを拒否する。
   def email=(value)
-    EmailIdentityKey.verify!
+    EmailIdentityKey.verify_all!
     @email = EmailIdentities::Digest.normalize(value)
     @email_assigned = true
     self.email_digest = @email.present? ? EmailIdentities::Digest.call(@email) : nil
+    self.email_ciphertext = @email.present? ? EmailIdentities::Encryption.encrypt(@email) : nil
+  end
+
+  # 本人・管理者向け表示用。暗号鍵の異常時はnilを返し、HMACによるログインは継続させる。
+  def decrypted_email
+    EmailIdentities::Encryption.decrypt_or_nil(email_ciphertext)
   end
 
   def self.with_email(value)

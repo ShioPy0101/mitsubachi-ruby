@@ -54,7 +54,9 @@ module UserEmailChanges
           UserEmailChangeMailer.with(user: user, email_change: email_change, new_email: addresses.fetch("new"), token: raw_token).confirmation.deliver_now
         else
           email_change.update!(used_at: Time.current, delivery_addresses_ciphertext: nil)
-          user.update!(email_digest: email_change.new_email_digest, reset_password_token: nil, remember_created_at: nil)
+          # 照合済みの新宛先から検索用HMACと復旧用暗号文を同時に更新する。
+          user.email = addresses.fetch("new")
+          user.update!(reset_password_token: nil, remember_created_at: nil)
           # SMTP失敗時はDB更新をrollbackする。外部配信そのものはDB transactionで取消できない。
           UserEmailChangeMailer.with(user: user, old_email: addresses.fetch("old")).changed_notification.deliver_now
         end
