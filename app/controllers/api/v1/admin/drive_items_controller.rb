@@ -159,7 +159,7 @@ class Api::V1::Admin::DriveItemsController < Api::V1::Admin::BaseController
       organization_id: drive_item.organization_id,
       organization_name: drive_item.organization.name,
       owner_user_id: drive_item.owner_user_id,
-      owner_email: nil,
+      owner_email: drive_item.owner_user&.decrypted_email,
       parent_id: drive_item.parent_id,
       name: drive_item.name,
       item_type: drive_item.item_type,

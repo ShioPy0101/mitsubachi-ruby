@@ -38,6 +38,7 @@ class MeControllerTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_nil response.parsed_body.dig("data", "pending_email")
     assert_equal "awaiting_old_email_approval", response.parsed_body.dig("data", "email_change_stage")
+    assert_equal email_for(@user), response.parsed_body.dig("data", "email")
   end
 
   test "returns active organization memberships" do
@@ -258,5 +259,15 @@ class MeControllerTest < ActionDispatch::IntegrationTest
   def last_mail_token
     url = ActionMailer::Base.deliveries.last.text_part.decoded.lines.find { |line| line.start_with?("https://") }.strip
     Rack::Utils.parse_query(URI(url).query).fetch("token")
+  end
+
+  test "me omits the address but stays available when the encryption key is unavailable" do
+    sign_in @user
+    with_env("EMAIL_ENCRYPTION_KEY" => nil) do
+      get api_v1_me_url
+    end
+
+    assert_response :ok
+    assert_nil response.parsed_body.dig("data", "email")
   end
 end

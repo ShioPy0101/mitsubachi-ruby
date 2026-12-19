@@ -400,12 +400,12 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_operator response.parsed_body.dig("meta", "total_count"), :>=, 1
   end
 
-  test "email search uses normalized digest exact match and never exposes the input" do
+  test "email search uses normalized digest exact match and returns the decrypted address" do
     sign_in @system_admin
     get api_v1_admin_users_url, params: { q: " MANAGED@EXAMPLE.COM " }
     assert_response :ok
     assert_equal [ @managed_user.id ], response.parsed_body.fetch("data").map { |user| user.fetch("id") }
-    assert_nil response.parsed_body.fetch("data").first.fetch("email")
+    assert_equal "managed@example.com", response.parsed_body.fetch("data").first.fetch("email")
   end
 
   test "不正なsortパラメータは安全に既定値へフォールバックする" do

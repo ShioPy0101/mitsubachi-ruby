@@ -108,7 +108,7 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
       email_change_reauthenticated: result.authentication.email_change_reauthentication?,
       user: {
         id: result.user.id,
-        email: nil,
+        email: result.user.decrypted_email,
         display_name: result.user.display_name
       }
     }, status: :ok

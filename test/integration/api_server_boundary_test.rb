@@ -59,7 +59,7 @@ class ApiServerBoundaryTest < ActionDispatch::IntegrationTest
         "id" => @user.id,
         "organization_id" => @user.organization_id,
         "organization_name" => @user.organization.name,
-        "email" => @user.email,
+        "email" => "test1@example.com",
         "pending_email" => nil,
         "email_change_stage" => nil,
         "name" => @user.name,

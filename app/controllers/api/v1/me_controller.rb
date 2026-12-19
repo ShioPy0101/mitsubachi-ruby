@@ -138,7 +138,7 @@ class Api::V1::MeController < ApplicationController
       id: user.id,
       organization_id: user.organization_id,
       organization_name: user.organization&.name,
-      email: nil,
+      email: user.decrypted_email,
       pending_email: nil,
       email_change_stage: pending_email_change && (pending_email_change.old_email_approved_at ? "awaiting_new_email_confirmation" : "awaiting_old_email_approval"),
       name: user.name,

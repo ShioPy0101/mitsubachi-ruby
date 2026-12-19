@@ -130,7 +130,7 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
       id: user.id,
       organization_id: user.organization_id,
       organization_name: user.organization&.name,
-      email: nil,
+      email: user.decrypted_email,
       name: user.name,
       role: user.system_admin? ? "system_admin" : "member",
       system_admin: user.system_admin?,

@@ -58,7 +58,7 @@ class Api::V1::Admin::OrganizationInvitesController < Api::V1::Admin::BaseContro
       organization_id: invite.organization_id,
       organization_name: invite.organization.name,
       code: invite.code,
-      email: nil,
+      email: invite.decrypted_email,
       role: invite.role,
       expires_at: invite.expires_at,
       revoked_at: invite.revoked_at,

@@ -4632,7 +4632,7 @@ components:
           type: string
           format: email
           nullable: true
-          description: Always null; the address is stored only as an irreversible HMAC.
+          description: Always null; this public invitation lookup does not return the restricted address.
         role:
           type: string
           enum: [member, organization_admin]
@@ -4680,7 +4680,7 @@ components:
           type: string
           format: email
           nullable: true
-          description: Always null; the address is stored only as an irreversible HMAC.
+          description: Decrypted from the AES-256-GCM copy for the user or administrators; null when the encryption key is unavailable.
         pending_email:
           type: string
           format: email
