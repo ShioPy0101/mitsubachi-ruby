@@ -39,8 +39,9 @@ module AiMaterials
     end
 
     def groups(job, rows)
-      members = AiAudioTranscriptSpan.where(ai_audio_analysis_id: rows.map(&:ai_audio_analysis_id).uniq)
-        .where.not(group_position: nil).order(:position).group_by { |row| [ row.ai_audio_analysis_id, row.group_position ] }
+      pairs = rows.filter_map { |row| [ row.ai_audio_analysis_id, row.position ] if row.group_position }
+      scope = pairs.empty? ? AiAudioTranscriptSpan.none : AiAudioTranscriptSpan.where([ :ai_audio_analysis_id, :group_position ] => pairs)
+      members = scope.order(:position).group_by { |row| [ row.ai_audio_analysis_id, row.group_position ] }
       rows.map do |row|
         group = members.fetch([ row.ai_audio_analysis_id, row.position ], [ row ])
         ranges = TranscriptSpans.merge_ranges(group.flat_map(&:source_ranges))
