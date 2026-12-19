@@ -8,7 +8,15 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   LOGIN_REQUEST_MESSAGE = "登録済みの場合は認証リンクを送信しました".freeze
 
   before_action :rate_limit_auth_request!, only: %i[create login]
-  before_action :rate_limit_verify_request!, only: %i[verify verify_registration verify_login]
+  before_action :rate_limit_verify_request!, only: %i[verify verify_registration verify_login check_invite]
+
+  def check_invite
+    response.headers["Cache-Control"] = "private, no-store"
+    auth_magic_links.check_registration_invite!(params[:invite_code])
+    head :no_content
+  rescue Auth::MagicLinks::Failure => error
+    render_error(error)
+  end
 
   def create
     result = auth_magic_links.request_registration(

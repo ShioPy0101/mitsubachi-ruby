@@ -168,7 +168,28 @@ class AdminApiTest < ActionDispatch::IntegrationTest
       target_id: organization.id
     )
     assert_equal organization, operation_log.organization
-    assert_equal({ "name" => [ nil, "Acme Inc." ] }, operation_log.change_set)
+    assert_equal({ "name" => [ nil, "Acme Inc." ], "template" => [ nil, "standard" ] }, operation_log.change_set)
+    assert_not organization.audio_only_uploads?
+    assert_nil organization.ai_material_tenant_setting
+  end
+
+  test "音声素材整理テンプレートは音声限定にし、AIの設定は標準ポリシーに任せる" do
+    sign_in_with_magic_link(@system_admin)
+    post api_v1_admin_organizations_url, params: {
+      organization: { name: "音声運用", template: "audio_materials" }
+    }, as: :json
+    assert_response :created
+    organization = Organization.find(response.parsed_body.dig("data", "id"))
+    assert organization.audio_only_uploads?
+    assert_nil organization.ai_material_tenant_setting
+    assert_equal AiUsagePolicy.default!, organization.ai_usage_policy
+
+    assert_no_difference "Organization.count" do
+      post api_v1_admin_organizations_url, params: {
+        organization: { name: "不明なテンプレート", template: "unknown" }
+      }, as: :json
+      assert_response :unprocessable_content
+    end
   end
 
   test "system_admin のorganization作成は入力エラーを返す" do
@@ -205,6 +226,8 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     invite = OrganizationInvite.find(data.fetch("id"))
     assert_equal @other_organization, invite.organization
     assert_equal invite.code, data.fetch("code")
+    log = OperationLog.find_by!(operation_type: "organization.invitation_created", target_id: invite.id)
+    refute_includes log.change_set.to_json, invite.code
     assert invite.expires_at.present?
   end
 

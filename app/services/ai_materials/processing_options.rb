@@ -5,12 +5,15 @@ module AiMaterials
       "gemini" => false, "bitrate_kbps" => 96, "minimum_silence_ms" => 500,
       "noise_db" => -35, "padding_ms" => 150
     }.freeze
+    # 利用許可・文字起こし方式・クラウド補正は AI利用ポリシーが決める。組織ごとの設定に残るのは音声処理の調整値だけ。
+    POLICY_KEYS = %w[enabled transcription gemini].freeze
     MODELS = { "browser" => SegmentAnalyses::BROWSER_MODEL, "cloud" => UsageBudget::TRANSCRIPTION_MODEL }.freeze
 
     class Invalid < StandardError; end
 
     def self.for(organization)
-      DEFAULTS.merge(organization.ai_material_tenant_setting&.processing_options || {})
+      tuning = (organization.ai_material_tenant_setting&.processing_options || {}).except(*POLICY_KEYS)
+      DEFAULTS.merge(tuning).merge(organization.ai_usage_policy.processing_options)
     end
 
     def self.validate!(input)
@@ -29,7 +32,7 @@ module AiMaterials
     end
 
     def self.for_run(policy, input)
-      options = policy.run_options
+      options = policy.options
       return options if input.nil?
       raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing]).empty?
 
@@ -53,7 +56,7 @@ module AiMaterials
     end
 
     def self.permits?(job, operation)
-      return false unless job.organization.ai_material_tenant_setting&.materials_allowed?
+      return false unless job.organization.ai_usage_policy.ai_enabled
 
       current = self.for(job.organization)
 

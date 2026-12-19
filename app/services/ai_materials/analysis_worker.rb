@@ -5,26 +5,63 @@ module AiMaterials
     class Unavailable < StandardError; end
     class InvalidTranscript < Unavailable; end
 
-    USAGE_REJECTIONS = %w[
-      usage_limit development_limit provider_limit gateway_monthly_cost gateway_daily_gemini_calls
-      gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
+    # Provider quota refusals: the Gateway's ledger before inference, or the
+    # provider naming a used-up quota. The worker reports when it recovers.
+    QUOTA_CODES = %w[
+      quota_rpm quota_tpm quota_rpd quota_tpd quota_neurons_per_day quota_concurrency quota_provider
     ].freeze
 
+    USAGE_REJECTIONS = (%w[
+      usage_limit development_limit provider_limit gateway_monthly_cost gateway_daily_gemini_calls
+      gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
+      provider_quota_exhausted provider_quota_disabled quota_not_configured quota_request_too_large
+    ] + QUOTA_CODES).freeze
+
+    # Codes of older Gateways stay readable for analyses that failed before.
     FAILURE_CODES = {
-      "mitsubachi" => %w[prepare_failed save_failed],
+      "mitsubachi" => %w[prepare_failed save_failed analysis_limit],
       "gateway" => %w[usage_limit development_limit gateway_http_error connection_failed invalid_response
                       gateway_monthly_cost gateway_daily_gemini_calls gateway_duplicate_request gateway_concurrency gateway_rate gateway_daily_audio
                       development_settings_unavailable invalid_development_signature gateway_authentication_failed
-                      gateway_settings_unavailable meter_unavailable inference_paused],
-      "gemini" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_safety_block provider_timeout],
-      "workers_ai" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response]
+                      gateway_settings_unavailable meter_unavailable inference_paused
+                      quota_not_configured quota_request_too_large] + QUOTA_CODES,
+      "gemini" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_safety_block provider_timeout
+                     provider_unreachable provider_quota_exhausted provider_quota_disabled provider_invalid_json
+                     provider_invalid_review_items provider_output_truncated quota_unavailable],
+      "workers_ai" => %w[provider_limit provider_error provider_invalid_request invalid_provider_response provider_timeout]
     }.freeze
+
+    MODEL_NAME = /\A[a-z0-9][a-z0-9._-]{0,99}\z/
+
+    # Who stopped the work, as the worker and the Gateway report it. Kept apart
+    # from the HTTP statuses and the failure code.
+    FAILURE_CLASSES = %w[provider_error provider_quota network provider_contract provider_rejected
+                         rejected apply_failed stale stalled timeout prerequisite internal].freeze
+
+    # A model name the Gateway reported, or nil.
+    def self.model_name(value)
+      value if value.is_a?(String) && value.match?(MODEL_NAME)
+    end
+
+    # Waits the worker may report. Older Gateways refused with their own codes.
+    WAITABLE_CODES = {
+      "gateway" => QUOTA_CODES + %w[usage_limit gateway_monthly_cost gateway_daily_gemini_calls gateway_concurrency gateway_rate gateway_daily_audio],
+      "gemini" => %w[provider_quota_exhausted],
+      # The organization's own allocation, which recovers when its period ends.
+      "mitsubachi" => %w[analysis_limit]
+    }.freeze
+
+    # A Gemini day lasts at most 25 hours. Later recovery times are capped.
+    MAXIMUM_QUOTA_WAIT = 26.hours
+    # A monthly allocation recovers at most a month later.
+    MAXIMUM_ALLOCATION_WAIT = 32.days
 
     def claim
       expire_stale!
       10.times do
         result = AiAudioAnalysis.transaction do
-          analysis = ready_analyses.order(:id).lock("FOR UPDATE SKIP LOCKED").first
+          analysis = ready_analyses.where("ai_audio_analyses.available_at IS NULL OR ai_audio_analyses.available_at <= ?", Time.current)
+            .order(:id).lock("FOR UPDATE SKIP LOCKED").first
           next :empty unless analysis
 
           operation = analysis.operation
@@ -32,7 +69,7 @@ module AiMaterials
             item = authorized_source!(analysis, operation)
             attributes = if operation == "transcription"
               segment = analysis.ai_audio_segment
-              { source_path: AudioSource.path!(item), duration_ms: segment.end_ms - segment.start_ms }
+              { source_path: AudioSource.segment_path!(item), duration_ms: segment.end_ms - segment.start_ms }
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
@@ -44,7 +81,7 @@ module AiMaterials
             next
           end
           analysis.update!(analysis.state_column(operation) => "running", lease_token: SecureRandom.uuid,
-            lease_expires_at: SegmentAnalyses::LEASE.from_now)
+            lease_expires_at: SegmentAnalyses::LEASE.from_now, available_at: nil, error_code: nil)
           AnalysisLog.record(analysis, "claimed", operation)
           { id: analysis.id, operation: operation, lease_token: analysis.lease_token, **attributes }
         end
@@ -54,13 +91,16 @@ module AiMaterials
       nil
     end
 
+    # Work that waited for the organization's allocation has no reservation
+    # yet; it is reserved here. A refusal that recovers is answered with its
+    # recovery time, and the worker reports the wait (#fail).
     def permit(id:, token:)
       result = with_lease(id, token) do |analysis, operation|
         authorized_source!(analysis, operation)
-        usage = reserved_usage(analysis, operation) || raise(Unavailable)
+        usage = reserved_usage(analysis, operation) || UsageBudget.new.reserve!(analysis, operation)
         UsageBudget.new.admit!(usage)
       rescue UsageBudget::Limit => error
-        AnalysisLog.record(analysis, "usage_rejected", operation, reason: "analysis_limit", **error.details)
+        AnalysisLog.record(analysis, "usage_rejected", operation, reason: "analysis_limit", **error.details) unless error.recoverable?
         error
       end
       raise result if result.is_a?(UsageBudget::Limit)
@@ -78,8 +118,11 @@ module AiMaterials
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
           lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))
-        usage.update!(state: "consumed")
-        AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: usage.model,
+        # The reservation names the model planned; the result names the one
+        # the Gateway used from its pool, which is what is kept.
+        model = fields[(operation == "summary" ? :summary_model : :transcription_model)]
+        usage.update!(state: "consumed", model: model)
+        AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
           filename_changed: renamed, **provider_post_metadata(result))
         SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
@@ -88,12 +131,39 @@ module AiMaterials
 
     def fail(id:, token:, dispatched:, failure: nil)
       with_lease(id, token) do |analysis, operation|
-        finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
-          **failure_metadata(failure), **provider_post_metadata(failure))
+        if (retry_at = quota_retry_at(failure))
+          defer_for_quota!(analysis, operation, retry_at, allocation: failure["failure_source"] == "mitsubachi",
+            **failure_metadata(failure), **provider_post_metadata(failure))
+        else
+          finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
+            **failure_metadata(failure), **provider_post_metadata(failure))
+        end
       end
     end
 
     private
+
+    # The worker marks a quota wait and names the recovery time. The analysis
+    # is not failed: it stays queued with its reservation until then.
+    def quota_retry_at(failure)
+      return unless failure.is_a?(Hash) && failure["quota_wait"] == true
+
+      source, code = failure.values_at("failure_source", "failure_code")
+      return unless WAITABLE_CODES.fetch(source, []).include?(code)
+
+      now = Time.current
+      retry_at = Time.iso8601(failure["retry_at"].to_s) rescue nil
+      maximum = source == "mitsubachi" ? MAXIMUM_ALLOCATION_WAIT : MAXIMUM_QUOTA_WAIT
+      (retry_at || now + 1.minute).clamp(now + 1.second, now + maximum)
+    end
+
+    # allocation はテナントの利用枠（組織の上限）による待機。ポリシーを緩めたときに再評価する。
+    def defer_for_quota!(analysis, operation, retry_at, allocation:, **metadata)
+      analysis.update!(analysis.state_column(operation) => "queued", error_code: "quota_waiting",
+        lease_token: nil, lease_expires_at: nil, available_at: retry_at, allocation_wait: allocation)
+      AnalysisLog.record(analysis, "quota_waiting", operation, reason: "quota_waiting",
+        retry_at: retry_at.utc.iso8601, retry_after_seconds: (retry_at - Time.current).ceil, **metadata)
+    end
 
     def failure_metadata(failure)
       return {} unless failure.is_a?(Hash)
@@ -102,9 +172,14 @@ module AiMaterials
       return {} unless FAILURE_CODES.fetch(source, []).include?(code)
 
       details = { failure_source: source, failure_code: code }
+      details[:failure_class] = failure["failure_class"] if FAILURE_CLASSES.include?(failure["failure_class"])
+      details[:model] = failure["model"] if failure["model"].is_a?(String) && failure["model"].match?(MODEL_NAME)
+      reason = failure["provider_block_reason"]
+      details[:provider_block_reason] = reason if reason.is_a?(String) && reason.match?(/\A[A-Z_]{1,64}\z/)
       %w[provider_status gateway_status].each do |key|
         value = failure[key]
-        details[key.to_sym] = value if value.is_a?(Integer) && value.between?(300, 599)
+        # A provider that answered HTTP 200 with something unreadable keeps its 200.
+        details[key.to_sym] = value if value.is_a?(Integer) && value.between?(200, 599)
       end
       id = failure["gateway_request_id"]
       details[:gateway_request_id] = id if id.is_a?(String) && id.match?(/\A[0-9a-f-]{36}\z/i)
@@ -139,15 +214,14 @@ module AiMaterials
 
     def validate_transcription!(result, usage, segment)
       text, language, model, duration, requests = result.values_at("transcription", "language", "model", "audio_ms", "request_count")
-      unless text.is_a?(String) && text.length <= SegmentAnalyses::MAX_TEXT &&
+      unless text.is_a?(String) &&
           (language.nil? || (language.is_a?(String) && language.length <= 32)) &&
           [ UsageBudget::TRANSCRIPTION_MODEL, "mock" ].include?(model) &&
           duration.is_a?(Integer) && duration.between?(1, usage.audio_ms) &&
           requests.is_a?(Integer) && requests.between?(1, usage.request_count)
         raise InvalidResult
       end
-      usage.update!(audio_ms: duration, request_count: requests,
-        estimated_neurons: UsageBudget.neurons(duration), estimated_cost_micro_usd: UsageBudget.cloud_cost(duration) + requests)
+      usage.update!(UsageMeasure.whisper_settled(duration, requests))
       segments = TranscriptionSegments.validate!(result["segments"], segment.end_ms - segment.start_ms)
       { transcription: text, transcription_model: model, language: language, transcription_segments: segments,
         summary_state: "idle", summary: nil, summary_model: nil }
@@ -158,12 +232,14 @@ module AiMaterials
     def validate_summary!(result, usage)
       text, category, keywords, entities, model = result.values_at("summary", "category", "keywords", "entities", "model")
       correction, status, version, cost = result.values_at("corrected_transcription", "correction_status", "railway_data_version", "estimated_cost_micro_usd")
-      unless text.is_a?(String) && text.length.between?(1, 4_000) &&
-          category.is_a?(String) && category.length <= 120 &&
-          [ keywords, entities ].all? { |items| items.is_a?(Array) && items.length <= 30 && items.all? { |item| item.is_a?(String) && item.length <= 120 } } &&
-          [ UsageBudget::SUMMARY_MODEL, "mock" ].include?(model) &&
+      # What the provider answered is stored as it is: only the types are
+      # checked, not lengths or counts. The model is the one the Gateway
+      # used from its pool.
+      unless text.is_a?(String) && text.present? && category.is_a?(String) &&
+          [ keywords, entities ].all? { |items| items.is_a?(Array) && items.all?(String) } &&
+          model.is_a?(String) && model.match?(MODEL_NAME) &&
           [ nil, "applied", "not_applied", "non_transit" ].include?(status) &&
-          (status == "applied" ? correction.is_a?(String) && correction.present? && correction.length <= 18_000 : correction.nil?) &&
+          (status == "applied" ? correction.is_a?(String) && correction.present? : correction.nil?) &&
           (version.nil? || version.is_a?(String) && version.match?(/\A[0-9a-f]{64}\z/)) &&
           (cost.nil? || cost.is_a?(Integer) && cost.between?(0, usage.estimated_cost_micro_usd))
         raise InvalidResult
@@ -214,10 +290,15 @@ module AiMaterials
           finish_failure!(analysis, analysis.operation, "analysis_timeout", "unknown")
         end
       end
-      ready_analyses(include_ended: true).where(updated_at: ...30.minutes.ago).limit(50).each do |analysis|
+      # A queue timeout counts from the time an analysis became claimable, so
+      # a quota wait, however long, does not end it.
+      ready_analyses(include_ended: true)
+        .where("GREATEST(ai_audio_analyses.updated_at, COALESCE(ai_audio_analyses.available_at, ai_audio_analyses.updated_at)) < ?", 30.minutes.ago)
+        .limit(50).each do |analysis|
         analysis.with_lock do
           operation = analysis.operation
-          next unless analysis.public_send(analysis.state_column(operation)) == "queued" && analysis.updated_at < 30.minutes.ago
+          claimable_since = [ analysis.updated_at, analysis.available_at ].compact.max
+          next unless analysis.public_send(analysis.state_column(operation)) == "queued" && claimable_since < 30.minutes.ago
 
           finish_failure!(analysis, operation, "queue_timeout", "released")
         end
@@ -232,6 +313,15 @@ module AiMaterials
           JOIN ai_audio_jobs AS job ON job.id = segment.ai_audio_job_id
           WHERE segment.id = ai_audio_analyses.ai_audio_segment_id
             AND job.processing_options->>'collection_pipeline' = 'two_stage'
+        )
+      SQL
+      waiting = waiting.where(<<~SQL)
+        ai_audio_analyses.transcription_state <> 'queued' OR NOT EXISTS (
+          SELECT 1 FROM ai_audio_segments AS segment
+          JOIN ai_audio_jobs AS job ON job.id = segment.ai_audio_job_id
+          WHERE segment.id = ai_audio_analyses.ai_audio_segment_id
+            AND job.cloud_transcription_provider = 'gemini_transcribe'
+            AND job.processing_options->>'transcription' = 'cloud'
         )
       SQL
       return waiting unless BrowserRun.available?

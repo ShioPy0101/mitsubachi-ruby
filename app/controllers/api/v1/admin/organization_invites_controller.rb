@@ -22,7 +22,6 @@ class Api::V1::Admin::OrganizationInvitesController < Api::V1::Admin::BaseContro
         target: invite,
         organization: organization,
         changes: {
-          code: [ nil, invite.code ],
           email_digest: [ nil, invite.email_digest ],
           role: [ nil, invite.role ],
           expires_at: [ nil, invite.expires_at ]

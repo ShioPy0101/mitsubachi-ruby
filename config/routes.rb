@@ -67,6 +67,8 @@ Rails.application.routes.draw do
           post :retry_split, on: :member
           post :complete_browser_vad, on: :member
           post :retry_collection_review, on: :member
+          post :retry_transcription, on: :member
+          post :cancel_quota_wait, on: :member
           post :browser_run, on: :member
           resources :analyses, only: %i[index create], controller: :ai_audio_analyses
         end
@@ -145,20 +147,28 @@ Rails.application.routes.draw do
           patch "memberships/:id", to: "organization_memberships#update"
         end
         resources :ai_audit_events, only: %i[index show], controller: "/api/v1/admin/ai_audit_events"
-        get "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#show"
-        patch "organizations/:organization_id/members/:user_id/ai_material_settings", to: "/api/v1/admin/ai_material_membership_settings#update"
         get "organizations/:organization_id/upload_policy", to: "organization_upload_policies#show"
         patch "organizations/:organization_id/upload_policy", to: "organization_upload_policies#update"
         get "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#show"
         patch "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#update"
+        patch "ai_usage_policies/assignments", to: "ai_usage_policies#assign"
+        resources :ai_usage_policies, only: %i[index create destroy] do
+          post :default, on: :member, action: :make_default
+        end
+        patch "ai_usage_policies/:id", to: "ai_usage_policies#update"
+        get "ai_system_settings", to: "ai_system_settings#show"
+        patch "ai_system_settings", to: "ai_system_settings#update"
         resources :system_events, only: %i[index show]
         get "upload_metrics/summary", to: "upload_metrics#summary"
         get "upload_metrics/timeseries", to: "upload_metrics#timeseries"
         resources :upload_metrics, only: %i[index show]
-        resource :ai_gateway_settings, only: %i[show update], controller: :ai_gateway_settings
+        resource :ai_provider_quota, only: :show, controller: :ai_provider_quota
+        resource :ai_collection_board, only: :show, controller: :ai_collection_board
+        post "ai_collection_board/jobs/:audio_job_id/cancel_quota_wait", to: "ai_collection_board#cancel_quota_wait"
       end
 
       post "auth/create", to: "email_authentications#create"
+      post "auth/invitations/check", to: "email_authentications#check_invite"
       post "auth/login", to: "email_authentications#login"
       post "auth/verify", to: "email_authentications#verify"
       post "auth/registration/verify", to: "email_authentications#verify_registration"

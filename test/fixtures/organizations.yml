@@ -3,7 +3,9 @@
 one:
   name: MyString
   description: Team one description
+  ai_usage_policy: disabled
 
 two:
   name: MyString
   description: Team two description
+  ai_usage_policy: disabled

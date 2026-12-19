@@ -3,6 +3,7 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
     "created_at" => :created_at,
     "name" => :name
   }.freeze
+  TEMPLATES = %w[standard audio_materials].freeze
 
   def index
     scope = scoped_organizations
@@ -24,18 +25,26 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
   end
 
   def create
+    template = params.require(:organization).fetch(:template, "standard")
+    unless TEMPLATES.include?(template)
+      return render_api_error(:invalid_organization_template, "組織テンプレートを選択してください", status: :unprocessable_content)
+    end
+
     organization = Organization.new(organization_params)
-    if organization.save
+    organization.audio_only_uploads = true if template == "audio_materials"
+    Organization.transaction do
+      # AI の利用許可と文字起こし方式は、作成時の標準 AI利用ポリシーが決める。
+      organization.save!
       record_admin_operation!(
         operation_type: "organization.created",
         target: organization,
         organization: organization,
-        changes: { name: [ nil, organization.name ] }
+        changes: { name: [ nil, organization.name ], template: [ nil, template ] }
       )
-      render json: { data: organization_json(organization) }, status: :created
-    else
-      render json: { errors: organization.errors.full_messages }, status: :unprocessable_content
     end
+    render json: { data: organization_json(organization) }, status: :created
+  rescue ActiveRecord::RecordInvalid => error
+    render json: { errors: error.record.errors.full_messages }, status: :unprocessable_content
   end
 
   def update

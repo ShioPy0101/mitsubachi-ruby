@@ -1,5 +1,5 @@
 class Api::V1::AiAudioJobsController < ApplicationController
-  MAX_SOURCES = 20
+  MAX_SOURCES = AiMaterials::Limits::MAX_SOURCES
   UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i
 
   before_action :authenticate_user!
@@ -32,9 +32,9 @@ class Api::V1::AiAudioJobsController < ApplicationController
     organize = request.request_parameters["organize"] == true
     destination = current_organization.drive_items.active.directory.find(raw_destination) if raw_destination
     sources = current_organization.drive_items.active.find(ids.uniq)
-    sources.each { |source| AiMaterials::AudioSource.path!(source) }
+    sources.each { |source| AiMaterials::AudioSource.source_path!(source) }
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless policy.organizing?
+    unless policy.enabled?
       return render_api_error(:forbidden, "この組織でAI素材整理を実行できません", status: :forbidden)
     end
     input = request.request_parameters["settings"] if organize
@@ -87,9 +87,11 @@ class Api::V1::AiAudioJobsController < ApplicationController
       else
         options
       end
+      provider = current_organization.ai_usage_policy.cloud_transcription_provider
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
-          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options)
+          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options,
+          cloud_transcription_provider: provider)
         if lease
           AiMaterials::BrowserRun.register(job, lease)
           AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
@@ -132,7 +134,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
   def retry_split
     job = jobs_for_membership.find(params[:id])
     unless job.processing_options &&
-        AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).allowed?(:split)
+        AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).enabled?
       return render_api_error(:forbidden, "音声素材の分割を再試行できません", status: :forbidden)
     end
 
@@ -146,10 +148,29 @@ class Api::V1::AiAudioJobsController < ApplicationController
     render json: { data: job.status_json }, status: :accepted
   end
 
+  def retry_transcription
+    job = jobs_for_membership.find(params[:id])
+    unless AiMaterials::BatchTranscription.new.retry(job)
+      return render_api_error(:conflict, "この文字起こしは再試行できません", status: :conflict)
+    end
+
+    render json: { data: job.status_json }, status: :accepted
+  end
+
+  # 利用枠の回復待ちを取り消す。完了した工程と素材は残り、後から再試行で再開できる。
+  def cancel_quota_wait
+    job = jobs_for_membership.find(params[:id])
+    if AiMaterials::QuotaWaitCancel.call(job, actor: current_user, via: "uploader").empty?
+      return render_api_error(:conflict, "取り消せる利用枠の回復待ちはありません", status: :conflict)
+    end
+
+    render json: { data: job.reload.status_json }, status: :accepted
+  end
+
   def retry_collection_review
     job = jobs_for_membership.find(params[:id])
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless policy.allowed?(:split) && policy.allowed?(:analyze) && AiMaterials::ProcessingOptions.permits?(job, "summary")
+    unless policy.enabled? && AiMaterials::ProcessingOptions.permits?(job, "summary")
       return render_api_error(:forbidden, "全体補正を再試行できません", status: :forbidden)
     end
     unless AiMaterials::CollectionReview.retry(job)
@@ -166,7 +187,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
   def complete_browser_vad
     job = jobs_for_membership.find(params[:id])
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless policy.allowed?(:split)
+    unless policy.enabled?
       return render_api_error(:forbidden, "発話検出の結果を保存できません", status: :forbidden)
     end
 
@@ -215,11 +236,11 @@ class Api::V1::AiAudioJobsController < ApplicationController
       next false unless job.browser_work_pending?
       if %w[resume heartbeat].include?(action)
         policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-        next false unless policy.allowed?(:split) && (!job.browser_vad_pending? || policy.options["detection"] == "browser_vad")
+        next false unless policy.enabled? && (!job.browser_vad_pending? || policy.options["detection"] == "browser_vad")
         transcription = job.processing_options["transcription"]
         if transcription != "none"
-          next false unless policy.run_options["transcription"] == transcription &&
-            (!job.processing_options["gemini"] || policy.run_options["gemini"])
+          next false unless policy.options["transcription"] == transcription &&
+            (!job.processing_options["gemini"] || policy.options["gemini"])
         end
         if body.key?("mode")
           next false unless action == "resume" && job.processing_options["transcription"] == "browser"
@@ -263,6 +284,8 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def recoverable_jobs(jobs)
     recent = jobs.order(id: :desc).limit(MAX_SOURCES)
+    waiting = jobs.where(id: AiAudioTranscriptionBatch.where(state: %w[queued running quota_waiting]).select(:ai_audio_job_id)).limit(MAX_SOURCES)
+    recent = jobs.where(id: (recent.ids + waiting.ids).uniq).order(id: :desc)
     return recent unless AiMaterials::BrowserRun.available?
 
     browser_jobs = jobs.joins("LEFT JOIN ai_browser_audio_runs AS run ON run.audio_job_id = ai_audio_jobs.id")
@@ -293,7 +316,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def authorize_jobs!
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    return if current_membership && (policy.allowed?(:split) || (action_name != "create" && policy.allowed?(:analyze)))
+    return if current_membership && policy.enabled?
 
     render_api_error(:forbidden, "音声素材の分割を実行できません", status: :forbidden)
   end

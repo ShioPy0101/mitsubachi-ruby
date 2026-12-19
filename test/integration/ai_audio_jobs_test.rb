@@ -6,8 +6,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @organization = organizations(:one)
     @path = "/api/v1/organizations/#{@organization.id}/ai_audio_jobs"
     @membership = @actor.active_membership_for(@organization)
-    @membership.create_ai_material_membership_setting!(enabled: true, can_split: true)
-    @organization.create_ai_material_tenant_setting!(processing_options: { "enabled" => true })
+    configure_ai!(@organization, { "enabled" => true })
     @saved_paths = []
     sign_in_with_magic_link(@actor)
   end
@@ -41,12 +40,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     audio = create_audio!(organization: @organization)
     parent = @organization.drive_items.create!(name: "source folder", owner_user: @actor, item_type: :directory)
     audio.update!(parent: parent)
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
-    @organization.ai_material_tenant_setting.update!(processing_options: {})
+    configure_ai!(@organization, {})
     post @path, params: body, as: :json
     assert_response :forbidden
-    @organization.ai_material_tenant_setting.update!(processing_options: AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true))
     post @path, params: body, as: :json
     assert_response :accepted
     prepared_folder_id = response.parsed_body.fetch("data").sole.fetch("output_folder_id")
@@ -73,6 +71,81 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "queued", response.parsed_body.dig("data", "transcription_state")
   end
 
+  test "一括文字起こしはプロバイダーを固定し、利用枠待ちの処理を先送りする" do
+    first = create_audio!(organization: @organization)
+    second = create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
+    post @path, params: { source_ids: [ first.id, second.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+    jobs = response.parsed_body.fetch("data").map { |entry| AiAudioJob.find(entry.fetch("id")) }
+    assert jobs.all?(&:batch_transcription?)
+    configure_ai!(@organization, provider: "whisper")
+
+    splitter = AiMaterials::WorkerJobs.new
+    2.times do
+      lease = splitter.claim
+      Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
+        mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+        mp3.rewind
+        Tempfile.open([ "segment", ".mp3" ], binmode: true) do |second_mp3|
+          second_mp3.write(mp3.read)
+          [ mp3, second_mp3 ].each(&:rewind)
+          splitter.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [ [ 0, 1000 ], [ 1100, 1800 ] ],
+            files: [ { tempfile: mp3 }, { tempfile: second_mp3 } ])
+        end
+      end
+      @saved_paths.concat(AiAudioJob.find(lease[:id]).ai_audio_segments.map { |segment| segment.drive_item.absolute_storage_path })
+    end
+
+    assert_nil AiMaterials::AnalysisWorker.new.claim, "Whisper must not claim these segments"
+    scheduler = AiMaterials::BatchTranscription.new
+    lease = scheduler.claim
+    assert_equal 2, lease.fetch(:parts).size
+    assert_equal 1950, lease.fetch(:duration_ms)
+    scheduler.permit(lease.fetch(:id), lease.fetch(:lease_token))
+    retry_at = 10.minutes.from_now
+    scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token),
+      { "quota" => true, "reason" => "gateway_transcribe_rpm", "retry_at" => retry_at.iso8601 })
+    waiting = AiAudioTranscriptionBatch.find(lease.fetch(:id))
+    assert_equal "quota_waiting", waiting.state
+    assert_equal 0, waiting.attempts
+    assert_in_delta retry_at.to_i, waiting.available_at.to_i, 1
+    get "#{@path}/#{lease.fetch(:job_id)}"
+    assert_response :ok
+    assert response.parsed_body.dig("data", "analysis_waiting_for_quota")
+    assert_equal({ "stages" => [ "transcription" ], "resumes_at" => waiting.available_at.utc.iso8601 },
+      response.parsed_body.dig("data", "quota_wait"))
+    refute response.parsed_body.fetch("data").key?("cloud_transcription_provider")
+
+    # A new scheduler instance represents a different worker or a restart.
+    scheduler = AiMaterials::BatchTranscription.new
+    next_lease = scheduler.claim
+    refute_equal lease.fetch(:id), next_lease.fetch(:id)
+    scheduler.permit(next_lease.fetch(:id), next_lease.fetch(:lease_token))
+    scheduler.fail(next_lease.fetch(:id), next_lease.fetch(:lease_token), {
+      "retryable" => true, "retry_at" => 30.seconds.from_now.iso8601, "reason" => "provider_error", "failure_source" => "gemini",
+      "gateway_status" => 502, "provider_status" => 500, "provider_rpc_status" => "INTERNAL"
+    })
+    details = AiAuditEvent.where(audio_job_id: next_lease.fetch(:job_id), event: "retry_scheduled").sole.details
+    assert_equal [ "provider_error", "gemini", 502, 500, "INTERNAL" ],
+      details.values_at("failure_code", "failure_source", "gateway_status", "provider_status", "provider_rpc_status")
+    AiAudioTranscriptionBatch.find(next_lease.fetch(:id)).update!(available_at: Time.current)
+    next_lease = scheduler.claim
+    scheduler.permit(next_lease.fetch(:id), next_lease.fetch(:lease_token))
+    parts = next_lease.fetch(:parts).each_with_index.map do |part, index|
+      part.slice("segment_id", "source_start_ms").merge("text" => index.zero? ? "東京" : "", "silence" => index.positive?,
+        "timestamps" => index.zero? ? [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ] : [])
+    end
+    scheduler.complete(next_lease.fetch(:id), next_lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
+    assert_equal "completed", AiAudioTranscriptionBatch.find(next_lease.fetch(:id)).state
+    assert_nil scheduler.claim
+    completed = jobs.find { |job| job.id == next_lease.fetch(:job_id) }.ai_audio_segments.order(:position).map(&:ai_audio_analysis)
+    assert_equal [ "東京", "" ], completed.map(&:transcription)
+    assert completed.all? { |analysis| analysis.transcription_state == "succeeded" }
+    assert_nil completed.first.result_json.fetch(:transcription_model)
+  end
+
   test "処理中の同じ音声は再登録できる別の音声とは区別する" do
     first = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
@@ -84,14 +157,233 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
   end
 
+  def enqueue_two_part_batch!(scheduler)
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "cloud" })
+    source = create_audio!(organization: @organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    job = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
+      source: source, submission_id: SecureRandom.uuid, state: "completed", cloud_transcription_provider: "gemini_transcribe",
+      processing_options: { "transcription" => "cloud", "gemini" => false })
+    segments = [ [ 0, 2_000 ], [ 2_100, 4_700 ] ].map.with_index(1) do |(start_ms, end_ms), position|
+      job.ai_audio_segments.create!(drive_item: source, position: position, start_ms: start_ms, end_ms: end_ms)
+    end
+    scheduler.enqueue!(job, segments)
+    [ job, segments ]
+  end
+
+  def enqueue_dispatch_batch!(scheduler, organization: @organization, membership: @membership, ranges: [ [ 0, 2_000 ] ])
+    configure_ai!(organization, { "enabled" => true, "transcription" => "cloud" })
+    source = create_audio!(organization: organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    job = AiAudioJob.create!(organization: organization, organization_membership: membership,
+      source: source, submission_id: SecureRandom.uuid, state: "completed", cloud_transcription_provider: "gemini_transcribe",
+      processing_options: { "transcription" => "cloud", "gemini" => false })
+    segments = ranges.map.with_index(1) do |(start_ms, end_ms), position|
+      job.ai_audio_segments.create!(drive_item: source, position: position, start_ms: start_ms, end_ms: end_ms)
+    end
+    scheduler.enqueue!(job, segments)
+    job.ai_audio_transcription_batches.sole
+  end
+
+  def second_member!(organization)
+    user = User.create!(email: "dispatch-#{SecureRandom.hex(4)}@example.test", password: SecureRandom.base58(24))
+    OrganizationMembership.create!(user: user, organization: organization, role: "member", status: "active", joined_at: Time.current)
+  end
+
+  def internal_bulk(action, body)
+    rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+    internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+    internal.post("/internal/ai/v1/transcription_batches/#{action}", body.to_json, { "CONTENT_TYPE" => "application/json" })
+    assert_equal 200, internal.last_response.status, internal.last_response.body
+    JSON.parse(internal.last_response.body).fetch("data")
+  end
+
+  def batch_result(lease)
+    parts = lease.fetch("parts").map do |part|
+      part.slice("segment_id", "source_start_ms").merge("text" => "東京", "silence" => false,
+        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ])
+    end
+    { "parts" => parts }
+  end
+
+  test "一括取得は持ち主ごとの件数を抑え、前回の送信から最も時間が経った組織とメンバーから貸し出す" do
+    scheduler = AiMaterials::BatchTranscription.new
+    own = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    colleague = enqueue_dispatch_batch!(scheduler, membership: second_member!(@organization))
+    other_organization = organizations(:two)
+    other_membership = users(:two).active_membership_for(other_organization)
+    other = enqueue_dispatch_batch!(scheduler, organization: other_organization, membership: other_membership)
+    # The organization was served a minute ago; the other one never.
+    AiAudioTranscriptionBatch.where(id: own.first.id).update_all(claimed_at: 1.minute.ago)
+
+    leases = internal_bulk("lease", limit: 3, per_owner: 2)
+    assert_equal [ other.id, colleague.id, own.first.id ], leases.pluck("id")
+    assert_equal [ other_organization.id, @organization.id, @organization.id ], leases.pluck("organization_id")
+    assert_equal [ other_membership.id, colleague.ai_audio_job.organization_membership_id, @membership.id ], leases.pluck("membership_id")
+    assert(leases.all? { |lease| lease.fetch("attempt") == 1 && lease.fetch("parts").all? { |part| part["source_path"].present? } })
+    assert_equal 3, AiAuditEvent.where(event: "claimed", audio_job_id: leases.pluck("job_id")).count
+
+    # One owner never takes more than per_owner leases in one call.
+    assert_equal [ own.second.id ], internal_bulk("lease", limit: 10, per_owner: 1).pluck("id")
+    assert_equal [ own.third.id ], internal_bulk("lease", limit: 10, per_owner: 1).pluck("id")
+    assert_empty internal_bulk("lease", limit: 10, per_owner: 1)
+    assert_equal "running", own.second.reload.state
+
+    fresh = 2.times.map { enqueue_dispatch_batch!(scheduler) }
+    assert_equal fresh.map(&:id), scheduler.lease(limit: 5, per_owner: 5, order: "fifo").pluck(:id)
+    assert_raises(AiMaterials::BatchTranscription::InvalidResult) { scheduler.lease(limit: 0, per_owner: 1) }
+  end
+
+  test "一括の許可確認は組織の配分を1回だけ確認し、配分が回復するバッチは待たせ、回復しないバッチだけを終了する" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batches = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    unleased = enqueue_dispatch_batch!(scheduler)
+    leases = scheduler.lease(limit: 3, per_owner: 5).map(&:stringify_keys)
+    # Two batches of 2 seconds fit; the third waits for the next UTC day.
+    configure_ai!(@organization, cloud_audio_daily_ms: 4_500)
+    answers = internal_bulk("permit", batches: leases.map { |lease| lease.slice("id", "lease_token") } +
+      [ { "id" => unleased.id, "lease_token" => SecureRandom.uuid } ])
+    assert_equal [ %w[permitted permitted deferred], "unavailable" ], [ answers.first(3).pluck("status"), answers.last.fetch("status") ]
+    assert_equal (Time.current.utc.beginning_of_day + 1.day).iso8601, answers.third.fetch("retry_at")
+    usages = AiAudioAnalysisUsage.where(organization: @organization, operation: "transcription")
+    assert_equal 2, usages.count
+    assert(usages.all? { |usage| usage.state == "reserved" && usage.admitted_at.present? })
+    # The worker reports the wait, which keeps the attempt.
+    scheduler.fail(leases.third["id"], leases.third["lease_token"], { "reason" => "analysis_limit", "quota" => true,
+      "retryable" => true, "retry_at" => answers.third.fetch("retry_at") })
+    assert_equal [ "quota_waiting", 0 ], batches.third.reload.slice(:state, :attempts).values
+
+    # An allocation switched off never recovers: the batch is finished.
+    configure_ai!(@organization, cloud_audio_daily_ms: 0)
+    fresh = enqueue_dispatch_batch!(scheduler)
+    refused = scheduler.lease(limit: 5, per_owner: 5).map(&:stringify_keys)
+    assert_equal [ unleased.id, fresh.id ], refused.pluck("id")
+    assert_equal %w[rejected rejected], scheduler.permit_all(refused.map { |lease| lease.slice("id", "lease_token") }).pluck(:status)
+    assert_equal "failed", fresh.reload.state
+    assert_equal "analysis_limit", AiAuditEvent.where(event: "failed", audio_job_id: fresh.ai_audio_job_id).sole.details.fetch("reason")
+    configure_ai!(@organization, cloud_audio_daily_ms: 4_500)
+
+    # Permitting again does not reserve twice.
+    assert_equal %w[permitted permitted], internal_bulk("permit", batches: leases.first(2).map { |lease| lease.slice("id", "lease_token") }).pluck("status")
+    assert_equal 2, usages.count
+    assert_not_includes scheduler.lease(limit: 5, per_owner: 5).pluck(:id), batches.third.id
+    assert_includes travel_to(Time.current.utc.beginning_of_day + 1.day + 1.second) { scheduler.lease(limit: 5, per_owner: 5).pluck(:id) }, batches.third.id
+  end
+
+  test "一括報告はバッチごとに保存し、利用枠待ちは回復時刻まで貸し出さず、返却は試行回数を使わない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batches = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    leases = scheduler.lease(limit: 5, per_owner: 5).map(&:stringify_keys)
+    scheduler.permit_all(leases.map { |lease| lease.slice("id", "lease_token") })
+    retry_at = 1.minute.from_now
+    dispatch = SecureRandom.uuid
+    answers = internal_bulk("report", reports: [
+      { "id" => leases[0]["id"], "lease_token" => leases[0]["lease_token"], "outcome" => "completed",
+        "payload" => batch_result(leases[0]).merge("request_count" => 1, "dispatch_id" => dispatch, "dispatch_size" => 2) },
+      { "id" => leases[1]["id"], "lease_token" => leases[1]["lease_token"], "outcome" => "failed",
+        "payload" => { "reason" => "quota_rpm", "quota" => true, "retryable" => true, "retry_at" => retry_at.iso8601 } },
+      { "id" => leases[2]["id"], "lease_token" => leases[2]["lease_token"], "outcome" => "released" },
+      { "id" => leases[2]["id"], "lease_token" => leases[2]["lease_token"], "outcome" => "completed", "payload" => batch_result(leases[2]) }
+    ])
+    assert_equal %w[saved saved saved unavailable], answers.pluck("status")
+    assert_equal %w[completed quota_waiting queued], batches.map { |batch| batch.reload.state }
+    assert_equal [ 1, 0, 0 ], batches.map(&:attempts)
+    completed = AiAuditEvent.where(event: "completed", audio_job_id: batches.first.ai_audio_job_id).sole.details
+    assert_equal [ dispatch, 2, 1 ], completed.values_at("dispatch_id", "dispatch_size", "request_count")
+
+    # The released batch is leased again at once; the waiting one only after recovery.
+    assert_equal [ batches.third.id ], scheduler.lease(limit: 5, per_owner: 5).pluck(:id)
+    travel_to retry_at + 1.second do
+      again = scheduler.lease(limit: 5, per_owner: 5)
+      assert_equal [ batches.second.id ], again.pluck(:id)
+      assert_equal [ 1 ], again.pluck(:attempt)
+    end
+  end
+
+  test "Geminiが応答した後の不完全な結果は同じ音声を分割も再送もせずに終了する" do
+    scheduler = AiMaterials::BatchTranscription.new
+    job, = enqueue_two_part_batch!(scheduler)
+    lease = scheduler.claim
+    scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), {
+      "reason" => "incomplete_transcription", "retryable" => false, "request_count" => 1
+    })
+
+    batch = job.ai_audio_transcription_batches.sole
+    assert_equal [ "failed", false, 2 ], [ batch.state, batch.retryable, batch.parts.size ]
+    assert_nil scheduler.claim
+    refute AiAuditEvent.where(audio_job_id: job.id, event: "repacked").exists?
+    get "#{@path}/#{job.id}"
+    # The screen shows a transcription failure without a retry button.
+    assert_equal [ false, nil ], response.parsed_body.fetch("data").values_at("transcription_retryable", "quota_wait")
+    post "#{@path}/#{job.id}/retry_transcription"
+    assert_response :conflict
+  end
+
+  test "一時的な失敗は作業側が指定した時刻にだけ再実行し、上限後は手動で同じ構成のまま再開できる" do
+    scheduler = AiMaterials::BatchTranscription.new
+    job, segments = enqueue_two_part_batch!(scheduler)
+    batch = job.ai_audio_transcription_batches.sole
+
+    AiMaterials::BatchTranscription::MAX_ATTEMPTS.times do |index|
+      lease = scheduler.claim
+      assert_equal batch.id, lease.fetch(:id)
+      last = index == AiMaterials::BatchTranscription::MAX_ATTEMPTS - 1
+      # The worker stops sending retry_at on its last attempt.
+      scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), {
+        "reason" => "provider_error", "retryable" => true, "failure_source" => "gemini", "provider_status" => 503,
+        "request_count" => 1, **(last ? {} : { "retry_at" => 1.second.from_now.iso8601 })
+      })
+      batch.reload.update!(available_at: Time.current) unless last
+    end
+    assert_equal [ "failed", true ], [ batch.reload.state, batch.retryable ]
+    assert_nil scheduler.claim
+
+    post "#{@path}/#{job.id}/retry_transcription"
+    assert_response :accepted
+    batch.reload
+    assert_equal [ "queued", 0, 2 ], [ batch.state, batch.attempts, batch.parts.size ]
+    assert_equal [ batch.id ], job.ai_audio_transcription_batches.pluck(:id)
+
+    lease = scheduler.claim
+    parts = lease.fetch(:parts).map do |part|
+      part.slice("segment_id", "source_start_ms").merge(
+        "text" => "東京", "silence" => false, "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ])
+    end
+    scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1, "model" => "gemini-transcribe-2" })
+    assert_equal [ "東京", "東京" ], segments.map { |segment| segment.ai_audio_analysis.reload.transcription }
+    # The model the Gateway used is recorded, not the one the batch was planned for.
+    assert_equal [ "gemini-transcribe-2" ], segments.map { |segment| segment.ai_audio_analysis.transcription_model }.uniq
+    assert_equal "gemini-transcribe-2", AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "transcription").last.details["model"]
+  end
+
+  test "retry_atのない再試行可能な失敗は自動では再実行しない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    job, = enqueue_two_part_batch!(scheduler)
+    lease = scheduler.claim
+    scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), { "reason" => "provider_error", "retryable" => true })
+    assert_equal [ "failed", true ], job.ai_audio_transcription_batches.sole.values_at(:state, :retryable)
+    assert_nil scheduler.claim
+  end
+
+  test "推論前に割り当てを超えたバッチだけは指定された長さに一度組み直す" do
+    scheduler = AiMaterials::BatchTranscription.new
+    job, segments = enqueue_two_part_batch!(scheduler)
+    lease = scheduler.claim
+    scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), {
+      "reason" => "gateway_batch_above_quota", "retryable" => false, "maximum_audio_ms" => 3_000
+    })
+    batches = job.ai_audio_transcription_batches.order(:position).to_a
+    assert_equal [ 2_000, 2_600 ], batches.map(&:duration_ms)
+    assert_equal segments.map(&:id), batches.map { |item| item.parts.sole.fetch("segment_id") }
+    assert_equal [ 0, 0 ], batches.map(&:attempts)
+  end
+
   test "元音声を格納してからブラウザ発話検出結果を待ち、同じフォルダで分割する" do
     audio = create_audio!(organization: @organization)
     original_name = audio.filename
     original_path = audio.absolute_storage_path
     audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
-    @organization.ai_material_tenant_setting.update!(
-      processing_options: { "enabled" => true, "detection" => "browser_vad" }
-    )
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad" })
     body = { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }
 
     assert_difference "DriveItem.count", 1 do
@@ -148,7 +440,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
     assert_response :accepted
     job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
-    @membership.ai_material_membership_setting.update!(can_split: false)
+    @organization.ai_usage_policy.update!(ai_enabled: false)
     assert_nil AiMaterials::WorkerJobs.new.claim
     assert_equal "failed", job.reload.state
     assert_equal "source_unavailable", job.error_code
@@ -187,7 +479,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "ブラウザの結果を保存し、要約を重複予約せず専用監査に記録する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
     item = segment.drive_item
     item.parent.children.create!(organization: @organization, owner_user: @actor, item_type: :file,
@@ -221,13 +512,16 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal segments, job[:segments]
     worker.permit(id: job[:id], token: job[:lease_token])
     worker.complete(id: job[:id], token: job[:lease_token], result: {
-      "summary" => "東京への案内", "model" => "mock", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
-      "keywords" => [ "東京" ], "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
+      # The model the Gateway chose from its pool, and a summary longer than
+      # the old 4,000-character limit, are stored as answered.
+      "summary" => "東京への案内" + "。" * 5000, "model" => "gemini-3.5-flash-lite", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
+      "keywords" => [ "東京" ] + Array.new(40) { |i| "語#{i}" }, "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
       "correction_status" => "applied", "estimated_cost_micro_usd" => 200_000
     })
     get endpoint
     assert_response :ok
-    assert_equal "東京への案内", response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal "東京への案内" + "。" * 5000, response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
+    assert_equal "gemini-3.5-flash-lite", segment.ai_audio_analysis.reload.summary_model
     assert_equal "次は東京です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
     assert_equal "次は東経です", response.parsed_body.dig("data", 0, "analysis", "transcription")
     assert_equal item.id, response.parsed_body.dig("data", 0, "drive_item_id")
@@ -241,8 +535,104 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal turbo_model, AiAuditEvent.find_by!(analysis_id: job[:id], event: "saved").details.fetch("model")
   end
 
+  test "利用量制限が無効なポリシーは上限値を保持したまま拒否せず、利用実績は記録する" do
+    policy = configure_ai!(@organization, summary_daily_requests: 1, summary_monthly_requests: 1)
+    policy.update!(usage_limits_enabled: false)
+    segments = 2.times.map do
+      segment = create_analysis_segment!
+      segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+        transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+      segment
+    end
+    segments.each do |segment|
+      post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+      assert_response :accepted
+    end
+
+    worker = AiMaterials::AnalysisWorker.new
+    2.times do
+      job = worker.claim
+      worker.permit(id: job[:id], token: job[:lease_token])
+    end
+    assert_equal 2, AiAudioAnalysisUsage.where(organization: @organization, operation: "summary").count
+    assert segments.none? { |segment| segment.ai_audio_analysis.reload.error_code == "quota_waiting" }
+    assert_equal 1, policy.reload.summary_daily_requests
+  end
+
+  test "組織の配分を使い切った補正は失敗にせず回復時刻まで待ち、回復後に予約して実行する" do
+    configure_ai!(@organization, summary_daily_requests: 1)
+    first, second = 2.times.map do
+      segment = create_analysis_segment!
+      segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+        transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+      segment
+    end
+    post "#{@path}/#{first.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: first.id }, as: :json
+    assert_response :accepted
+    # Today's allocation is used up: the request is accepted and waits.
+    post "#{@path}/#{second.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: second.id }, as: :json
+    assert_response :accepted
+    waiting = second.ai_audio_analysis.reload
+    recovery = Time.current.utc.beginning_of_day + 1.day
+    assert_equal [ "queued", "quota_waiting", recovery ], waiting.slice(:summary_state, :error_code, :available_at).values
+    assert_empty waiting.ai_audio_analysis_usages
+    log = AiAuditEvent.find_by!(analysis_id: waiting.id, event: "quota_waiting")
+    assert_equal [ "analysis_limit", recovery.iso8601, "daily" ], log.details.values_at("reason", "retry_at", "limit_period")
+    assert_equal({ "stages" => [ "naming" ], "resumes_at" => recovery.iso8601 }, second.ai_audio_job.send(:quota_wait).stringify_keys)
+
+    worker = AiMaterials::AnalysisWorker.new
+    assert_equal first.ai_audio_analysis.id, worker.claim.fetch(:id)
+    assert_nil worker.claim, "a waiting analysis must not be claimed before its allocation recovers"
+
+    travel_to recovery + 1.second do
+      job = worker.claim
+      assert_equal waiting.id, job.fetch(:id)
+      worker.permit(id: job[:id], token: job[:lease_token])
+      assert_equal %w[reserved], waiting.ai_audio_analysis_usages.pluck(:state)
+    end
+  end
+
+  test "実行直前に配分が足りない補正は回復時刻を返し、ワーカーの報告で試行回数を使わずに待つ" do
+    segment = create_analysis_segment!
+    analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    usage = analysis.ai_audio_analysis_usages.sole
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    # The reservation is from yesterday and today's allocation is already used.
+    usage.update_columns(created_at: 1.day.ago)
+    configure_ai!(@organization, summary_daily_requests: 1)
+    other = create_analysis_segment!
+    other_analysis = other.create_ai_audio_analysis!(source_sha256: other.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
+    other_analysis.with_lock { AiMaterials::UsageBudget.new.reserve!(other_analysis, "summary") }
+
+    rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+    internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+    internal.header("X-AI-Lease", job.fetch(:lease_token))
+    internal.post("/internal/ai/v1/analyses/#{analysis.id}/permit")
+    recovery = (Time.current.utc.beginning_of_day + 1.day).iso8601
+    assert_equal 429, internal.last_response.status
+    assert_equal({ "error" => "analysis_limit", "retry_at" => recovery }, JSON.parse(internal.last_response.body))
+    internal.post("/internal/ai/v1/analyses/#{analysis.id}/fail", {
+      dispatched: false, failure: { failure_source: "mitsubachi", failure_code: "analysis_limit", quota_wait: true, retry_at: recovery }
+    }.to_json, { "CONTENT_TYPE" => "application/json" })
+    assert_equal 200, internal.last_response.status
+    assert_equal [ "queued", "quota_waiting", Time.iso8601(recovery) ], analysis.reload.slice(:summary_state, :error_code, :available_at).values
+    assert_equal "reserved", usage.reload.state
+
+    # An allocation an administrator switched off still fails at once.
+    configure_ai!(@organization, summary_daily_requests: 0)
+    zero = create_analysis_segment!
+    zero.create_ai_audio_analysis!(source_sha256: zero.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{zero.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: zero.id }, as: :json
+    assert_response :too_many_requests
+  end
+
   test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
     path = segment.drive_item.absolute_storage_path
     FileUtils.mkdir_p(path.dirname)
@@ -268,9 +658,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "UTC日付をまたいだ予約は初回推論前に新しい日次枠を確認する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(summary_daily_requests: 1)
+    configure_ai!(@organization, summary_daily_requests: 1)
     segment = create_analysis_segment!
     analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
       transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
@@ -278,14 +666,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     today = Time.utc(2026, 12, 10, 0, 1)
     budget = AiMaterials::UsageBudget.new
     travel_to(today - 2.minutes) { analysis.with_lock { old = budget.reserve!(analysis, "summary") } }
+    other = create_analysis_segment!
+    other_analysis = other.create_ai_audio_analysis!(source_sha256: other.drive_item.file_hash,
+      transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
     travel_to(today) do
-      current = analysis.with_lock { budget.reserve!(analysis, "summary") }
+      # 同じ素材の予約は二重に作らず、残っている予約を返す。
+      assert_equal old, analysis.with_lock { budget.reserve!(analysis, "summary") }
+      current = other_analysis.with_lock { budget.reserve!(other_analysis, "summary") }
       assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.admit!(old) } }
       assert_nil old.reload.admitted_at
       current.update!(state: "released")
       analysis.with_lock { budget.admit!(old) }
       assert_equal today, old.reload.admitted_at
-      assert_raises(AiMaterials::UsageBudget::Limit) { analysis.with_lock { budget.reserve!(analysis, "summary") } }
+      assert_raises(AiMaterials::UsageBudget::Limit) { other_analysis.with_lock { budget.reserve!(other_analysis, "summary") } }
     end
 
     travel_to(today + 1.day) do
@@ -294,8 +687,67 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "利用枠の待機は失敗にせず、回復時刻まで再取得しない" do
+    segment = create_analysis_segment!
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    worker = AiMaterials::AnalysisWorker.new
+    claim_at = Time.current
+
+    [ { "failure_source" => "gateway", "failure_code" => "quota_rpd", "gateway_status" => 429 },
+      { "failure_source" => "gemini", "failure_code" => "provider_quota_exhausted", "provider_status" => 429, "gateway_status" => 429 }
+    ].each_with_index do |failure, index|
+      travel_to(claim_at) do
+        job = worker.claim
+        assert job, "the analysis must be claimable again after its quota recovered (#{index})"
+        retry_at = (Time.current + 3.hours).change(usec: 0)
+        worker.fail(id: job[:id], token: job[:lease_token], dispatched: index == 1,
+          failure: failure.merge("quota_wait" => true, "retry_at" => retry_at.utc.iso8601))
+        analysis = segment.ai_audio_analysis.reload
+        assert_equal [ "queued", "quota_waiting", retry_at ],
+          [ analysis.summary_state, analysis.error_code, analysis.available_at ]
+        assert_equal "reserved", analysis.ai_audio_analysis_usages.sole.state
+        assert_nil worker.claim, "a waiting analysis must not be claimed before it recovers"
+        assert_equal "quota_waiting", AiAuditEvent.where(analysis_id: analysis.id).order(:id).last.event
+        get "#{@path}/#{segment.ai_audio_job_id}"
+        assert_equal({ "stages" => [ "naming" ], "resumes_at" => retry_at.utc.iso8601 }, response.parsed_body.dig("data", "quota_wait"))
+        claim_at = retry_at + 1.minute
+      end
+    end
+
+    # A wait longer than the queue timeout does not end the analysis.
+    travel_to(claim_at + 20.minutes) do
+      worker.send(:expire_stale!)
+      assert_equal "queued", segment.ai_audio_analysis.reload.summary_state
+      job = worker.claim
+      assert_equal "summary", job[:operation]
+      worker.complete(id: job[:id], token: job[:lease_token], result: {
+        "summary" => "新宿駅の案内", "category" => "案内", "keywords" => [], "entities" => [], "model" => "mock"
+      })
+      analysis = segment.ai_audio_analysis.reload
+      assert_equal [ "succeeded", nil, nil ], [ analysis.summary_state, analysis.error_code, analysis.available_at ]
+    end
+  end
+
+  test "回復しない利用枠や回復時刻のない報告は待機にしない" do
+    segment = create_analysis_segment!
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "gemini", "failure_code" => "provider_quota_disabled", "provider_status" => 429,
+      "gateway_status" => 422, "quota_wait" => true, "retry_at" => 1.hour.from_now.utc.iso8601
+    })
+    analysis = segment.ai_audio_analysis.reload
+    assert_equal [ "failed", "analysis_failed" ], [ analysis.summary_state, analysis.error_code ]
+    assert_equal "usage_rejected", AiAuditEvent.where(analysis_id: analysis.id).order(:id).last.event
+  end
+
   test "提供元の制限を組織の使用量制限と区別して監査に記録する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
     segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
       transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
@@ -325,7 +777,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     [ "推論実行の有無が不明な認証拒否", nil, 503, "unknown" ]
   ].each do |description, dispatched, status, usage_state|
     test "#{description}の利用枠とHTTPステータスを内部APIから監査に記録する" do
-      @membership.ai_material_membership_setting.update!(can_analyze: true)
       segment = create_analysis_segment!
       path = segment.drive_item.absolute_storage_path
       FileUtils.mkdir_p(path.dirname)
@@ -371,7 +822,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   %w[gateway_settings_unavailable meter_unavailable inference_paused].each do |failure_code|
     test "Gatewayの運用障害 #{failure_code} を監査に保持する" do
-      @membership.ai_material_membership_setting.update!(can_analyze: true)
       segment = create_analysis_segment!
       segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
         transcription: "原文", transcription_state: "succeeded", transcription_method: "browser")
@@ -389,7 +839,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "開発用Gatewayの上限値と拒否理由をシステム監査に表示する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     @membership.update!(role: :organization_admin)
     segment = create_analysis_segment!
     segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
@@ -427,7 +876,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "異常なブラウザ文字起こしを保存せず、保存済みの異常結果もGeminiに送らない" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     broken = "Washreu의 fest Bom safer par españ。" * 5
@@ -493,8 +941,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "上限に達したときはクラウド解析を開始せず、上限拒否を監査に記録する" do
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    @organization.ai_material_tenant_setting.update!(cloud_audio_daily_ms: 0)
+    configure_ai!(@organization, cloud_audio_daily_ms: 0)
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     assert_no_difference "AiAudioAnalysisUsage.count" do
@@ -504,26 +951,24 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_includes AiAuditEvent.where(audio_job_id: segment.ai_audio_job_id).pluck(:event), "usage_rejected"
   end
 
-  test "システムの月額上限はWorkers AIだけに適用し、Geminiは別の回数上限を使う" do
+  test "金額による上限はなく、組織ごとの配分だけで受付を判断する" do
+    # 廃止した月額上限の環境変数が残っていても受付に影響しない。
     key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
     previous = ENV[key]
     ENV[key] = "0"
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(summary_daily_requests: 0)
+    configure_ai!(@organization, summary_daily_requests: 0)
     segment = create_analysis_segment!
     endpoint = "#{@path}/#{segment.ai_audio_job_id}/analyses"
     segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
       transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
 
-    post endpoint, params: { operation: "transcription", segment_id: segment.id }, as: :json
-    assert_response :too_many_requests
     post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
     assert_response :too_many_requests
+    post endpoint, params: { operation: "transcription", segment_id: segment.id }, as: :json
+    assert_response :accepted
 
     rejections = AiAuditEvent.where(audio_job_id: segment.ai_audio_job_id, event: "usage_rejected")
-    assert_equal({ "limit_scope" => "system", "limit_period" => "monthly", "limit_unit" => "estimated_cost_micro_usd" },
-      rejections.find_by!(operation: "transcription").details.slice("limit_scope", "limit_period", "limit_unit"))
+    assert_not rejections.exists?(operation: "transcription")
     assert_equal({ "limit_scope" => "organization", "limit_period" => "daily", "limit_unit" => "request_count", "limit_maximum" => 0, "limit_used" => 0, "limit_requested" => 1 },
       rejections.find_by!(operation: "summary").details.except("reason"))
 
@@ -532,31 +977,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     get "/api/v1/system_admin/ai_audit_events", params: { event: "usage_rejected", audio_job_id: segment.ai_audio_job_id }
     assert_response :ok
     events = response.parsed_body.fetch("data").index_by { |event| event.fetch("operation") }
-    assert_equal 0, events.fetch("transcription").fetch("details").fetch("limit_used")
     assert_equal 0, events.fetch("summary").fetch("details").fetch("limit_used")
-
-    settings.update!(summary_daily_requests: 1)
-    post endpoint, params: { operation: "summary", segment_id: segment.id }, as: :json
-    assert_response :accepted
-    assert_equal "summary", segment.ai_audio_analysis.ai_audio_analysis_usages.sole.operation
-  ensure
-    ENV[key] = previous
-  end
-
-  test "既存のGeminiの見積額はWorkers AIの月額使用量に加算しない" do
-    key = "MITSUBACHI_AI_MONTHLY_MICRO_USD"
-    previous = ENV[key]
-    ENV[key] = "1000"
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    segment = create_analysis_segment!
-    analysis = segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash)
-    analysis.ai_audio_analysis_usages.create!(organization: @organization, organization_membership: @membership,
-      operation: "summary", state: "unknown", model: AiMaterials::UsageBudget::SUMMARY_MODEL,
-      request_count: 1, estimated_cost_micro_usd: AiMaterials::UsageBudget::SUMMARY_RESERVATION_MICRO_USD)
-
-    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "transcription", segment_id: segment.id }, as: :json
-    assert_response :accepted
-    assert analysis.ai_audio_analysis_usages.exists?(operation: "transcription", state: "reserved")
   ensure
     ENV[key] = previous
   end
@@ -569,8 +990,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
     segment = create_analysis_segment!
     job = segment.ai_audio_job
     root = @organization.drive_items.create!(name: "放送", owner_user: @actor, item_type: :directory)
@@ -615,9 +1035,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ "新得到着です。", "新得駅から発車します。" ], input.fetch(:items).pluck(:corrected)
     assert_equal "002_発車案内.mp3", input.fetch(:items).last.fetch(:filename)
     assert_equal "発車案内", input.fetch(:items).last.fetch(:proposed_filename)
-    plan = { folder_title: "../outside", items: [
-      { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" },
-      { id: second.id, title: nil, text: nil }
+    # A plan that does not cover every material cannot be applied (the
+    # worker always sends one); nothing changes.
+    plan = { folder_title: "新得", items: [
+      { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" }
     ] }
     save_plan = -> {
       connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
@@ -635,6 +1056,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     assert_equal "waiting", response.parsed_body.dig("data", "collection_review", "state")
 
+    plan[:items] << { id: second.id, title: nil, text: nil }
     plan[:folder_title] = "新得 駅放送"
     plan[:destination_id] = candidate.id
     save_plan.call
@@ -681,8 +1103,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(schema))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    @organization.ai_material_tenant_setting.update!(processing_options: {
+    configure_ai!(@organization, {
       "enabled" => true, "gemini" => true, "transcription" => "browser"
     })
     segment = create_analysis_segment!
@@ -710,9 +1131,22 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal({ segment.id => "新得です。" }, AiMaterials::CollectionReview.syntax_texts(job.id))
     assert_equal 1, job.status_json.dig(:collection_review, "syntax_count")
 
-    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内") ] }
+    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内",
+      model: "gemini-3.5-flash-lite") ] }
+    # A plan made for materials that changed since is stale: refused with 410.
+    changed = snapshot.merge("snapshot" => "changed")
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(changed.to_json)}, result=#{connection.quote(plan.to_json)}")
+    assert_raises(AiMaterials::CollectionReview::SourceChanged) { review.apply(job.id, token) }
+    status, _, body = AiMaterials::InternalApi.new.call(Rack::MockRequest.env_for("/internal/ai/v1/collections/#{job.id}/apply",
+      method: "POST", "HTTP_X_AI_LEASE" => token))
+    assert_equal [ 410, "source_changed" ], [ status, JSON.parse(body.join).fetch("error") ]
+
     connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(snapshot.to_json)}, result=#{connection.quote(plan.to_json)}")
     review.apply(job.id, token)
+    # The model that answered is recorded, on the analysis, the reservation and the audit.
+    assert_equal "gemini-3.5-flash-lite", analysis.reload.summary_model
+    assert_equal "gemini-3.5-flash-lite", analysis.ai_audio_analysis_usages.sole.model
+    assert_equal "gemini-3.5-flash-lite", AiAuditEvent.where(analysis_id: analysis.id, event: "completed", operation: "summary").last.details["model"]
 
     assert_equal "新得放送", job.output_folder.reload.name
     assert_equal "001-到着.mp3", segment.drive_item.reload.filename
@@ -734,9 +1168,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
         SELECT EXISTS (SELECT 1 FROM changed)
       $$;
     SQL
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    settings = @organization.ai_material_tenant_setting
-    settings.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" },
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" },
       summary_daily_requests: 1)
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -747,13 +1179,27 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     analysis.with_lock { AiMaterials::UsageBudget.new.reserve!(analysis, "summary").update!(state: "unknown") }
     connection.execute("INSERT INTO ai_audio_collection_reviews (audio_job_id, state) VALUES (#{job.id}, 'failed')")
 
+    # An allocation switched off refuses, and the review stays failed.
+    configure_ai!(@organization, summary_daily_requests: 0)
     post "#{@path}/#{job.id}/retry_collection_review"
     assert_response :too_many_requests
     assert_equal "failed", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
     assert_equal "failed", analysis.reload.summary_state
     assert_equal [ "unknown" ], analysis.ai_audio_analysis_usages.pluck(:state)
 
-    settings.update!(summary_daily_requests: 2)
+    # An allocation used up for today accepts the retry; the summary waits
+    # for the next UTC day without a reservation, and the review reserves it.
+    configure_ai!(@organization, summary_daily_requests: 1)
+    post "#{@path}/#{job.id}/retry_collection_review"
+    assert_response :accepted
+    assert_equal "waiting", connection.select_value("SELECT state FROM ai_audio_collection_reviews")
+    assert_equal [ "queued", "quota_waiting", Time.current.utc.beginning_of_day + 1.day ],
+      analysis.reload.slice(:summary_state, :error_code, :available_at).values
+    assert_equal [ "unknown" ], analysis.ai_audio_analysis_usages.pluck(:state)
+
+    connection.execute("UPDATE ai_audio_collection_reviews SET state = 'failed'")
+    analysis.update_columns(summary_state: "failed", error_code: "collection_review_failed", available_at: nil)
+    configure_ai!(@organization, summary_daily_requests: 2)
     before = analysis.updated_at
     post "#{@path}/#{job.id}/retry_collection_review"
     assert_response :accepted
@@ -771,8 +1217,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    @organization.ai_material_tenant_setting.update!(processing_options: { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
     segment = create_analysis_segment!
     job = segment.ai_audio_job
     job.update!(processing_options: { "gemini" => true, "transcription" => "browser" })
@@ -802,9 +1247,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     connection = ApplicationRecord.connection
     connection.execute(File.read(migration))
-    @membership.ai_material_membership_setting.update!(can_analyze: true)
-    tenant = @organization.ai_material_tenant_setting
-    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser", "gemini" => true })
     audio = create_audio!(organization: @organization)
     audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
     root = @organization.drive_items.create!(name: "保存先", owner_user: @actor, item_type: :directory)
@@ -841,11 +1284,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       "execution_mode" => "fast", "configured_mode" => "fast", "attempt" => "webgpu-turbo",
       "model" => "onnx-community/whisper-large-v3-turbo" }, audit.where(event: "failed").sole.details)
     assert_nil AiMaterials::WorkerJobs.new.claim
-    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad", "transcription" => "cloud" })
     new_token = SecureRandom.uuid
     post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
     assert_response :conflict
-    tenant.update!(processing_options: { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser" })
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad", "transcription" => "browser" })
     assert_no_difference "DriveItem.count" do
       post run_path, params: { transition: "resume", browser_lease: new_token, mode: "standard", model: "auto" }, as: :json
       assert_response :ok
@@ -905,7 +1348,104 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal folder_id, audio.reload.parent_id
   end
 
+  test "元音声の最大サイズはシステム共通設定で判定し、区間ファイルの上限とは分ける" do
+    AiSystemSetting.create!(max_source_bytes: 1.megabyte)
+    large = create_audio!(organization: @organization, content: wav(1.megabyte))
+    post @path, params: { source_ids: [ large.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :content_too_large
+    # 区間ファイルは内部の上限で判定し、元音声の設定に左右されない。
+    assert_equal large.absolute_storage_path.to_s, AiMaterials::AudioSource.segment_path!(large)
+
+    AiSystemSetting.current.update!(max_source_bytes: 2.megabytes)
+    post @path, params: { source_ids: [ large.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    AiSystemSetting.current.update!(max_source_bytes: 1.megabyte)
+    assert_nil AiMaterials::WorkerJobs.new.claim
+    assert_equal "source_unavailable", AiAudioJob.find(response.parsed_body.dig("data", 0, "id")).error_code
+  end
+
+  test "claim は音声処理の値と長さ・区間数の上限を Go に渡す" do
+    audio = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    options = AiMaterials::WorkerJobs.new.claim.fetch(:split_options)
+    assert_equal({ "bitrate_kbps" => 96, "minimum_silence_ms" => 500, "noise_db" => -35, "padding_ms" => 150,
+      "browser_transcription" => false, "maximum_duration_ms" => AiMaterials::Limits::MAX_SOURCE_DURATION_MS,
+      "maximum_segments" => AiMaterials::Limits::MAX_SEGMENTS }, options)
+
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "browser", "noise_db" => -40 })
+    second = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ second.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    options = AiMaterials::WorkerJobs.new.claim.fetch(:split_options)
+    assert_equal [ -40, true, AiMaterials::Limits::BROWSER_SEGMENT_MS ], options.values_at("noise_db", "browser_transcription", "maximum_segment_ms")
+  end
+
+  test "利用者の設定 API は入力の確認に使う上限を返す" do
+    AiSystemSetting.create!(max_source_bytes: 200.megabytes)
+    get "/api/v1/organizations/#{@organization.id}/audio_preferences"
+    assert_response :ok
+    limits = response.parsed_body.dig("data", "limits")
+    assert_equal 200.megabytes, limits.fetch("max_source_bytes")
+    assert_equal AiMaterials::Limits::MAX_SOURCES, limits.fetch("max_sources")
+    assert_equal AiMaterials::Limits::MAX_SEGMENTS, limits.fetch("max_segments")
+  end
+
+  test "長い音声の区間を分けて受け取り、失敗した分割は公開済みの区間の続きから再開する" do
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "cloud" })
+    audio = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    assert_equal [ 0, 0 ], lease.values_at(:published_segments, :published_until_ms)
+    job = AiAudioJob.find(lease[:id])
+    expires = job.lease_expires_at
+
+    travel 1.minute do
+      assert_equal 200, post_part(lease, "segments", [ [ 0, 1000 ], [ 2000, 3000 ] ], offset: 0).status
+    end
+    job.reload
+    assert_equal "running", job.state
+    assert_operator job.lease_expires_at, :>, expires
+    assert_equal [ 1, 2 ], job.ai_audio_segments.order(:position).pluck(:position)
+    assert_equal 0, AiAudioAnalysis.where(ai_audio_segment: job.ai_audio_segments).count, "解析は分割の完了後に予約する"
+    # 公開済みの数と合わない offset、前の区間と重なる区間、offset の無い従来の完了は受け付けない。
+    assert_equal 422, post_part(lease, "segments", [ [ 4000, 5000 ] ], offset: 1).status
+    assert_equal 422, post_part(lease, "segments", [ [ 2500, 5000 ] ], offset: 2).status
+    assert_equal 422, post_part(lease, "complete", [ [ 4000, 5000 ] ]).status
+
+    worker.fail(job_id: job.id, token: lease[:lease_token])
+    assert_equal 2, job.ai_audio_segments.count, "公開済みの区間は残す"
+    job.update!(state: "queued", error_code: nil)
+    lease = worker.claim
+    assert_equal [ 2, 3000 ], lease.values_at(:published_segments, :published_until_ms)
+    assert_equal 200, post_part(lease, "complete", [ [ 4000, 5000 ] ], offset: 2).status
+    job.reload
+    assert_equal "completed", job.state
+    assert_equal [ [ 1, 0 ], [ 2, 2000 ], [ 3, 4000 ] ], job.ai_audio_segments.order(:position).pluck(:position, :start_ms)
+    assert_equal %w[queued queued queued], job.ai_audio_segments.map { |segment| segment.ai_audio_analysis.transcription_state }
+    assert_equal 3, AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "split").sole.details.fetch("segment_count")
+  end
+
   private
+
+  def post_part(lease, action, intervals, offset: nil)
+    rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
+    internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
+    internal.header("X-AI-Lease", lease[:lease_token])
+    files = intervals.map do
+      mp3 = Tempfile.new([ "segment", ".mp3" ], binmode: true)
+      mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+      mp3.flush
+      Rack::Test::UploadedFile.new(mp3.path, "audio/mpeg")
+    end
+    body = { intervals: intervals.to_json, files: files }
+    body[:offset] = offset.to_s unless offset.nil?
+    internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
+    AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
+    internal.last_response
+  end
 
   def create_analysis_segment!
     original = create_audio!(organization: @organization)
@@ -927,8 +1467,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     file
   end
 
-  def wav
-    samples = "\0" * 160
+  def wav(bytes = 160)
+    samples = "\0" * bytes
     "RIFF" + [ 36 + samples.bytesize ].pack("V") + "WAVEfmt " +
       [ 16, 1, 1, 8000, 16000, 2, 16 ].pack("VvvVVvv") + "data" + [ samples.bytesize ].pack("V") + samples
   end

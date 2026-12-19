@@ -58,7 +58,6 @@ module ReleaseMigrationFixtures
 
   def self.seed_split(db)
     insert(db, "ai_material_tenant_settings", id: 1, organization_id: 1)
-    insert(db, "ai_material_membership_settings", id: 1, organization_membership_id: 1, enabled: true, can_upload: true, can_split: true)
     insert(db, "ai_audio_jobs", id: 1, organization_id: 1, organization_membership_id: 1,
       source_id: 2, output_folder_id: 1, submission_id: "913a01cb-a60f-4dd7-aa29-acf97685dc6a", state: "completed")
     insert(db, "ai_audio_segments", id: 1, ai_audio_job_id: 1, drive_item_id: 3, position: 1, start_ms: 0, end_ms: 1000)
@@ -72,7 +71,6 @@ module ReleaseMigrationFixtures
       SET cloud_audio_daily_ms = 120000, processing_options = '{"enabled": true, "transcription": "browser"}'
       WHERE id = 1
     SQL
-    db.exec("UPDATE ai_material_membership_settings SET can_analyze = true WHERE id = 1")
     insert(db, "ai_audio_analyses", id: 1, ai_audio_segment_id: 1,
       source_sha256: Digest::SHA256.hexdigest(FILES.fetch("main-verification-segment.txt")),
       transcription_state: "succeeded", transcription_method: "browser", transcription: "Existing transcription",

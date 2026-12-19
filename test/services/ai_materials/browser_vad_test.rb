@@ -31,4 +31,19 @@ class AiMaterials::BrowserVadTest < ActiveSupport::TestCase
       AiMaterials::BrowserVad.validate!(data, Struct.new(:file_hash).new("b" * 64))
     end
   end
+
+  test "accepts a 6-hour recording with 1,000 segments and refuses longer or more" do
+    source = Struct.new(:file_hash).new("a" * 64)
+    duration = AiMaterials::Limits::MAX_SOURCE_DURATION_MS
+    build = lambda do |count, length|
+      segments = Array.new(count) { |index| [ index * 20_000, index * 20_000 + 10_000 ] }
+      { "schema_version" => 1, "method" => "browser", "model" => "silero-vad-legacy", "duration_ms" => length,
+        "speech_ms" => count * 10_000, "segment_count" => count, "segments" => segments, "source_sha256" => "a" * 64 }
+    end
+
+    assert_equal 6.hours.in_milliseconds, duration
+    assert AiMaterials::BrowserVad.validate!(build.call(1_000, duration), source)
+    assert_raises(AiMaterials::BrowserVad::Invalid) { AiMaterials::BrowserVad.validate!(build.call(1_001, duration), source) }
+    assert_raises(AiMaterials::BrowserVad::Invalid) { AiMaterials::BrowserVad.validate!(build.call(1, duration + 1), source) }
+  end
 end

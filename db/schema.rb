@@ -10,11 +10,12 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
   create_table "ai_audio_analyses", force: :cascade do |t|
+    t.boolean "allocation_wait", default: false, null: false
     t.bigint "ai_audio_segment_id", null: false
     t.string "source_sha256", null: false
     t.string "transcription_state", default: "idle", null: false
@@ -34,6 +35,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
     t.jsonb "transcription_segments"
     t.datetime "transcribed_at"
     t.datetime "summarized_at"
+    t.datetime "available_at"
     t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
     t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
     t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
@@ -59,6 +61,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
     t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
     t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
     t.index [ "organization_id", "created_at" ], name: "idx_audio_analysis_usage_org_time"
+    t.index "organization_id, operation, COALESCE(admitted_at, created_at)", name: "idx_ai_usage_org_operation_accounting", where: "((state)::text = ANY ((ARRAY['reserved'::character varying, 'consumed'::character varying, 'unknown'::character varying])::text[]))"
     t.index [ "organization_membership_id", "created_at" ], name: "idx_audio_analysis_usage_membership_time"
     t.check_constraint "state::text = ANY (ARRAY['reserved'::character varying, 'consumed'::character varying, 'released'::character varying, 'unknown'::character varying]::text[])", name: "ai_audio_analysis_usages_state"
   end
@@ -79,6 +82,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
     t.jsonb "browser_vad"
     t.jsonb "processing_options"
     t.string "split_stage"
+    t.string "cloud_transcription_provider", default: "whisper", null: false
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -86,6 +90,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
     t.index [ "output_folder_id" ], name: "index_ai_audio_jobs_on_output_folder_id"
     t.index [ "source_id" ], name: "index_ai_audio_jobs_on_source_id"
     t.index [ "state", "id" ], name: "index_ai_audio_jobs_on_state_and_id"
+    t.check_constraint "cloud_transcription_provider::text = ANY (ARRAY['whisper'::character varying, 'gemini_transcribe'::character varying]::text[])", name: "ai_audio_jobs_cloud_transcription_provider"
     t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_jobs_state"
   end
 
@@ -103,6 +108,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
     t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
   end
 
+  create_table "ai_audio_transcription_batches", force: :cascade do |t|
+    t.boolean "allocation_wait", default: false, null: false
+    t.bigint "ai_audio_job_id", null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "available_at", null: false
+    t.datetime "claimed_at"
+    t.datetime "created_at", null: false
+    t.integer "duration_ms", null: false
+    t.datetime "lease_expires_at"
+    t.uuid "lease_token"
+    t.jsonb "parts", null: false
+    t.integer "position", null: false
+    t.bigint "quota_wait_ms", default: 0, null: false
+    t.datetime "quota_wait_started_at"
+    t.jsonb "results"
+    t.boolean "retryable", default: true, null: false
+    t.string "state", default: "queued", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "claimed_at" ], name: "idx_audio_transcription_batch_claimed_at"
+    t.index [ "ai_audio_job_id", "position" ], name: "idx_audio_transcription_batch_position", unique: true
+    t.index [ "state", "available_at" ], name: "idx_audio_transcription_batch_ready"
+    t.check_constraint '"position" > 0 AND duration_ms > 0 AND duration_ms < 3600000 AND attempts >= 0 AND quota_wait_ms >= 0', name: "ai_audio_transcription_batch_bounds"
+    t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'quota_waiting'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_transcription_batch_state"
+  end
+
   create_table "ai_audit_events", force: :cascade do |t|
     t.bigint "organization_id"
     t.bigint "actor_user_id"
@@ -117,28 +147,47 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
     t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
   end
 
-  create_table "ai_material_membership_settings", force: :cascade do |t|
-    t.boolean "can_analyze", default: false, null: false
-    t.boolean "can_split", default: false, null: false
-    t.boolean "can_upload", default: false, null: false
-    t.datetime "created_at", null: false
-    t.boolean "enabled", default: false, null: false
-    t.bigint "organization_membership_id", null: false
-    t.datetime "updated_at", null: false
-    t.index [ "organization_membership_id" ], name: "idx_ai_material_settings_membership", unique: true
-  end
-
   create_table "ai_material_tenant_settings", force: :cascade do |t|
-    t.boolean "analysis_paused", default: false, null: false
     t.jsonb "processing_options", default: {}, null: false
     t.datetime "created_at", null: false
     t.bigint "organization_id", null: false
     t.datetime "updated_at", null: false
+    t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
+  end
+
+  create_table "ai_system_settings", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.bigint "max_source_bytes", default: 157286400, null: false
+    t.boolean "singleton", default: true, null: false
+    t.datetime "updated_at", null: false
+    t.index [ "singleton" ], name: "index_ai_system_settings_on_singleton", unique: true
+    t.check_constraint "max_source_bytes >= 1048576 AND max_source_bytes <= 524288000", name: "ai_system_settings_max_source_bytes"
+    t.check_constraint "singleton", name: "ai_system_settings_singleton"
+  end
+
+  create_table "ai_usage_policies", force: :cascade do |t|
+    t.string "name", null: false
+    t.boolean "ai_enabled", null: false
+    t.string "transcription_method", null: false
+    t.boolean "cloud_correction", null: false
+    t.boolean "usage_limits_enabled", default: false, null: false
     t.bigint "cloud_audio_daily_ms"
     t.bigint "cloud_audio_monthly_ms"
     t.integer "summary_daily_requests"
     t.integer "summary_monthly_requests"
-    t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
+    t.boolean "default_policy", default: false, null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "default_policy" ], name: "index_ai_usage_policies_single_default", unique: true, where: "default_policy"
+    t.index [ "name" ], name: "index_ai_usage_policies_on_name", unique: true
+    t.check_constraint "cloud_audio_daily_ms IS NULL OR cloud_audio_daily_ms >= 0", name: "ai_usage_policies_cloud_audio_daily_ms_non_negative"
+    t.check_constraint "cloud_audio_monthly_ms IS NULL OR cloud_audio_monthly_ms >= 0", name: "ai_usage_policies_cloud_audio_monthly_ms_non_negative"
+    t.check_constraint "summary_daily_requests IS NULL OR summary_daily_requests >= 0", name: "ai_usage_policies_summary_daily_requests_non_negative"
+    t.check_constraint "summary_monthly_requests IS NULL OR summary_monthly_requests >= 0", name: "ai_usage_policies_summary_monthly_requests_non_negative"
+    t.check_constraint "transcription_method::text <> 'none'::text OR NOT cloud_correction", name: "ai_usage_policies_correction_needs_transcription"
+    t.check_constraint "transcription_method::text = ANY (ARRAY['browser'::character varying, 'whisper'::character varying, 'gemini'::character varying, 'none'::character varying]::text[])", name: "ai_usage_policies_transcription_method"
   end
 
   create_table "drive_item_access_logs", force: :cascade do |t|
@@ -338,6 +387,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
     t.text "description"
     t.string "name"
     t.datetime "updated_at", null: false
+    t.bigint "ai_usage_policy_id", null: false
+    t.index [ "ai_usage_policy_id" ], name: "index_organizations_on_ai_usage_policy_id"
   end
 
   create_table "system_events", force: :cascade do |t|
@@ -500,9 +551,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
   add_foreign_key "ai_audio_jobs", "organizations"
   add_foreign_key "ai_audio_segments", "ai_audio_jobs"
   add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audio_transcription_batches", "ai_audio_jobs"
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
-  add_foreign_key "ai_material_membership_settings", "organization_memberships"
   add_foreign_key "ai_material_tenant_settings", "organizations"
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify
@@ -528,6 +579,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_000000) do
   add_foreign_key "organization_invites", "users", column: "used_by_user_id"
   add_foreign_key "organization_memberships", "organizations"
   add_foreign_key "organization_memberships", "users"
+  add_foreign_key "organizations", "ai_usage_policies", on_delete: :restrict
   add_foreign_key "system_events", "organizations"
   add_foreign_key "system_events", "users", column: "related_user_id"
   add_foreign_key "upload_attempts", "drive_items"

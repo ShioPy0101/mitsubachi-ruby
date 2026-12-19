@@ -2,6 +2,7 @@ module AiMaterials
   class InternalApi
     MAX_OUTPUT_BYTES = 128.megabytes
     MAX_ANALYSIS_RESULT_BYTES = 8.megabytes
+    MAX_BULK_BYTES = 64.megabytes
 
     def call(env)
       request = Rack::Request.new(env)
@@ -12,11 +13,14 @@ module AiMaterials
       respond(404, error: "not_found")
     rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
       respond(409, error: "job_unavailable")
-    rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable
+    rescue CollectionReview::SourceChanged
+      respond(410, error: "source_changed")
+    rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable, BatchTranscription::Unavailable
       respond(409, error: "analysis_unavailable")
-    rescue UsageBudget::Limit
-      respond(429, error: "analysis_limit")
-    rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput, AnalysisWorker::InvalidResult, CollectionReview::InvalidOutput
+    rescue UsageBudget::Limit => error
+      # retry_at only when the allocation recovers; the worker then waits.
+      respond(429, { error: "analysis_limit", retry_at: error.recovers_at&.utc&.iso8601 }.compact)
+    rescue JSON::ParserError, Rack::BadRequest, WorkerJobs::InvalidOutput, AnalysisWorker::InvalidResult, CollectionReview::InvalidOutput, BatchTranscription::InvalidResult
       respond(422, error: "invalid_output")
     end
 
@@ -39,12 +43,16 @@ module AiMaterials
         return dispatch_analysis(request)
       end
 
+      if request.path_info.start_with?("/internal/ai/v1/transcription_batches/")
+        return dispatch_batch(request)
+      end
+
       worker = WorkerJobs.new
       if request.path_info == "/internal/ai/v1/audio_jobs/claim"
         return respond(200, data: worker.claim)
       end
 
-      path = %r{\A/internal/ai/v1/audio_jobs/([1-9][0-9]*)/(complete|fail|generating)\z}.match(request.path_info)
+      path = %r{\A/internal/ai/v1/audio_jobs/([1-9][0-9]*)/(segments|complete|fail|generating)\z}.match(request.path_info)
       return respond(404, error: "not_found") unless path
 
       token = request.get_header("HTTP_X_AI_LEASE")
@@ -58,9 +66,62 @@ module AiMaterials
         return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_OUTPUT_BYTES)
 
         form = request.POST
-        worker.complete(job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []))
+        part = { job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []) }
+        # 区間を何回かに分けて送る Go は、公開済みの区間の数を offset で送る。
+        offset = Integer(form["offset"], exception: false) if form.key?("offset")
+        raise WorkerJobs::InvalidOutput if form.key?("offset") && offset.nil?
+
+        if path[2] == "segments"
+          worker.append(**part, offset: offset)
+        else
+          worker.complete(**part, offset: offset)
+        end
       end
       respond(200, data: nil)
+    end
+
+    def dispatch_batch(request)
+      worker = BatchTranscription.new
+      return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/transcription_batches/claim"
+
+      bulk = %r{\A/internal/ai/v1/transcription_batches/(lease|permit|report)\z}.match(request.path_info)
+      if bulk
+        body = bulk_body(request)
+        data = case bulk[1]
+        when "lease" then worker.lease(limit: body["limit"], per_owner: body["per_owner"], order: body.fetch("order", "fair"))
+        when "permit" then worker.permit_all(body["batches"])
+        else worker.report_all(body["reports"])
+        end
+        return respond(200, data: data)
+      end
+
+      path = %r{\A/internal/ai/v1/transcription_batches/([1-9][0-9]*)/(permit|complete|fail)\z}.match(request.path_info)
+      return respond(404, error: "not_found") unless path
+
+      token = request.get_header("HTTP_X_AI_LEASE")
+      if path[2] == "permit"
+        worker.permit(path[1], token)
+      else
+        length = Integer(request.content_length, exception: false)
+        return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_ANALYSIS_RESULT_BYTES)
+
+        body = JSON.parse(request.body.read(MAX_ANALYSIS_RESULT_BYTES + 1))
+        raise BatchTranscription::InvalidResult unless body.is_a?(Hash)
+
+        path[2] == "complete" ? worker.complete(path[1], token, body) : worker.fail(path[1], token, body)
+      end
+      respond(200, data: nil)
+    end
+
+    # Bulk calls carry results of up to BatchTranscription::MAX_LEASE batches.
+    def bulk_body(request)
+      length = Integer(request.content_length, exception: false)
+      raise BatchTranscription::InvalidResult unless length&.between?(2, MAX_BULK_BYTES)
+
+      body = JSON.parse(request.body.read(MAX_BULK_BYTES + 1))
+      raise BatchTranscription::InvalidResult unless body.is_a?(Hash)
+
+      body
     end
 
     def dispatch_analysis(request)

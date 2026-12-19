@@ -1,0 +1,63 @@
+require "test_helper"
+
+class AiUsagePolicyTest < ActiveSupport::TestCase
+  test "new organizations get the default policy" do
+    organization = Organization.create!(name: "new")
+
+    assert_equal ai_usage_policies(:browser), organization.ai_usage_policy
+  end
+
+  test "an explicit policy is kept on create" do
+    organization = Organization.create!(name: "new", ai_usage_policy: ai_usage_policies(:whisper))
+
+    assert_equal ai_usage_policies(:whisper), organization.ai_usage_policy
+  end
+
+  test "maps the transcription method to the job snapshot" do
+    assert_equal({ "enabled" => true, "transcription" => "browser", "gemini" => true }, ai_usage_policies(:browser).processing_options)
+    assert_equal "cloud", ai_usage_policies(:whisper).processing_options["transcription"]
+    assert_equal "whisper", ai_usage_policies(:whisper).cloud_transcription_provider
+    assert_equal "cloud", ai_usage_policies(:gemini).processing_options["transcription"]
+    assert_equal "gemini_transcribe", ai_usage_policies(:gemini).cloud_transcription_provider
+    assert_equal({ "enabled" => false, "transcription" => "none", "gemini" => false }, ai_usage_policies(:disabled).processing_options)
+  end
+
+  test "limits apply only while enabled and are kept when disabled" do
+    policy = ai_usage_policies(:whisper)
+    policy.update!(summary_daily_requests: 5)
+    assert_nil policy.enforced_limits
+
+    policy.update!(usage_limits_enabled: true)
+    assert_equal 5, policy.enforced_limits.fetch("summary_daily_requests")
+    assert_nil policy.enforced_limits.fetch("summary_monthly_requests")
+
+    policy.update!(usage_limits_enabled: false)
+    assert_equal 5, policy.reload.summary_daily_requests
+  end
+
+  test "correction needs a transcription method" do
+    policy = AiUsagePolicy.new(name: "x", ai_enabled: true, transcription_method: "none", cloud_correction: true)
+
+    assert_not policy.valid?
+  end
+
+  test "rejects negative limits" do
+    policy = ai_usage_policies(:whisper)
+    policy.cloud_audio_daily_ms = -1
+
+    assert_not policy.valid?
+  end
+
+  test "make_default! moves the default" do
+    ai_usage_policies(:whisper).make_default!
+
+    assert_equal ai_usage_policies(:whisper), AiUsagePolicy.default!
+    assert_not ai_usage_policies(:browser).reload.default_policy
+  end
+
+  test "the default policy and policies in use cannot be destroyed" do
+    assert_not ai_usage_policies(:browser).destroy
+    assert_not ai_usage_policies(:disabled).destroy
+    assert ai_usage_policies(:gemini).destroy
+  end
+end
