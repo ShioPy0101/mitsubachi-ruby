@@ -1,0 +1,70 @@
+module AiMaterials
+  module TranscriptExport
+    class Invalid < StandardError; end
+    MAX_SELECTION = 1000
+    MAX_DURATION_MS = 12.hours.in_milliseconds.to_i
+    MAX_PADDING_MS = 30_000
+    TTL = 5.minutes
+    module_function
+
+    def issue!(query:, job:, user:, ids:, before_ms:, after_ms:)
+      raise Invalid unless ids.is_a?(Array) && ids.size.between?(1, MAX_SELECTION) && ids.all? { |id| id.is_a?(Integer) && id.positive? } && ids.uniq == ids
+      raise Invalid unless [ before_ms, after_ms ].all? { |ms| ms.is_a?(Integer) && ms.between?(0, MAX_PADDING_MS) }
+      raise Invalid unless query.source_verified?(job)
+
+      rows = query.leaders(job).where(id: ids).to_a
+      raise Invalid unless rows.size == ids.size
+      groups = query.groups(job, rows)
+      raise Invalid unless groups.all? { |group| group[:downloadable] }
+      duration = job.source_duration_ms
+      ranges = TranscriptSpans.merge_ranges(groups.flat_map { |group| group[:source_ranges] }.map do |start_ms, end_ms|
+        [ [ 0, start_ms - before_ms ].max, [ duration, end_ms + after_ms ].min ]
+      end)
+      total = ranges.sum { |start_ms, end_ms| end_ms - start_ms }
+      raise Invalid unless ranges.size.between?(1, MAX_SELECTION) && total.between?(1, MAX_DURATION_MS) && ranges.all? { |start_ms, end_ms| end_ms > start_ms }
+
+      token = SecureRandom.hex(32)
+      AiAudioExportRequest.where(expires_at: ..Time.current).delete_all
+      AiAudioExportRequest.create!(ai_audio_job: job, user: user, token_digest: digest(token), ranges: ranges,
+        selected_count: ids.size, expires_at: TTL.from_now)
+      { token: token, duration_ms: total }
+    end
+
+    def authorize!(query:, token:, user:)
+      request = lookup(token)
+      request.with_lock do
+        job = query.find_job(request.ai_audio_job_id)
+        raise Invalid unless request.user_id == user.id && request.expires_at.future? && request.authorized_at.nil? && query.source_verified?(job)
+        request.update!(authorized_at: Time.current)
+      end
+    end
+
+    def claim!(token)
+      request = lookup(token)
+      request.with_lock do
+        job = request.ai_audio_job
+        source = job.source
+        organization = job.organization
+        raise Invalid unless request.authorized_at && request.expires_at.future? && source.organization_id == organization.id &&
+          DriveItems::Query.new(organization: organization).find_deliverable(source.id) &&
+          AccessPolicy.new(user: request.user, organization: organization).enabled? &&
+          TranscriptQuery.new(organization: organization, source: source).source_verified?(job)
+
+        path = AudioSource.source_path!(source)
+        result = { source_path: path, ranges: request.ranges, selected_count: request.selected_count,
+          source_duration_ms: job.source_duration_ms, filename: source.name, job_id: job.id }
+        request.destroy!
+        result
+      end
+    end
+
+    def lookup(token)
+      raise Invalid unless token.is_a?(String) && token.match?(/\A[0-9a-f]{64}\z/)
+      AiAudioExportRequest.find_by!(token_digest: digest(token))
+    end
+
+    def digest(token)
+      Digest::SHA256.hexdigest(token)
+    end
+  end
+end

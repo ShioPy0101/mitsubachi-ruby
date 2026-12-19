@@ -123,6 +123,8 @@ Rails.application.routes.draw do
             get :audio_split_relations
             get :audio_transcripts
             get "audio_transcripts/:job_id/spans", action: :audio_transcript_spans
+            post "audio_transcripts/:job_id/exports", action: :create_audio_export
+            get "audio_exports/:token/download", action: :download_audio_export
             patch :move
             post :restore_preview
             post :restore
@@ -230,6 +232,8 @@ Rails.application.routes.draw do
             get :audio_split_relations
             get :audio_transcripts
             get "audio_transcripts/:job_id/spans", action: :audio_transcript_spans
+            post "audio_transcripts/:job_id/exports", action: :create_audio_export
+            get "audio_exports/:token/download", action: :download_audio_export
             patch :move
             post :restore_preview
             post :restore
