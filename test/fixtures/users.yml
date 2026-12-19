@@ -1,11 +1,13 @@
 one:
   organization: one
   email_digest: <%= EmailIdentities::Digest.call("test1@example.com") %>
+  email_ciphertext: <%= EmailIdentities::Encryption.encrypt("test1@example.com").to_json %>
   name: MyString
   display_name: User One
 
 two:
   organization: two
   email_digest: <%= EmailIdentities::Digest.call("test2@example.com") %>
+  email_ciphertext: <%= EmailIdentities::Encryption.encrypt("test2@example.com").to_json %>
   name: MyString
   display_name: User Two

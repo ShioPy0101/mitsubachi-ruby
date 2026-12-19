@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -281,6 +281,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
   end
 
   create_table "email_identity_keys", force: :cascade do |t|
+    t.text "encryption_check"
     t.string "fingerprint", null: false
   end
 
@@ -358,6 +359,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
     t.datetime "updated_at", null: false
     t.datetime "used_at"
     t.bigint "used_by_user_id"
+    t.text "email_ciphertext"
     t.index "lower((email)::text)", name: "index_organization_invites_on_lower_email"
     t.index [ "code" ], name: "index_organization_invites_on_code", unique: true
     t.index [ "email_digest" ], name: "index_organization_invites_on_email_digest"
@@ -530,6 +532,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
     t.integer "role", default: 0, null: false
     t.datetime "suspended_at"
     t.datetime "updated_at", null: false
+    t.text "email_ciphertext"
     t.index "lower((email)::text)", name: "index_users_on_lower_email_unique", unique: true
     t.index [ "email_digest" ], name: "index_users_on_email_digest", unique: true
     t.index [ "last_sign_in_at" ], name: "index_users_on_last_sign_in_at"

@@ -1,3 +1,4 @@
 primary:
   id: 1
   fingerprint: <%= EmailIdentities::Digest.fingerprint %>
+  encryption_check: <%= EmailIdentities::Encryption.encrypt(EmailIdentityKey::ENCRYPTION_CHECK_VALUE).to_json %>
