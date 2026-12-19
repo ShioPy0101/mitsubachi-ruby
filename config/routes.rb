@@ -121,6 +121,8 @@ Rails.application.routes.draw do
             get :stream
             get :ai_analysis
             get :audio_split_relations
+            get :audio_transcripts
+            get "audio_transcripts/:job_id/spans", action: :audio_transcript_spans
             patch :move
             post :restore_preview
             post :restore
@@ -226,6 +228,8 @@ Rails.application.routes.draw do
             get :stream
             get :ai_analysis
             get :audio_split_relations
+            get :audio_transcripts
+            get "audio_transcripts/:job_id/spans", action: :audio_transcript_spans
             patch :move
             post :restore_preview
             post :restore

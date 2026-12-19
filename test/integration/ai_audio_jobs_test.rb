@@ -33,6 +33,26 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 1000, 1500 ] ], second.source_ranges
   end
 
+  test "元音声の文字起こしをページ単位で閲覧し他組織のジョブを拒否する" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 1000)
+    segment.update!(drive_item: job.source)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+      transcription: "文章", transcription_segments: [ { "start" => 0.2, "end" => 0.7, "text" => "文章" } ])
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts"
+    get path
+    assert_response :ok
+    assert_equal job.id, response.parsed_body.fetch("data").sole.fetch("id")
+    get "#{path}/#{job.id}/spans"
+    assert_response :ok
+    assert_equal [ [ 200, 700 ] ], response.parsed_body.dig("data", "spans").sole.fetch("source_ranges")
+    get "#{path}/#{job.id + 1}/spans"
+    assert_response :not_found
+  end
+
   test "複数の既存素材を保存し直さず一括登録し、同じ送信IDでは重複させない" do
     audio = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
