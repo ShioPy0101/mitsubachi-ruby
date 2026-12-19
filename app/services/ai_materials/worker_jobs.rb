@@ -55,17 +55,17 @@ module AiMaterials
     # 長い音声の区間は、Go が何回かに分けて送る（計算資源とリクエストの大きさを抑えるための内部の分割）。
     # 区間の境界は元音声全体の発話検出で決まり、送る単位には左右されない。受け取るたびにリースを延ばす。
     # 公開した区間は、分割が失敗しても残り、再試行のときに続きから処理する。
-    def append(job_id:, token:, offset:, intervals:, files:)
+    def append(job_id:, token:, offset:, intervals:, files:, recognition: nil)
       raise InvalidOutput if intervals.empty?
 
-      publish(job_id, token, offset, intervals, files) do |job, folder|
+      publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
         job.update!(output_folder: folder, lease_expires_at: LEASE.from_now)
       end
     end
 
     # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
-    def complete(job_id:, token:, intervals:, files:, offset: nil)
-      publish(job_id, token, offset, intervals, files) do |job, folder|
+    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil)
+      publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
         segments = job.ai_audio_segments.order(:position).to_a
         if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
           segments.each { |segment| SegmentAnalyses.new.enqueue_organized_cloud!(segment, job) }
@@ -92,8 +92,9 @@ module AiMaterials
 
     private
 
-    def publish(job_id, token, offset, intervals, files)
+    def publish(job_id, token, offset, intervals, files, recognition)
       validate_files!(intervals, files)
+      recognition = validate_recognition!(intervals, recognition)
       published = []
       committed = false
       job = AiAudioJob.find(job_id)
@@ -103,9 +104,10 @@ module AiMaterials
         AudioSource.source_path!(source)
         start = validate_part!(job, offset, intervals)
         folder ||= create_output_folder!(job, source, destination) if intervals.any?
-        intervals.zip(files).each.with_index(start + 1) do |((start_ms, end_ms), file), position|
+        intervals.zip(files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
           segment = publish_segment!(job, folder, file, position, published)
-          job.ai_audio_segments.create!(drive_item: segment, position: position, start_ms: start_ms, end_ms: end_ms)
+          job.ai_audio_segments.create!(drive_item: segment, position: position, start_ms: start_ms, end_ms: end_ms,
+            recognition_ranges: ranges)
         end
         yield job, folder
       end
@@ -116,11 +118,13 @@ module AiMaterials
 
     # 音声処理の値はジョブ作成時のスナップショット、長さ・区間数の上限は Ruby の今の値。
     # browser_transcription は maximum_segment_ms を読まない古い Go のために残す。
+    # AI認識用の範囲は、それを文字起こしに使うジョブ（素材をまとめて送る文字起こし）にだけ求める。
     def split_options(job)
       options = ProcessingOptions::DEFAULTS.merge(job.processing_options || {})
       browser = options["transcription"] == "browser"
-      options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
+      split = options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
         .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser))
+      job.batch_transcription? ? split.merge(RecognitionRanges.split_options) : split
     end
 
     def create_output_folder!(job, source, destination)
@@ -166,6 +170,18 @@ module AiMaterials
           raise InvalidOutput
         end
       end
+    end
+
+    # 区間ごとの AI認識用の範囲。送られなかったときは区間の数だけ nil（素材全体を送る）。
+    def validate_recognition!(intervals, recognition)
+      return Array.new(intervals.length) if recognition.nil?
+      raise InvalidOutput unless recognition.is_a?(Array) && recognition.length == intervals.length
+
+      intervals.zip(recognition).map do |(start_ms, end_ms), ranges|
+        RecognitionRanges.validate!(ranges, end_ms - start_ms)
+      end
+    rescue RecognitionRanges::Invalid
+      raise InvalidOutput
     end
 
     # 公開済みの区間の続きであることを確かめ、最初の区間の位置（0 始まり）を返す。

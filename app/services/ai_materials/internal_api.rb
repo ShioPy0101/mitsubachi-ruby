@@ -67,6 +67,8 @@ module AiMaterials
 
         form = request.POST
         part = { job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []) }
+        # AI認識用の範囲（素材ごと）。送らない古い Go の区間は素材全体を送る。
+        part[:recognition] = JSON.parse(form["recognition"]) if form.key?("recognition")
         # 区間を何回かに分けて送る Go は、公開済みの区間の数を offset で送る。
         offset = Integer(form["offset"], exception: false) if form.key?("offset")
         raise WorkerJobs::InvalidOutput if form.key?("offset") && offset.nil?

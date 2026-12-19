@@ -4,8 +4,10 @@ module AiMaterials
     MAXIMUM_MS = 3_599_000
     PADDING_MS = 250
 
+    # 区間ごとに AI認識用の範囲（RecognitionRanges.for）を part にする。同じ区間の範囲は間を空けずに続け、
+    # 別の区間との間にだけ PADDING_MS を入れる。
     def self.build(segments, maximum_ms: MAXIMUM_MS)
-      pack(segments.map { |segment| [ segment.id, 0, segment.end_ms - segment.start_ms ] }, maximum_ms)
+      pack(segments.flat_map { |segment| RecognitionRanges.for(segment).map { |start_ms, end_ms| [ segment.id, start_ms, end_ms ] } }, maximum_ms)
     end
 
     def self.repack(parts, maximum_ms)
