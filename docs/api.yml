@@ -2781,7 +2781,8 @@ paths:
                     mode: { type: string, nullable: true, enum: [standard, fast, server, null] }
                     model: { type: string, nullable: true, enum: [auto, small, medium, large, null] }
                     routing: { type: boolean, description: Use destination_id as the root for automatic filing after full review. }
-                    naming_only: { type: boolean, description: "With scope full only and without destination_id or routing: do not split or re-encode the source; transcribe it in ranges and rename the source DriveItem (same id, folder and extension) after the full review." }
+                    naming_only: { type: boolean, description: "With scope full only and without destination_id or routing: do not split or re-encode the source; transcribe it in ranges and rename the source DriveItem (same id, folder and extension) after the full review unless keep_names." }
+                    keep_names: { type: boolean, description: "With scope full only: keep the names of the source, the generated materials and their folder after the full review. Omitted means the review renames them." }
                 browser_lease: { type: string, format: uuid }
                 start_paused: { type: boolean, description: Register browser work in the interrupted state. }
                 browser_vad:

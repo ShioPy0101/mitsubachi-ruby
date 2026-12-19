@@ -173,7 +173,7 @@ module AiMaterials
           analysis = data.fetch(:analyses).fetch(segment.id)
           save_organized_analysis!(analysis, edit) if job.two_stage_collection?
           TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"])
-          title = clean_name(edit.fetch("title", nil))
+          title = job.keep_names? ? nil : clean_name(edit.fetch("title", nil))
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
           item.update!(name: format("%03d-%s", segment.position, title))
@@ -183,7 +183,7 @@ module AiMaterials
         source = data.fetch(:source)
         output = data.fetch(:folder)
         previous_folder = [ output.name, output.parent_id ]
-        folder_title = clean_name(plan.fetch("folder_title"))
+        folder_title = job.keep_names? ? nil : clean_name(plan.fetch("folder_title"))
         name = folder_title || output.name
         parent = output.parent_id
         selected = plan["destination_id"]
@@ -211,7 +211,8 @@ module AiMaterials
           audio_job_id: job.id, event: "completed", operation: "collection_review",
           details: { source_id: source.id, output_folder_id: output.id, segment_count: edits.size,
             corrected_count: corrected_count, renamed_count: renamed_count,
-            folder_renamed: output.name != previous_folder[0], folder_moved: output.parent_id != previous_folder[1] }
+            folder_renamed: output.name != previous_folder[0], folder_moved: output.parent_id != previous_folder[1],
+            **(job.keep_names? ? { keep_names: true } : {}) }
         )
       end
     rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, KeyError, TypeError
@@ -311,7 +312,7 @@ module AiMaterials
       end
       source = data.fetch(:source)
       previous = source.name
-      title = clean_name(plan.fetch("folder_title"))
+      title = job.keep_names? ? nil : clean_name(plan.fetch("folder_title"))
       if title && title != source.name
         siblings = job.organization.drive_items.active.where(parent_id: source.parent_id, extension: source.extension).where.not(id: source.id)
         source.update!(name: available_folder_name(siblings, title))
@@ -327,7 +328,7 @@ module AiMaterials
         organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
         audio_job_id: job.id, event: "completed", operation: "collection_review",
         details: { source_id: source.id, naming_only: true, segment_count: edits.size, corrected_count: corrected_count,
-          source_renamed: source.name != previous }
+          source_renamed: source.name != previous, **(job.keep_names? ? { keep_names: true } : {}) }
       )
     end
 
