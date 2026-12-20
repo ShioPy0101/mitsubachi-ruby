@@ -125,10 +125,15 @@ module AiMaterials
         # the Gateway used from its pool, which is what is kept.
         model = fields[(operation == "summary" ? :summary_model : :transcription_model)]
         usage.update!(state: "consumed", model: model)
+        # 文字起こしは区間・AI認識用の範囲の長さと、実際に送った長さ・処理時間も残す。
+        lengths = operation == "transcription" ? AudioMetrics.segment(analysis.ai_audio_segment).merge(AudioMetrics.sent(result)) : {}
         AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
-          filename_changed: renamed, **provider_post_metadata(result))
-        SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
+          filename_changed: renamed, **lengths, **provider_post_metadata(result))
+        if operation == "transcription"
+          SegmentAnalyses.new.enqueue_requested_summary!(analysis)
+          AudioMetrics.transcription_finished!(analysis.ai_audio_segment.ai_audio_job)
+        end
       end
     end
 
@@ -138,8 +143,10 @@ module AiMaterials
           defer_for_quota!(analysis, operation, retry_at, allocation: failure["failure_source"] == "mitsubachi",
             **failure_metadata(failure), **provider_post_metadata(failure))
         else
+          sent = operation == "transcription" ? AudioMetrics.sent(failure).slice(:sent_audio_ms) : {}
           finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
-            **failure_metadata(failure), **provider_post_metadata(failure))
+            **failure_metadata(failure), **sent, **provider_post_metadata(failure))
+          AudioMetrics.transcription_finished!(analysis.ai_audio_segment.ai_audio_job) if operation == "transcription"
         end
       end
     end

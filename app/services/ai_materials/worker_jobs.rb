@@ -64,7 +64,7 @@ module AiMaterials
     end
 
     # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
-    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil)
+    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {})
       publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
         segments = job.ai_audio_segments.order(:position).to_a
         if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
@@ -75,8 +75,10 @@ module AiMaterials
         if segments.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
           BrowserRun.transition(job, "handoff", run.fetch("lease_token"))
         end
+        details = { segment_count: segments.size, **AudioMetrics.split(job, metrics) }
         AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
-          audio_job_id: job.id, event: "completed", operation: "split", details: { segment_count: segments.size })
+          audio_job_id: job.id, event: "completed", operation: "split", details: details)
+        Rails.logger.info({ event: "audio_split.completed", organization_id: job.organization_id, audio_job_id: job.id, **details }.to_json)
       end
     end
 
