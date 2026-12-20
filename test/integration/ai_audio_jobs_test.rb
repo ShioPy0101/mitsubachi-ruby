@@ -1476,12 +1476,29 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
   end
 
-  test "範囲を使わないジョブの分割には AI認識用の値を渡さない" do
+  test "端末で文字起こしするジョブの分割には AI認識用の値を渡さない" do
+    create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "browser"))
+    post @path, params: { source_ids: [ DriveItem.order(:id).last.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    refute AiMaterials::WorkerJobs.new.claim.fetch(:split_options).key?("recognition_before_ms")
+  end
+
+  test "Whisper の文字起こしも AI認識用の範囲だけを送り、利用量もその長さで見積もる" do
     create_audio!(organization: @organization)
     configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
       provider: "whisper")
     post @path, params: { source_ids: [ DriveItem.order(:id).last.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
-    refute AiMaterials::WorkerJobs.new.claim.fetch(:split_options).key?("recognition_before_ms")
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal [ 150, 250 ], lease.fetch(:split_options).values_at("recognition_before_ms", "recognition_after_ms")
+    response = post_part(lease, "complete", [ [ 0, 1000 ], [ 1500, 2000 ] ], recognition: [ [ [ 100, 300 ], [ 600, 900 ] ], nil ].compact)
+    assert_equal 422, response.status, "範囲は区間ごとに必要"
+    response = post_part(lease, "complete", [ [ 0, 1000 ], [ 1500, 2000 ] ], recognition: [ [ [ 100, 300 ], [ 600, 900 ] ], [ [ 0, 500 ] ] ])
+    assert_equal 200, response.status, response.body
+
+    claims = 2.times.map { AiMaterials::AnalysisWorker.new.claim }
+    assert_equal [ [ [ 100, 300 ], [ 600, 900 ] ], [ [ 0, 500 ] ] ], claims.map { |claim| claim[:recognition_ranges] }
+    analysis = AiAudioAnalysis.find(claims.first[:id])
+    assert_equal AiMaterials::UsageMeasure.whisper(500), AiMaterials::UsageBudget.new.send(:estimate, analysis, "transcription")
   end
 
   test "命名のみは元ファイルを分割・移動せず、範囲ごとに文字起こしして元ファイルだけを改名する" do
@@ -1615,13 +1632,15 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       settings: { scope: "full", mode: "server", model: "auto", naming_only: true } }, as: :json
     assert_response :accepted
     lease = AiMaterials::WorkerJobs.new.claim
-    refute lease.fetch(:split_options).key?("recognition_before_ms")
+    assert lease.fetch(:split_options).key?("recognition_before_ms")
     response = post_part(lease, "complete", [ [ 0, 900 ], [ 1200, 2000 ] ], files: false)
     assert_equal 200, response.status, response.body
 
     claims = 2.times.map { AiMaterials::AnalysisWorker.new.claim }
     assert_equal [ [ source.absolute_storage_path.to_s, 900, 0 ], [ source.absolute_storage_path.to_s, 800, 1200 ] ],
       claims.map { |claim| claim.values_at(:source_path, :duration_ms, :source_start_ms) }
+    # 範囲を送らない Go（旧版）からの区間は、区間全体を読む。
+    assert claims.none? { |claim| claim.key?(:recognition_ranges) }
   end
 
   private
