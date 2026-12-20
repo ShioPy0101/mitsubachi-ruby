@@ -15,6 +15,127 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @saved_paths.each { |path| FileUtils.rm_f(path) }
   end
 
+  test "文章区間を件数やバイト数で切り詰めず、補正で結合しても元区間を保持する" do
+    segment = create_analysis_segment!
+    segment.update!(end_ms: 400_000)
+    texts = Array.new(300) { |i| "文章#{i}#{'あ' * 50}" }
+    timestamps = texts.each_with_index.map { |text, i| { "start" => i, "end" => i + 0.5, "text" => text } }
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription: texts.join, transcription_segments: timestamps)
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    assert_equal 300, analysis.ai_audio_transcript_spans.count
+    assert analysis.reload.timed_spans_complete
+    corrected = texts.join.sub(texts[0] + texts[1], "統合した文章")
+    AiMaterials::TranscriptSpans.correct!(analysis, corrected)
+    first, second = analysis.ai_audio_transcript_spans.order(:position).first(2)
+    assert_equal first.position, second.group_position
+    assert_equal "統合した文章", first.corrected_text
+    assert_equal [ [ 0, 500 ] ], first.source_ranges
+    assert_equal [ [ 1000, 1500 ] ], second.source_ranges
+  end
+
+  test "全体補正の文の区切りで元区間を結合し、時刻と原文を変えない" do
+    segment = create_analysis_segment!
+    segment.update!(end_ms: 10_000)
+    texts = %w[今日は 晴れです。 明日は 雨です。]
+    timestamps = texts.each_with_index.map { |text, i| { "start" => i, "end" => i + 0.5, "text" => text } }
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription: texts.join, transcription_segments: timestamps)
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    before = analysis.ai_audio_transcript_spans.order(:position).pluck(:start_ms, :end_ms, :raw_text, :source_ranges)
+
+    AiMaterials::TranscriptSpans.correct!(analysis, nil, breaks: [ 3 ])
+    spans = analysis.ai_audio_transcript_spans.order(:position).to_a
+    assert_equal before, spans.map { |span| [ span.start_ms, span.end_ms, span.raw_text, span.source_ranges ] }
+    assert_equal [ 1, 1, 3, 3 ], spans.map(&:group_position)
+    assert_equal [ "今日は晴れです。", nil, "明日は雨です。", nil ], spans.map(&:corrected_text)
+
+    # 範囲外・降順の区切りは使わない。
+    AiMaterials::TranscriptSpans.correct!(analysis, nil, breaks: [ 3, 2 ])
+    assert_equal [ 1, 1, 3, 3 ], analysis.ai_audio_transcript_spans.order(:position).pluck(:group_position)
+    AiMaterials::TranscriptSpans.correct!(analysis, texts.join.sub("晴れ", "快晴"), breaks: [ 2 ])
+    spans = analysis.ai_audio_transcript_spans.order(:position).to_a
+    assert_equal [ 1, 2, 2, 2 ], spans.map(&:group_position)
+    assert_equal [ "今日は", "快晴です。明日は雨です。" ], spans.filter_map(&:corrected_text)
+  end
+
+  test "元音声の文字起こしをページ単位で閲覧し他組織のジョブを拒否する" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 1000)
+    segment.update!(drive_item: job.source)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+      transcription: "文章", transcription_segments: [ { "start" => 0.2, "end" => 0.7, "text" => "文章" } ])
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts"
+    get path
+    assert_response :ok
+    assert_equal job.id, response.parsed_body.fetch("data").sole.fetch("id")
+    get "#{path}/#{job.id}/spans"
+    assert_response :ok
+    assert_equal [ [ 200, 700 ] ], response.parsed_body.dig("data", "spans").sole.fetch("source_ranges")
+    get "#{path}/#{job.id + 1}/spans"
+    assert_response :not_found
+  end
+
+  test "長時間録音の素材・文章区間と全文を取得し、補正のある範囲だけに表示を限定しない" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 2_793_142)
+    segment.update!(drive_item: job.source, start_ms: 150_000, end_ms: 160_000)
+    positions = [ 150_000, 1_400_000, 2_715_000 ]
+    positions.each_with_index do |start, index|
+      item = index.zero? ? segment : job.ai_audio_segments.create!(drive_item: job.source, position: index + 1, start_ms: start, end_ms: start + 10_000)
+      analysis = item.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded", summary_state: "succeeded",
+        transcription: "お客様はご注意ください。次は終点です。", summary: { "summary" => "注意と終点の案内" },
+        transcription_segments: [ { "start" => 0.1, "end" => 0.3, "text" => "お客様" }, { "start" => 0.3, "end" => 0.4, "text" => "は" },
+          { "start" => 0.5, "end" => 2.0, "text" => "ご注意ください。" }, { "start" => 3.5, "end" => 5.0, "text" => "次は終点です。" } ])
+      AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    end
+    query = AiMaterials::TranscriptQuery.new(organization: @organization, source: job.source)
+    data = query.materials_page(job, 1)
+    assert_equal positions, data.fetch(:materials).pluck(:start_ms)
+    assert_equal 3, data.fetch(:transcription).scan("お客様はご注意ください。").size
+    data.fetch(:materials).each do |material|
+      assert_equal [ "お客様はご注意ください。", "次は終点です。" ], material.fetch(:sentences).pluck(:text)
+      assert_equal material[:start_ms] + 100, material[:sentences].first[:start_ms]
+      assert_equal "注意と終点の案内", material[:summary]
+    end
+    chosen = data.fetch(:materials).last
+    token = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: @actor, ids: [ chosen[:id] ], selection: "materials", before_ms: 0, after_ms: 0).fetch(:token)
+    AiMaterials::TranscriptExport.authorize!(query: query, token: token, user: @actor)
+    assert_equal [ [ 2_715_000, 2_725_000 ] ], AiMaterials::TranscriptExport.claim!(token).fetch(:ranges)
+  end
+
+  test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 5000)
+    segment.update!(drive_item: job.source, end_ms: 5000)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded", transcription: "一二",
+      transcription_segments: [ { "start" => 0.2, "end" => 1.0, "text" => "一" }, { "start" => 2.0, "end" => 4.9, "text" => "二" } ])
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}"
+    ids = analysis.ai_audio_transcript_spans.order(:position).ids
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: ids }, as: :json
+    assert_response :created
+    result = response.parsed_body.fetch("data")
+    assert_equal 5000, result.fetch("duration_ms")
+    token = result.fetch("token")
+    assert_raises(AiMaterials::TranscriptExport::Invalid) { AiMaterials::TranscriptExport.claim!(token) }
+    get "#{path}/audio_exports/#{token}/download"
+    assert_response :ok
+    assert_equal "/internal/audio-exports/#{token}", response.headers["X-Accel-Redirect"]
+    assert_no_difference "DriveItem.count" do
+      manifest = AiMaterials::TranscriptExport.claim!(token)
+      assert_equal [ [ 0, 5000 ] ], manifest.fetch(:ranges)
+    end
+    assert_raises(ActiveRecord::RecordNotFound) { AiMaterials::TranscriptExport.claim!(token) }
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: [ -1 ] }, as: :json
+    assert_response :unprocessable_entity
+  end
+
   test "複数の既存素材を保存し直さず一括登録し、同じ送信IDでは重複させない" do
     audio = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
@@ -982,6 +1103,41 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     ENV[key] = previous
   end
 
+  test "名前の維持を指定した素材分割は、補正文を保存し振り分けても素材とフォルダの名前を変えない" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    root = @organization.drive_items.create!(name: "放送", owner_user: @actor, item_type: :directory)
+    candidate = @organization.drive_items.create!(name: "到着案内", parent: root, owner_user: @actor, item_type: :directory)
+    job.output_folder.update!(parent: root)
+    job.update!(destination: root, processing_options: { "gemini" => true, "transcription" => "browser", "routing" => true, "keep_names" => true })
+    folder_name = job.output_folder.name
+    segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "新徳到着です。",
+      summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内" })
+    AiMaterials::CollectionReview.enqueue(job)
+    token = "c" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    input = review.input(job.id, token)
+    plan = { folder_title: "新得 駅放送", destination_id: candidate.id,
+      items: [ { id: segment.id, title: "まもなく到着", text: "まもなく新得に到着します。" } ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
+    review.apply(job.id, token)
+
+    assert_equal "segment_001", segment.drive_item.reload.name
+    assert_equal [ folder_name, candidate.id ], job.output_folder.reload.values_at(:name, :parent_id)
+    audit = AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole
+    assert_equal [ 0, false, true, true ], audit.details.values_at("renamed_count", "folder_renamed", "folder_moved", "keep_names")
+  end
+
   test "全体補正を音声の再生成なしで反映し、失敗時は既存の名前と文章を保つ" do
     migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
       Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
@@ -1241,8 +1397,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "指定フォルダと処理範囲を記録し、ブラウザ処理を明示的に再開する" do
-    migrations = Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations")
-    migration = migrations.join("0002_browser_audio_runs.sql")
+    schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))
+    migration = Pathname.new(schema).dirname.join("0002_browser_audio_runs.sql")
     skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
 
     connection = ApplicationRecord.connection
@@ -1463,6 +1619,61 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 0.3, 0.7 ], [ 2.6, 3.0 ] ], analysis.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
   end
 
+  test "音声長と削減率・処理時間を、ファイル・送信バッチ・ジョブの単位で監査ログに残す" do
+    source = create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    lease = AiMaterials::WorkerJobs.new.claim
+    response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ], recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ],
+      metrics: { source_duration_ms: 10_000, detection: "silence", detect_ms: 40, encode_ms: 60,
+        compression: { stages: %w[pauses stationary], input_ms: 4000, pauses_removed_ms: 800, stationary_removed_ms: 400, analysis_ms: 25 } })
+    assert_equal 200, response.status, response.body
+
+    # ファイル単位：元 10 秒 → 素材 5 秒（2 区間）→ AI認識用 2.8 秒（3 範囲）。
+    # AI認識用は、発話検出で 4 秒 → 間の圧縮で 3.2 秒 → 定常区間の圧縮で 2.8 秒。
+    split = AiAuditEvent.find_by!(audio_job_id: lease[:id], operation: "split", event: "completed").details
+    assert_equal({ "material_kind" => "files", "source_duration_ms" => 10_000, "material_count" => 2, "material_ms" => 5000,
+      "recognition_count" => 3, "recognition_ms" => 2800, "source_to_material_reduction_percent" => 50.0,
+      "material_to_recognition_reduction_percent" => 44.0, "total_reduction_percent" => 72.0, "detection" => "silence",
+      "detect_ms" => 40, "encode_ms" => 60, "preprocessing_ms" => 125,
+      "compression_stages" => %w[pauses stationary], "vad_recognition_ms" => 4000, "vad_removed_ms" => 1000,
+      "vad_reduction_percent" => 20.0, "pauses_removed_ms" => 800, "pauses_reduction_percent" => 20.0,
+      "stationary_removed_ms" => 400, "stationary_reduction_percent" => 12.5, "analysis_ms" => 25 }, split.except("segment_count"))
+
+    # 送信バッチ：1 回目は提供元の障害で再試行、2 回目で完了。複数バッチを結合した要求（全体 3.3 秒）。
+    scheduler = AiMaterials::BatchTranscription.new
+    batch = scheduler.claim
+    scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
+    scheduler.fail(batch.fetch(:id), batch.fetch(:lease_token), { "reason" => "provider_unavailable", "retryable" => true,
+      "retry_at" => 1.second.from_now.iso8601, "sent_audio_ms" => 3050, "request_audio_ms" => 3300, "render_ms" => 5,
+      "transcribe_ms" => 900, "dispatch_id" => SecureRandom.uuid })
+    AiAudioTranscriptionBatch.find(batch.fetch(:id)).update!(available_at: 1.second.ago)
+    batch = scheduler.claim
+    scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
+    parts = batch.fetch(:parts).map do |part|
+      part.slice("segment_id", "source_start_ms").merge("text" => "次は", "silence" => false,
+        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "次は" } ])
+    end
+    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1,
+      "sent_audio_ms" => 3050, "request_audio_ms" => 3050, "render_ms" => 7, "transcribe_ms" => 800 })
+
+    retried, completed = AiAuditEvent.where(audio_job_id: lease[:id], operation: "transcription", event: %w[retry_scheduled completed])
+      .order(:id).map(&:details)
+    assert_equal [ 3050, 3, 5000, 2800, 250, 3050, 3300 ],
+      retried.values_at("audio_ms", "part_count", "material_ms", "recognition_ms", "gap_ms", "sent_audio_ms", "request_audio_ms")
+    assert_equal [ 3050, 3050, 800 ], completed.values_at("sent_audio_ms", "request_audio_ms", "transcribe_ms")
+
+    # ジョブ単位：処理対象は 2.8 秒、実際に送ったのは再試行を含めて 6.1 秒。
+    summary = AiAuditEvent.find_by!(audio_job_id: lease[:id], event: "audio_metrics").details
+    assert_equal [ "gemini_transcribe", "files", 10_000, 5000, 2800, 250, 6100, 2, 217.9, 12, 1700, 72.0, 2 ],
+      summary.values_at("transcription_method", "material_kind", "source_duration_ms", "material_ms", "logical_input_ms", "gap_ms",
+        "sent_audio_ms", "send_attempts", "sent_to_logical_ratio_percent", "transcription_prepare_ms", "transcribe_ms",
+        "total_reduction_percent", "succeeded_count")
+    assert_equal [ %w[pauses stationary], 800, 400, 125 ],
+      summary.values_at("compression_stages", "pauses_removed_ms", "stationary_removed_ms", "preprocessing_ms")
+  end
+
   test "AI認識用の範囲が区間と合わなければ区間を公開しない" do
     create_audio!(organization: @organization)
     configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
@@ -1476,29 +1687,356 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
   end
 
-  test "範囲を使わないジョブの分割には AI認識用の値を渡さない" do
+  test "端末で文字起こしするジョブの分割には AI認識用の値を渡さない" do
     create_audio!(organization: @organization)
-    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
-      provider: "whisper")
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "browser"))
     post @path, params: { source_ids: [ DriveItem.order(:id).last.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
     refute AiMaterials::WorkerJobs.new.claim.fetch(:split_options).key?("recognition_before_ms")
   end
 
+  test "Whisper の文字起こしも AI認識用の範囲だけを送り、利用量もその長さで見積もる" do
+    create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "whisper")
+    post @path, params: { source_ids: [ DriveItem.order(:id).last.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal [ 150, 250 ], lease.fetch(:split_options).values_at("recognition_before_ms", "recognition_after_ms")
+    response = post_part(lease, "complete", [ [ 0, 1000 ], [ 1500, 2000 ] ], recognition: [ [ [ 100, 300 ], [ 600, 900 ] ], nil ].compact)
+    assert_equal 422, response.status, "範囲は区間ごとに必要"
+    response = post_part(lease, "complete", [ [ 0, 1000 ], [ 1500, 2000 ] ], recognition: [ [ [ 100, 300 ], [ 600, 900 ] ], [ [ 0, 500 ] ] ])
+    assert_equal 200, response.status, response.body
+
+    claims = 2.times.map { AiMaterials::AnalysisWorker.new.claim }
+    assert_equal [ [ [ 100, 300 ], [ 600, 900 ] ], [ [ 0, 500 ] ] ], claims.map { |claim| claim[:recognition_ranges] }
+    analysis = AiAudioAnalysis.find(claims.first[:id])
+    assert_equal AiMaterials::UsageMeasure.whisper(500), AiMaterials::UsageBudget.new.send(:estimate, analysis, "transcription")
+  end
+
+  test "現在のフォルダに分割した素材と元ファイルをAI命名し、既存ファイルとの衝突を回避する" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    source = job.source
+    parent = @organization.drive_items.create!(name: "現在のフォルダ", owner_user: @actor, item_type: :directory)
+    source.update!(parent: parent)
+    segment.drive_item.update!(parent: parent)
+    job.update!(destination: parent, output_folder: nil, processing_options: { "gemini" => true, "transcription" => "browser", "folder_mode" => "none" })
+    conflicts = [ [ "録音タイトル", "wav" ], [ "001-素材タイトル", "mp3" ] ].map do |name, extension|
+      @organization.drive_items.create!(name: name, extension: extension, parent: parent, owner_user: @actor,
+        item_type: :file, storage_key: "#{SecureRandom.uuid}.#{extension}")
+    end
+    segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "到着です。", summary_state: "succeeded",
+      summary: { corrected_transcription: "到着です。" })
+    AiMaterials::CollectionReview.enqueue(job)
+    token = "b" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    input = review.input(job.id, token)
+    plan = { folder_title: "録音タイトル", items: [ { id: segment.id, title: "素材タイトル", text: "到着です。" } ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
+    original = source.attributes.slice("id", "parent_id", "extension", "storage_key", "file_hash")
+    assert_no_difference "DriveItem.count" do
+      review.apply(job.id, token)
+      assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
+    end
+    assert_equal "録音タイトル (1)", source.reload.name
+    assert_equal "001-素材タイトル (1)", segment.drive_item.reload.name
+    assert_equal [ "録音タイトル", "001-素材タイトル" ], conflicts.map { |item| item.reload.name }
+    assert_equal parent.id, segment.drive_item.parent_id
+    assert_equal original, source.attributes.slice(*original.keys)
+    assert_equal wav, source.absolute_storage_path.binread
+  end
+
+  test "明示保存形式の分割素材は元ファイルの横に作り、再試行時は続きから生成する" do
+    destination = @organization.drive_items.create!(name: "録音先", owner_user: @actor, item_type: :directory)
+    source = create_audio!(organization: @organization)
+    source.update!(parent: destination, name: "録音")
+    original = source.attributes.slice("id", "name", "parent_id", "storage_key", "file_hash")
+    settings = { scope: "split", mode: nil, model: nil, folder_mode: "none" }
+    post @path, params: { source_ids: [ source.id ], destination_id: destination.id, submission_id: SecureRandom.uuid, organize: true, settings: settings }, as: :json
+    assert_response :accepted
+    job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+    assert_nil job.output_folder_id
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    assert_equal 200, post_part(lease, "segments", [ [ 0, 1000 ] ], offset: 0).status
+    worker.fail(job_id: job.id, token: lease[:lease_token])
+    job.reload.update!(state: "queued", error_code: nil)
+    lease = worker.claim
+    assert_equal 1, lease[:published_segments]
+    assert_equal 200, post_part(lease, "complete", [ [ 1000, 2000 ] ], offset: 1).status
+    assert_equal [ destination.id, destination.id ], job.ai_audio_segments.map { |segment| segment.drive_item.parent_id }
+    assert_nil job.reload.output_folder_id
+    assert_equal original, source.reload.attributes.slice(*original.keys)
+    assert_equal wav, source.absolute_storage_path.binread
+  end
+
+  test "フォルダだけの操作は元ファイルごとに独立し、同じ送信IDで重複作成しない" do
+    parent = @organization.drive_items.create!(name: "録音先", owner_user: @actor, item_type: :directory)
+    sources = Array.new(2) { create_audio!(organization: @organization) }
+    sources.each_with_index { |source, index| source.update!(name: "録音#{index}", parent: parent) }
+    existing = @organization.drive_items.create!(name: "録音0", parent: parent, owner_user: @actor, item_type: :directory)
+    params = { source_ids: sources.map(&:id), destination_id: parent.id, submission_id: SecureRandom.uuid, organize: true,
+      settings: { scope: "split", mode: nil, model: nil, naming_only: true, folder_mode: "original" } }
+    assert_difference "DriveItem.count", 2 do
+      post @path, params: params, as: :json
+      assert_response :accepted
+    end
+    jobs = AiAudioJob.where(id: response.parsed_body.fetch("data").pluck("id")).order(:source_id).to_a
+    assert jobs.all?(&:state_completed?)
+    assert_equal 2, jobs.map(&:output_folder_id).uniq.size
+    assert_not_equal existing.id, jobs.first.output_folder_id
+    assert_not_equal existing.name, jobs.first.output_folder.name
+    jobs.zip(sources).each do |job, source|
+      assert_equal job.output_folder_id, source.reload.parent_id
+      assert_equal parent.id, job.output_folder.parent_id
+      assert_equal 0, job.ai_audio_segments.count
+      assert_equal wav, source.absolute_storage_path.binread
+    end
+    assert_no_difference [ "DriveItem.count", "AiAudioJob.count" ] do
+      post @path, params: params, as: :json
+      assert_response :accepted
+    end
+  end
+
+  test "命名のみは元ファイルを分割・移動せず、範囲ごとに文字起こしして元ファイルだけを改名する" do
+    naming_only_review(keep_names: false)
+  end
+
+  test "名前の維持を指定した命名のみは、全体補正の結果を保存しても元ファイル名を変えない" do
+    naming_only_review(keep_names: true)
+  end
+
+  test "分割なしでAIフォルダ命名だけを行い元ファイル名を保持する" do
+    naming_only_review(keep_names: true, folder_mode: "ai")
+  end
+
+  test "分割なしでAIファイル命名だけを行い元ファイル名のフォルダを保持する" do
+    naming_only_review(keep_names: false, folder_mode: "original")
+  end
+
+  test "元ファイル維持は分割のみと組み合わせず、保存先や区間のファイルを受け取らない" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    ApplicationRecord.connection.execute(File.read(migration))
+    source = create_audio!(organization: @organization)
+    destination = @organization.drive_items.create!(name: "保存先", owner_user: @actor, item_type: :directory)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true),
+      provider: "gemini_transcribe")
+    [
+      [ { scope: "split", mode: nil, model: nil, naming_only: true }, nil ],
+      [ { scope: "full", mode: "server", model: "auto", naming_only: true }, destination.id ],
+      [ { scope: "full", mode: "server", model: "auto", naming_only: "yes" }, nil ],
+      [ { scope: "transcription", mode: "server", model: "auto", naming_only: true, keep_names: true }, nil ],
+      [ { scope: "split", mode: nil, model: nil, keep_names: true }, nil ],
+      [ { scope: "full", mode: "server", model: "auto", naming_only: true, keep_names: "yes" }, nil ]
+    ].each do |settings, destination_id|
+      post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true, settings: settings,
+        destination_id: destination_id }.compact, as: :json
+      assert_response :unprocessable_content, settings.inspect
+    end
+
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true,
+      settings: { scope: "full", mode: "server", model: "auto", naming_only: true } }, as: :json
+    assert_response :accepted
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_no_difference "DriveItem.count" do
+      response = post_part(lease, "complete", [ [ 0, 1000 ] ])
+      assert_equal 422, response.status
+    end
+    assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
+  end
+
+  test "元ファイル維持でブラウザ発話検出と文字起こしのみを実行できる" do
+    migration = Pathname.new(ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))).dirname.join("0002_browser_audio_runs.sql")
+    skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
+    ApplicationRecord.connection.execute(File.read(migration))
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "detection" => "browser_vad", "transcription" => "cloud"), provider: "whisper")
+    source = create_audio!(organization: @organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    before = source.attributes.slice("id", "name", "parent_id", "storage_key", "file_hash")
+    token = SecureRandom.uuid
+    assert_no_difference "DriveItem.count" do
+      post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true, browser_lease: token,
+        settings: { scope: "transcription", mode: "server", model: "auto", naming_only: true } }, as: :json
+      assert_response :accepted
+      job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+      assert job.naming_only?
+      assert_nil job.output_folder_id
+      vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy", duration_ms: 1000, speech_ms: 800,
+        segment_count: 1, segments: [ [ 100, 900 ] ], source_sha256: source.file_hash }
+      post "#{@path}/#{job.id}/complete_browser_vad", params: { browser_lease: token, browser_vad: vad }, as: :json
+      assert_response :accepted
+      lease = AiMaterials::WorkerJobs.new.claim
+      assert_equal job.id, lease.fetch(:id)
+      assert_equal 200, post_part(lease, "complete", [ [ 100, 900 ] ], files: false).status
+      assert_equal source.id, job.ai_audio_segments.sole.drive_item_id
+    end
+    assert_equal before, source.reload.attributes.slice(*before.keys)
+  end
+
+  test "命名のみの Whisper の文字起こしは元ファイルの範囲を読む" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    ApplicationRecord.connection.execute(File.read(migration))
+    source = create_audio!(organization: @organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true),
+      provider: "whisper")
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true,
+      settings: { scope: "full", mode: "server", model: "auto", naming_only: true } }, as: :json
+    assert_response :accepted
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert lease.fetch(:split_options).key?("recognition_before_ms")
+    response = post_part(lease, "complete", [ [ 0, 900 ], [ 1200, 2000 ] ], files: false,
+      metrics: { source_duration_ms: 2500, detection: "silence", detect_ms: 30, encode_ms: 0 })
+    assert_equal 200, response.status, response.body
+    # 命名のみの素材出力用区間は、素材を作っていない比較用の長さ。
+    split = AiAuditEvent.find_by!(audio_job_id: lease[:id], operation: "split", event: "completed").details
+    assert_equal [ "comparison", 2500, 1700, 2 ], split.values_at("material_kind", "source_duration_ms", "material_ms", "material_count")
+    # 圧縮が動かなかったときは発話検出の段階だけ。
+    assert_equal [ [], 1700, 0 ], split.values_at("compression_stages", "vad_recognition_ms", "vad_removed_ms")
+    assert_nil split["pauses_removed_ms"]
+
+    claims = 2.times.map { AiMaterials::AnalysisWorker.new.claim }
+    assert_equal [ [ source.absolute_storage_path.to_s, 900, 0 ], [ source.absolute_storage_path.to_s, 800, 1200 ] ],
+      claims.map { |claim| claim.values_at(:source_path, :duration_ms, :source_start_ms) }
+    # 範囲を送らない Go（旧版）からの区間は、区間全体を読む。
+    assert claims.none? { |claim| claim.key?(:recognition_ranges) }
+  end
+
   private
 
-  def post_part(lease, action, intervals, offset: nil, recognition: nil)
+  def naming_only_review(keep_names:, folder_mode: nil)
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
+      Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
+    end
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    folder = @organization.drive_items.create!(name: "録音", owner_user: @actor, item_type: :directory)
+    source = create_audio!(organization: @organization)
+    source.update!(parent: folder, name: "REC0001", file_hash: Digest::SHA256.hexdigest(wav))
+    original = source.attributes.slice("id", "parent_id", "extension", "storage_key", "file_hash")
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true),
+      provider: "gemini_transcribe")
+    settings = { scope: "full", mode: "server", model: "auto", routing: false, naming_only: true, keep_names: keep_names }
+    settings[:folder_mode] = folder_mode if folder_mode
+    assert_difference "DriveItem.count", folder_mode ? 1 : 0 do
+      post @path, params: { source_ids: [ source.id ], destination_id: folder_mode ? folder.id : nil, submission_id: SecureRandom.uuid, organize: true, settings: settings }, as: :json
+      assert_response :accepted
+    end
+    job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+    assert job.naming_only?
+    assert_equal true, response.parsed_body.dig("data", 0, "processing_options", "naming_only")
+    assert_equal keep_names, job.keep_names?
+    if keep_names
+      assert_equal true, response.parsed_body.dig("data", 0, "processing_options", "keep_names")
+    else
+      assert_nil response.parsed_body.dig("data", 0, "processing_options", "keep_names")
+    end
+    if folder_mode
+      assert_equal folder.id, job.destination_id
+      assert_equal "REC0001", job.output_folder.name
+      assert_equal job.output_folder_id, source.reload.parent_id
+      original["parent_id"] = job.output_folder_id
+    else
+      assert_nil job.output_folder_id
+      assert_nil job.destination_id
+      assert_equal [ folder.id, "REC0001" ], source.reload.values_at(:parent_id, :name)
+    end
+
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal true, lease.dig(:split_options, "naming_only")
+    assert_no_difference "DriveItem.count" do
+      response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ],
+        recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ], files: false)
+      assert_equal 200, response.status, response.body
+    end
+    first, second = job.ai_audio_segments.order(:position).to_a
+    assert_equal [ source.id, source.id ], [ first.drive_item_id, second.drive_item_id ]
+    assert_equal [ 0, 5000 ], [ first.item_start_ms, second.item_start_ms ]
+
+    scheduler = AiMaterials::BatchTranscription.new
+    batch = scheduler.claim
+    assert_equal [ [ first.id, 200, 1000 ], [ first.id, 2500, 3500 ], [ second.id, 5000, 6000 ] ],
+      batch.fetch(:parts).map { |part| part.values_at("segment_id", "source_start_ms", "source_end_ms") }
+    assert_equal [ source.absolute_storage_path.to_s ], batch.fetch(:parts).pluck("source_path").uniq
+    scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
+    texts = [ "まもなく", "新得です", "お忘れ物のないように" ]
+    parts = batch.fetch(:parts).each_with_index.map do |part, index|
+      part.slice("segment_id", "source_start_ms").merge("text" => texts[index], "silence" => false,
+        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => texts[index] } ])
+    end
+    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
+    assert_equal [ [ 0.3, 0.7 ], [ 2.6, 3.0 ] ], first.ai_audio_analysis.reload.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
+    assert_equal [ [ 0.1, 0.5 ] ], second.ai_audio_analysis.reload.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
+    [ first, second ].each do |segment|
+      segment.ai_audio_analysis.update!(summary_state: "succeeded", summary: { "summary" => "案内", "corrected_transcription" => segment.ai_audio_analysis.transcription })
+    end
+
+    token = "b" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes' WHERE audio_job_id = #{job.id}")
+    review = AiMaterials::CollectionReview.new
+    input = review.input(job.id, token)
+    assert_equal "REC0001", input.fetch(:folder_name)
+    assert_equal [ first.id, second.id ], input.fetch(:items).pluck(:id)
+    plan = { folder_title: "新得 到着案内", document_summary: "到着案内と忘れ物への注意です。", items: [ { id: first.id, title: "到着", text: nil }, { id: second.id, title: "忘れ物", text: nil } ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)} WHERE audio_job_id = #{job.id}")
+    assert_no_difference "DriveItem.count" do
+      review.apply(job.id, token)
+    end
+    source.reload
+    assert_equal(folder_mode == "ai" ? "新得 到着案内" : "REC0001", job.output_folder.reload.name) if folder_mode
+    assert_equal keep_names ? "REC0001" : "新得 到着案内", source.name
+    assert_equal original, source.attributes.slice("id", "parent_id", "extension", "storage_key", "file_hash")
+    assert_equal wav, source.absolute_storage_path.binread
+    expected = { "source_id" => source.id, "naming_only" => true, "segment_count" => 2, "corrected_count" => 0, "source_renamed" => !keep_names }
+    expected["keep_names"] = true if keep_names
+    assert_equal(expected,
+      AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole.details)
+
+    drive_path = "/api/v1/organizations/#{@organization.id}/drive_items/#{source.id}"
+    get "#{drive_path}/ai_analysis"
+    assert_response :ok
+    assert_equal "まもなく新得です\nお忘れ物のないように", response.parsed_body.dig("data", "transcription")
+    assert_equal "succeeded", response.parsed_body.dig("data", "transcription_state")
+    assert_equal "到着案内と忘れ物への注意です。", response.parsed_body.dig("data", "summary", "summary")
+    get "#{drive_path}/audio_split_relations"
+    assert_response :ok
+    assert_equal [], response.parsed_body.dig("data", "runs")
+    assert_nil response.parsed_body.dig("data", "source")
+  end
+
+  def post_part(lease, action, intervals, offset: nil, recognition: nil, files: true, metrics: nil)
     rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
     internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
     internal.header("X-AI-Lease", lease[:lease_token])
+    files_given = files
     files = intervals.map do
       mp3 = Tempfile.new([ "segment", ".mp3" ], binmode: true)
       mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
       mp3.flush
       Rack::Test::UploadedFile.new(mp3.path, "audio/mpeg")
     end
-    body = { intervals: intervals.to_json, files: files }
+    body = { intervals: intervals.to_json }
+    body[:files] = files if files_given
     body[:offset] = offset.to_s unless offset.nil?
     body[:recognition] = recognition.to_json unless recognition.nil?
+    body[:metrics] = metrics.to_json unless metrics.nil?
     internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
     AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
     internal.last_response

@@ -4,6 +4,13 @@ module DriveItems
       @organization = organization
     end
 
+    # AI jobs can allocate names in a root directory (which has no parent row
+    # to lock). Serialize their name allocation within the organization.
+    def lock_audio_placement!
+      key = ApplicationRecord.connection.quote("audio-placement:#{@organization.id}")
+      ApplicationRecord.connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{key}, 0))")
+    end
+
     def lock_active_parent!(parent_id)
       return nil if parent_id.blank?
 

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_010300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -36,6 +36,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
     t.datetime "transcribed_at"
     t.datetime "summarized_at"
     t.datetime "available_at"
+    t.boolean "timed_spans_complete", default: false, null: false
     t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
     t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
     t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
@@ -66,6 +67,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
     t.check_constraint "state::text = ANY (ARRAY['reserved'::character varying, 'consumed'::character varying, 'released'::character varying, 'unknown'::character varying]::text[])", name: "ai_audio_analysis_usages_state"
   end
 
+  create_table "ai_audio_export_requests", force: :cascade do |t|
+    t.bigint "ai_audio_job_id", null: false
+    t.bigint "user_id", null: false
+    t.string "token_digest", null: false
+    t.jsonb "ranges", null: false
+    t.integer "selected_count", null: false
+    t.datetime "expires_at", null: false
+    t.datetime "authorized_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_job_id" ], name: "index_ai_audio_export_requests_on_ai_audio_job_id"
+    t.index [ "expires_at" ], name: "index_ai_audio_export_requests_on_expires_at"
+    t.index [ "token_digest" ], name: "index_ai_audio_export_requests_on_token_digest", unique: true
+    t.index [ "user_id" ], name: "index_ai_audio_export_requests_on_user_id"
+  end
+
+
   create_table "ai_audio_jobs", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.bigint "destination_id"
@@ -83,6 +101,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
     t.jsonb "processing_options"
     t.string "split_stage"
     t.string "cloud_transcription_provider", default: "whisper", null: false
+    t.string "source_sha256"
+    t.bigint "source_duration_ms"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -107,6 +127,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
     t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
     t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
+  end
+
+  create_table "ai_audio_transcript_spans", force: :cascade do |t|
+    t.bigint "ai_audio_analysis_id", null: false
+    t.integer "position", null: false
+    t.integer "group_position"
+    t.bigint "start_ms", null: false
+    t.bigint "end_ms", null: false
+    t.text "raw_text", null: false
+    t.text "corrected_text"
+    t.jsonb "source_ranges", default: [], null: false
+    t.string "precision", default: "timed", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_analysis_id", "position" ], name: "idx_audio_transcript_span_position", unique: true
+    t.check_constraint "\"precision\"::text = ANY (ARRAY['timed'::character varying, 'estimated'::character varying, 'legacy'::character varying]::text[])", name: "ai_audio_transcript_span_precision"
+    t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" > 0", name: "ai_audio_transcript_span_bounds"
   end
 
   create_table "ai_audio_transcription_batches", force: :cascade do |t|
@@ -527,6 +564,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
   add_foreign_key "ai_audio_analysis_usages", "ai_audio_analyses"
   add_foreign_key "ai_audio_analysis_usages", "organization_memberships"
   add_foreign_key "ai_audio_analysis_usages", "organizations"
+  add_foreign_key "ai_audio_export_requests", "ai_audio_jobs", on_delete: :cascade
+  add_foreign_key "ai_audio_export_requests", "users", on_delete: :cascade
   add_foreign_key "ai_audio_jobs", "drive_items", column: "destination_id"
   add_foreign_key "ai_audio_jobs", "drive_items", column: "output_folder_id"
   add_foreign_key "ai_audio_jobs", "drive_items", column: "source_id"
@@ -534,6 +573,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
   add_foreign_key "ai_audio_jobs", "organizations"
   add_foreign_key "ai_audio_segments", "ai_audio_jobs"
   add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audio_transcript_spans", "ai_audio_analyses", on_delete: :cascade
   add_foreign_key "ai_audio_transcription_batches", "ai_audio_jobs"
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify

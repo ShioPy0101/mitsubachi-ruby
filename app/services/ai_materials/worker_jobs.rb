@@ -7,7 +7,11 @@ module AiMaterials
 
     def prepare_folder!(job, source)
       folder = create_output_folder!(job, source, job.destination)
-      source.update!(parent: folder, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
+      if job.processing_options&.key?("folder_mode")
+        source.update!(parent: folder)
+      else
+        source.update!(parent: folder, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
+      end
       job.update!(output_folder: folder)
     end
 
@@ -27,7 +31,7 @@ module AiMaterials
             job.update!(state: "failed", error_code: "source_unavailable")
             next
           end
-          job.update!(state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
+          job.update!(source_sha256: source.file_hash, state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
           published = job.ai_audio_segments
           {
             id: job.id, organization_id: job.organization_id, source_path: source_path,
@@ -64,19 +68,22 @@ module AiMaterials
     end
 
     # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
-    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil)
+    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {})
       publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
         segments = job.ai_audio_segments.order(:position).to_a
         if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
           segments.each { |segment| SegmentAnalyses.new.enqueue_organized_cloud!(segment, job) }
         end
         BatchTranscription.new.enqueue!(job, segments) if job.batch_transcription?
-        job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
+        job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil,
+          source_duration_ms: metrics[:source_duration_ms] || job.browser_vad&.fetch("duration_ms", nil))
         if segments.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
           BrowserRun.transition(job, "handoff", run.fetch("lease_token"))
         end
+        details = { segment_count: segments.size, **AudioMetrics.split(job, metrics) }
         AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
-          audio_job_id: job.id, event: "completed", operation: "split", details: { segment_count: segments.size })
+          audio_job_id: job.id, event: "completed", operation: "split", details: details)
+        Rails.logger.info({ event: "audio_split.completed", organization_id: job.organization_id, audio_job_id: job.id, **details }.to_json)
       end
     end
 
@@ -92,21 +99,25 @@ module AiMaterials
 
     private
 
+    # 命名のみのジョブは区間のファイルを受け取らず、区間は元ファイルの範囲を指す（フォルダも作らない）。
     def publish(job_id, token, offset, intervals, files, recognition)
-      validate_files!(intervals, files)
+      job = AiAudioJob.find(job_id)
+      naming_only = job.naming_only?
+      validate_files!(intervals, naming_only ? nil : files)
+      raise InvalidOutput if naming_only && files.present?
       recognition = validate_recognition!(intervals, recognition)
       published = []
       committed = false
-      job = AiAudioJob.find(job_id)
       job.with_lock do
         verify_lease!(job, token)
+        DriveItems::LockPlan.new(organization: job.organization).lock_audio_placement! if job.processing_options&.key?("folder_mode")
         source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.source_path!(source)
         start = validate_part!(job, offset, intervals)
-        folder ||= create_output_folder!(job, source, destination) if intervals.any?
-        intervals.zip(files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
-          segment = publish_segment!(job, folder, file, position, published)
-          job.ai_audio_segments.create!(drive_item: segment, position: position, start_ms: start_ms, end_ms: end_ms,
+        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !naming_only && job.processing_options&.fetch("folder_mode", nil) != "none"
+        intervals.zip(naming_only ? [] : files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
+          item = naming_only ? source : publish_segment!(job, folder || destination, file, position, published)
+          job.ai_audio_segments.create!(drive_item: item, position: position, start_ms: start_ms, end_ms: end_ms,
             recognition_ranges: ranges)
         end
         yield job, folder
@@ -124,13 +135,20 @@ module AiMaterials
       browser = options["transcription"] == "browser"
       split = options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
         .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser))
-      job.batch_transcription? ? split.merge(RecognitionRanges.split_options) : split
+      split = split.merge("naming_only" => true) if job.naming_only?
+      # クラウドの文字起こし（まとめて送る方式・Whisper）は AI認識用の範囲だけを送る。
+      options["transcription"] == "cloud" ? split.merge(RecognitionRanges.split_options) : split
     end
 
     def create_output_folder!(job, source, destination)
+      name = "#{source.name}_MP3_#{job.id}"
+      if job.processing_options&.key?("folder_mode")
+        name = DriveItems::NameConflict.new(organization: job.organization, parent_id: destination&.id,
+          name: source.name, extension: nil).details.fetch(:suggested_name)
+      end
       job.organization.drive_items.create!(
         parent: destination, owner_user: job.organization_membership.user,
-        name: "#{source.name}_MP3_#{job.id}", item_type: :directory
+        name: name, item_type: :directory
       )
     end
 
@@ -150,23 +168,29 @@ module AiMaterials
       scope = job.organization.drive_items.active
       scope = scope.lock if lock
       source = scope.find(job.source_id)
+      raise NotAuthorized if job.source_sha256.present? && job.source_sha256 != source.file_hash
       if job.browser_vad
         BrowserVad.verify_source!(job.browser_vad, source)
       end
       destination = scope.directory.find(job.destination_id) if job.destination_id
       folder = scope.directory.find(job.output_folder_id) if job.output_folder_id
+      if job.processing_options&.key?("folder_mode") && source.parent_id != (folder&.id || destination&.id)
+        raise NotAuthorized
+      end
       [ source, destination, folder ]
     end
 
+    # files が nil のときは区間だけを確かめる（命名のみ）。
     def validate_files!(intervals, files)
-      unless intervals.is_a?(Array) && files.is_a?(Array) && intervals.length == files.length
+      unless intervals.is_a?(Array) && (files.nil? || (files.is_a?(Array) && intervals.length == files.length))
         raise InvalidOutput
       end
 
-      intervals.zip(files).each do |interval, file|
+      intervals.each_with_index do |interval, index|
+        file = files&.at(index)
         unless interval.is_a?(Array) && interval.length == 2 && interval.all?(Integer) &&
-            file.is_a?(Hash) && file[:tempfile].is_a?(Tempfile) &&
-            AudioSource::TYPES.fetch("mp3").include?(Marcel::MimeType.for(file[:tempfile]))
+            (files.nil? || (file.is_a?(Hash) && file[:tempfile].is_a?(Tempfile) &&
+              AudioSource::TYPES.fetch("mp3").include?(Marcel::MimeType.for(file[:tempfile]))))
           raise InvalidOutput
         end
       end
@@ -204,6 +228,11 @@ module AiMaterials
       storage_key = "#{SecureRandom.uuid}.mp3"
       path = DriveItem.storage_root.join(DriveItem.storage_relative_path_for(storage_key))
       name = AiAudioSegment.provisional_name(position)
+      if job.processing_options&.key?("folder_mode")
+        name = "#{job.source.name.truncate_bytes(200, omission: '')}_#{name}"
+        name = DriveItems::NameConflict.new(organization: job.organization, parent_id: folder&.id,
+          name: name, extension: "mp3").details.fetch(:suggested_name)
+      end
       upload = ActionDispatch::Http::UploadedFile.new(tempfile: file.fetch(:tempfile), filename: "#{name}.mp3", type: "audio/mpeg")
       staged = DriveItems::StoredFileInspector.copy_upload!(uploaded_file: upload, storage_path: path, filename: upload.original_filename, storage_key: storage_key)
       segment = job.organization.drive_items.create!(

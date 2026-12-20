@@ -10,7 +10,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
   before_action :require_drive_organization!
-  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans create_audio_export download_audio_export update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -287,9 +287,51 @@ class Api::V1::DriveItemsController < ApplicationController
     end
 
     segment = AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: current_organization.id })
-      .find_by(drive_item: @drive_item)
+      .where(drive_item: @drive_item).order(id: :desc).first
+    # 命名のみで改名した元ファイルは、範囲ごとの結果をまとめてファイル全体の結果にする。
+    if segment&.ai_audio_job&.naming_only?
+      return render json: { data: AiMaterials::SourceAnalysis.result_json(segment.ai_audio_job) }
+    end
+
     text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
     render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
+  end
+
+  def audio_transcripts
+    return unless authorize_audio_transcript!
+
+    render json: { data: transcript_query.runs }
+  end
+
+  def audio_transcript_spans
+    return unless authorize_audio_transcript!
+
+    query = transcript_query
+    job = query.find_job(params[:job_id])
+    page = (Integer(params[:page], exception: false) || 1).clamp(1, 100_000)
+    render json: { data: params[:view] == "materials" ? query.materials_page(job, page) : query.page(job, page) }
+  end
+
+  def create_audio_export
+    return unless authorize_audio_transcript!
+
+    query = transcript_query
+    job = query.find_job(params[:job_id])
+    result = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: current_user,
+      ids: params[:span_ids], selection: params.fetch(:selection, "spans"), before_ms: params.fetch(:before_ms, 1000), after_ms: params.fetch(:after_ms, 1000))
+    render json: { data: result }, status: :created
+  rescue AiMaterials::TranscriptExport::Invalid
+    render_api_error(:unprocessable_entity, "ダウンロードする音声区間を確認してください", status: :unprocessable_entity)
+  end
+
+  def download_audio_export
+    return unless authorize_audio_transcript!
+
+    AiMaterials::TranscriptExport.authorize!(query: transcript_query, token: params[:token], user: current_user)
+    response.headers["X-Accel-Redirect"] = "/internal/audio-exports/#{params[:token]}"
+    head :ok
+  rescue AiMaterials::TranscriptExport::Invalid
+    render_not_found
   end
 
   def audio_split_relations
@@ -577,6 +619,18 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   private
+
+  def authorize_audio_transcript!
+    response.headers["Cache-Control"] = "private, no-store"
+    return true if AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).enabled?
+
+    render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
+    false
+  end
+
+  def transcript_query
+    AiMaterials::TranscriptQuery.new(organization: current_organization, source: @drive_item)
+  end
 
   def set_active_drive_item
     @drive_item = drive_item_query.find_active(params[:id])
