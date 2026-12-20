@@ -18,7 +18,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  test "組織のAI設定は音声処理の調整値だけをシステム管理者が変更し、ポリシーの項目は拒否する" do
+  test "組織のAI設定は適用中のポリシーを返し、組織単位の変更を拒否する" do
     path = "/api/v1/system_admin/organizations/#{@organization.id}/ai_audio_settings"
     @membership.update!(role: :organization_admin)
     sign_in_with_magic_link(@member)
@@ -45,14 +45,9 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
 
     patch path, params: { processing_options: { bitrate_kbps: 128 } }, as: :json
-    assert_response :ok
-    assert_equal "cloud", response.parsed_body.dig("data", "processing_options", "transcription")
-    assert_equal 128, response.parsed_body.dig("data", "processing_options", "bitrate_kbps")
-    assert_equal({ "bitrate_kbps" => 128 }, @organization.reload.ai_material_tenant_setting.processing_options.slice("bitrate_kbps"))
-    assert_not @organization.ai_material_tenant_setting.processing_options.key?("transcription")
-
-    patch path, params: { processing_options: { bitrate_kbps: 100 } }, as: :json
     assert_response :unprocessable_content
+    assert_equal "managed_by_policy", response.parsed_body.dig("error", "code")
+    assert_equal 96, @organization.reload.ai_usage_policy.audio_split_settings.fetch("bitrate_kbps")
   end
 
   test "新規組織は標準ポリシーで素材整理を利用でき、ポリシーの変更がすぐ反映される" do
@@ -74,7 +69,6 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
       get "/api/v1/organizations/#{organizations(:two).id}/audio_preferences"
       assert_response :not_found
     end
-    assert_nil organization.reload.ai_material_tenant_setting
 
     sign_in_with_magic_link(admin)
     patch "/api/v1/system_admin/ai_usage_policies/assignments",
@@ -105,7 +99,6 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     patch path, params: { audio_only_uploads: true }, as: :json
     assert_response :ok
     assert response.parsed_body.dig("data", "audio_only_uploads")
-    assert_nil @organization.reload.ai_material_tenant_setting
     assert @organization.operation_logs.exists?(operation_type: "organization.upload_policy_updated")
     sign_in_with_magic_link(@member)
     get "#{@base_path}/upload_policy"

@@ -2522,11 +2522,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
     patch:
       operationId: updateOrganizationAudioOrganizingSettings
-      summary: Update the organization's audio processing tuning as a system administrator.
+      summary: Update the organization's legacy audio-only upload setting.
       description: >-
-        AI availability, transcription method, cloud correction and usage limits belong to the AI usage policy.
-        Sending materials_allowed, analysis_paused, cloud_transcription_provider, limits, or the processing_options
-        keys enabled, transcription or gemini returns 422 managed_by_policy.
+        AI availability, audio splitting, transcription method, cloud correction and usage limits belong to the AI usage policy.
+        Sending materials_allowed, analysis_paused, cloud_transcription_provider, limits, processing_options or
+        audio_split_settings returns 422 managed_by_policy.
       requestBody:
         required: true
         content:
@@ -2535,14 +2535,6 @@ paths:
               type: object
               properties:
                 audio_only_uploads: { type: boolean, deprecated: true }
-                processing_options:
-                  type: object
-                  properties:
-                    detection: { type: string, enum: [silence, browser_vad] }
-                    bitrate_kbps: { type: integer, enum: [64, 96, 128, 192] }
-                    minimum_silence_ms: { type: integer, minimum: 100, maximum: 5000 }
-                    noise_db: { type: integer, minimum: -80, maximum: -10 }
-                    padding_ms: { type: integer, minimum: 0, maximum: 1000 }
       responses:
         "200": { description: Saved settings. }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -4038,6 +4030,15 @@ components:
         transcription_method: { type: string, enum: [browser, whisper, gemini, none] }
         cloud_correction: { type: boolean, description: Cloud correction and naming. Not allowed with transcription_method none. }
         usage_limits_enabled: { type: boolean, description: When false the limits are kept but not enforced. }
+        audio_split_settings:
+          type: object
+          additionalProperties: false
+          properties:
+            detection: { type: string, enum: [silence, browser_vad], default: silence }
+            bitrate_kbps: { type: integer, enum: [64, 96, 128, 192], default: 96 }
+            minimum_silence_ms: { type: integer, minimum: 100, maximum: 5000, default: 500 }
+            noise_db: { type: integer, minimum: -80, maximum: -10, default: -35 }
+            padding_ms: { type: integer, minimum: 0, maximum: 1000, default: 150 }
         limits:
           type: object
           properties:

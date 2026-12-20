@@ -170,7 +170,6 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_equal organization, operation_log.organization
     assert_equal({ "name" => [ nil, "Acme Inc." ], "template" => [ nil, "standard" ] }, operation_log.change_set)
     assert_not organization.audio_only_uploads?
-    assert_nil organization.ai_material_tenant_setting
   end
 
   test "音声素材整理テンプレートは音声限定にし、AIの設定は標準ポリシーに任せる" do
@@ -181,7 +180,6 @@ class AdminApiTest < ActionDispatch::IntegrationTest
     assert_response :created
     organization = Organization.find(response.parsed_body.dig("data", "id"))
     assert organization.audio_only_uploads?
-    assert_nil organization.ai_material_tenant_setting
     assert_equal AiUsagePolicy.default!, organization.ai_usage_policy
 
     assert_no_difference "Organization.count" do

@@ -14,12 +14,12 @@ class AiUsagePolicyTest < ActiveSupport::TestCase
   end
 
   test "maps the transcription method to the job snapshot" do
-    assert_equal({ "enabled" => true, "transcription" => "browser", "gemini" => true }, ai_usage_policies(:browser).processing_options)
+    assert_equal AiMaterials::ProcessingOptions::SPLIT_DEFAULTS.merge("enabled" => true, "transcription" => "browser", "gemini" => true), ai_usage_policies(:browser).processing_options
     assert_equal "cloud", ai_usage_policies(:whisper).processing_options["transcription"]
     assert_equal "whisper", ai_usage_policies(:whisper).cloud_transcription_provider
     assert_equal "cloud", ai_usage_policies(:gemini).processing_options["transcription"]
     assert_equal "gemini_transcribe", ai_usage_policies(:gemini).cloud_transcription_provider
-    assert_equal({ "enabled" => false, "transcription" => "none", "gemini" => false }, ai_usage_policies(:disabled).processing_options)
+    assert_equal AiMaterials::ProcessingOptions::SPLIT_DEFAULTS.merge("enabled" => false, "transcription" => "none", "gemini" => false), ai_usage_policies(:disabled).processing_options
   end
 
   test "limits apply only while enabled and are kept when disabled" do
