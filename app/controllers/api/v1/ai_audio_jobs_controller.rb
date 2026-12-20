@@ -52,6 +52,9 @@ class Api::V1::AiAudioJobsController < ApplicationController
       lease = nil
     end
     raise AiMaterials::ProcessingOptions::Invalid if options["routing"] && destination.nil?
+    # 命名のみは元ファイルをその場で改名するだけなので、保存先を持たない。
+    naming_only = options["naming_only"] == true
+    raise AiMaterials::ProcessingOptions::Invalid if naming_only && destination
     vad = request.request_parameters["browser_vad"]
     browser_vad = options["detection"] == "browser_vad"
     if (!vad.nil? && !browser_vad) || (vad.nil? && browser_vad && !organize)
@@ -96,7 +99,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
           AiMaterials::BrowserRun.register(job, lease)
           AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
         end
-        AiMaterials::WorkerJobs.new.prepare_folder!(job, source) if organize
+        AiMaterials::WorkerJobs.new.prepare_folder!(job, source) if organize && !naming_only
         AiMaterials::CollectionReview.enqueue(job) if organize && options["gemini"]
         saved_vad = job.browser_vad
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user,

@@ -69,7 +69,9 @@ module AiMaterials
             item = authorized_source!(analysis, operation)
             attributes = if operation == "transcription"
               segment = analysis.ai_audio_segment
-              { source_path: AudioSource.segment_path!(item), duration_ms: segment.end_ms - segment.start_ms }
+              # 命名のみの区間は元ファイルの範囲。Go はその範囲だけを読む（分割した素材は 0 から全体）。
+              { source_path: AudioSource.segment_audio_path!(segment, item), duration_ms: segment.end_ms - segment.start_ms,
+                source_start_ms: segment.item_start_ms }
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
