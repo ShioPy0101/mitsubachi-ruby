@@ -33,6 +33,30 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 1000, 1500 ] ], second.source_ranges
   end
 
+  test "全体補正の文の区切りで元区間を結合し、時刻と原文を変えない" do
+    segment = create_analysis_segment!
+    segment.update!(end_ms: 10_000)
+    texts = %w[今日は 晴れです。 明日は 雨です。]
+    timestamps = texts.each_with_index.map { |text, i| { "start" => i, "end" => i + 0.5, "text" => text } }
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription: texts.join, transcription_segments: timestamps)
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    before = analysis.ai_audio_transcript_spans.order(:position).pluck(:start_ms, :end_ms, :raw_text, :source_ranges)
+
+    AiMaterials::TranscriptSpans.correct!(analysis, nil, breaks: [ 3 ])
+    spans = analysis.ai_audio_transcript_spans.order(:position).to_a
+    assert_equal before, spans.map { |span| [ span.start_ms, span.end_ms, span.raw_text, span.source_ranges ] }
+    assert_equal [ 1, 1, 3, 3 ], spans.map(&:group_position)
+    assert_equal [ "今日は晴れです。", nil, "明日は雨です。", nil ], spans.map(&:corrected_text)
+
+    # 範囲外・降順の区切りは使わない。
+    AiMaterials::TranscriptSpans.correct!(analysis, nil, breaks: [ 3, 2 ])
+    assert_equal [ 1, 1, 3, 3 ], analysis.ai_audio_transcript_spans.order(:position).pluck(:group_position)
+    AiMaterials::TranscriptSpans.correct!(analysis, texts.join.sub("晴れ", "快晴"), breaks: [ 2 ])
+    spans = analysis.ai_audio_transcript_spans.order(:position).to_a
+    assert_equal [ 1, 2, 2, 2 ], spans.map(&:group_position)
+    assert_equal [ "今日は", "快晴です。明日は雨です。" ], spans.filter_map(&:corrected_text)
+  end
+
   test "元音声の文字起こしをページ単位で閲覧し他組織のジョブを拒否する" do
     segment = create_analysis_segment!
     job = segment.ai_audio_job
