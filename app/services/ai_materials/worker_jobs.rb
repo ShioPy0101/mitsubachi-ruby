@@ -27,7 +27,7 @@ module AiMaterials
             job.update!(state: "failed", error_code: "source_unavailable")
             next
           end
-          job.update!(state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
+          job.update!(source_sha256: source.file_hash, state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
           published = job.ai_audio_segments
           {
             id: job.id, organization_id: job.organization_id, source_path: source_path,
@@ -71,7 +71,8 @@ module AiMaterials
           segments.each { |segment| SegmentAnalyses.new.enqueue_organized_cloud!(segment, job) }
         end
         BatchTranscription.new.enqueue!(job, segments) if job.batch_transcription?
-        job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil)
+        job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil,
+          source_duration_ms: metrics[:source_duration_ms] || job.browser_vad&.fetch("duration_ms", nil))
         if segments.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
           BrowserRun.transition(job, "handoff", run.fetch("lease_token"))
         end
@@ -157,6 +158,7 @@ module AiMaterials
       scope = job.organization.drive_items.active
       scope = scope.lock if lock
       source = scope.find(job.source_id)
+      raise NotAuthorized if job.source_sha256.present? && job.source_sha256 != source.file_hash
       if job.browser_vad
         BrowserVad.verify_source!(job.browser_vad, source)
       end

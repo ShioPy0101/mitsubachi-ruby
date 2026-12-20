@@ -121,6 +121,11 @@ module AiMaterials
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
           lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))
+        if operation == "transcription"
+          TranscriptSpans.replace!(analysis, complete: result["timed_spans_complete"] == true)
+        else
+          TranscriptSpans.correct!(analysis, fields[:summary][:corrected_transcription])
+        end
         # The reservation names the model planned; the result names the one
         # the Gateway used from its pool, which is what is kept.
         model = fields[(operation == "summary" ? :summary_model : :transcription_model)]

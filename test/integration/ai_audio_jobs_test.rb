@@ -15,6 +15,24 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @saved_paths.each { |path| FileUtils.rm_f(path) }
   end
 
+  test "文章区間を件数やバイト数で切り詰めず、補正で結合しても元区間を保持する" do
+    segment = create_analysis_segment!
+    segment.update!(end_ms: 400_000)
+    texts = Array.new(300) { |i| "文章#{i}#{'あ' * 50}" }
+    timestamps = texts.each_with_index.map { |text, i| { "start" => i, "end" => i + 0.5, "text" => text } }
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription: texts.join, transcription_segments: timestamps)
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    assert_equal 300, analysis.ai_audio_transcript_spans.count
+    assert analysis.reload.timed_spans_complete
+    corrected = texts.join.sub(texts[0] + texts[1], "統合した文章")
+    AiMaterials::TranscriptSpans.correct!(analysis, corrected)
+    first, second = analysis.ai_audio_transcript_spans.order(:position).first(2)
+    assert_equal first.position, second.group_position
+    assert_equal "統合した文章", first.corrected_text
+    assert_equal [ [ 0, 500 ] ], first.source_ranges
+    assert_equal [ [ 1000, 1500 ] ], second.source_ranges
+  end
+
   test "複数の既存素材を保存し直さず一括登録し、同じ送信IDでは重複させない" do
     audio = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)

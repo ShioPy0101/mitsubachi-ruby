@@ -170,7 +170,9 @@ module AiMaterials
         renamed_count = 0
         data[:segments].each do |segment, item|
           edit = edits.fetch(segment.id) { raise InvalidOutput }
-          save_organized_analysis!(data.fetch(:analyses).fetch(segment.id), edit) if job.two_stage_collection?
+          analysis = data.fetch(:analyses).fetch(segment.id)
+          save_organized_analysis!(analysis, edit) if job.two_stage_collection?
+          TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"])
           title = clean_name(edit.fetch("title", nil))
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
@@ -303,7 +305,9 @@ module AiMaterials
     def apply_source_name!(job, token, data, saved, plan, edits)
       data[:segments].each_key do |segment|
         edit = edits.fetch(segment.id) { raise InvalidOutput }
-        save_organized_analysis!(data.fetch(:analyses).fetch(segment.id), edit) if job.two_stage_collection?
+        analysis = data.fetch(:analyses).fetch(segment.id)
+        save_organized_analysis!(analysis, edit) if job.two_stage_collection?
+        TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"])
       end
       source = data.fetch(:source)
       previous = source.name
