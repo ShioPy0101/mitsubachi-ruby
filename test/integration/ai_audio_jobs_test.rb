@@ -107,6 +107,65 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 2_715_000, 2_725_000 ] ], AiMaterials::TranscriptExport.claim!(token).fetch(:ranges)
   end
 
+  test "短い無音と素材境界を越える文章を一つの元音声区間として返す" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 10_000)
+    segment.update!(drive_item: job.source, start_ms: 1000, end_ms: 4000)
+    subsequent = job.ai_audio_segments.create!(drive_item: job.source, position: 2, start_ms: 4250, end_ms: 8000)
+    first = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+      transcription: "次の駅でお降りの", transcription_segments: [
+        { "start" => 0.1, "end" => 0.5, "text" => "次の駅で" },
+        { "start" => 1.6, "end" => 2.8, "text" => "お降りの" }
+      ])
+    second = subsequent.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+      transcription: "方はお知らせください。次の案内です。", transcription_segments: [
+        { "start" => 0.1, "end" => 0.5, "text" => "方は" },
+        { "start" => 0.6, "end" => 1.4, "text" => "お知らせください。" },
+        { "start" => 1.5, "end" => 2.5, "text" => "次の案内です。" }
+      ])
+    [ first, second ].each { |analysis| AiMaterials::TranscriptSpans.replace!(analysis, complete: true) }
+    query = AiMaterials::TranscriptQuery.new(organization: @organization, source: job.source)
+    page = query.materials_page(job, 1)
+    sentence, next_sentence = page.fetch(:sentences)
+    assert_equal "次の駅でお降りの方はお知らせください。", sentence[:text]
+    assert_equal "次の案内です。", next_sentence[:text]
+    assert_equal [ 1100, 5650 ], sentence.values_at(:start_ms, :end_ms)
+    assert_equal [ [ 1100, 5650 ] ], sentence[:source_ranges]
+    assert_equal sentence, page[:materials][0][:sentences].sole
+    assert_equal sentence, page[:materials][1][:sentences].first
+    assert_equal [ sentence ], query.selected_sentences(job, [ sentence[:id] ])
+    token = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: @actor, ids: [ sentence[:id] ], selection: "sentences", before_ms: 0, after_ms: 0).fetch(:token)
+    AiMaterials::TranscriptExport.authorize!(query: query, token: token, user: @actor)
+    assert_equal [ [ 1100, 5650 ] ], AiMaterials::TranscriptExport.claim!(token).fetch(:ranges)
+  end
+
+  test "ページ境界を越える文章のIDと結果が重複しない" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 30_000)
+    segment.update!(drive_item: job.source, start_ms: 0, end_ms: 100)
+    2.upto(101) do |position|
+      start_ms = (position - 1) * 200
+      item = job.ai_audio_segments.create!(drive_item: job.source, position: position, start_ms: start_ms, end_ms: start_ms + 100)
+      next if position < 100
+
+      text = position == 100 ? "一文が" : "続きます。"
+      analysis = item.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+        transcription: text, transcription_segments: [ { "start" => 0.01, "end" => 0.09, "text" => text } ])
+      AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    end
+    query = AiMaterials::TranscriptQuery.new(organization: @organization, source: job.source)
+    first, second = query.materials_page(job, 1), query.materials_page(job, 2)
+    sentence = first[:sentences].sole
+    assert_equal "一文が続きます。", sentence[:text]
+    assert_empty second[:sentences]
+    assert_equal sentence, second[:materials].sole[:sentences].sole
+    assert_equal [ sentence ], query.selected_sentences(job, [ sentence[:id] ])
+  end
+
   test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -1638,13 +1697,15 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     texts = [ "次は", "品川です", "" ]
     parts = batch.fetch(:parts).each_with_index.map do |part, index|
       part.slice("segment_id", "source_start_ms").merge("text" => texts[index], "silence" => texts[index].empty?,
-        "timestamps" => texts[index].empty? ? [] : [ { "start" => 0.1, "end" => 0.5, "text" => texts[index] } ])
+        "timestamps" => texts[index].empty? ? [] : [ { "start" => 0.123, "end" => 0.457, "text" => texts[index],
+          "source_ranges" => [ [ part.fetch("source_start_ms") + 123, part.fetch("source_start_ms") + 457 ] ] } ])
     end
     scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
 
     analysis = first.ai_audio_analysis.reload
     assert_equal "次は品川です", analysis.transcription
-    assert_equal [ [ 0.3, 0.7 ], [ 2.6, 3.0 ] ], analysis.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
+    assert_equal [ [ 0.323, 0.657 ], [ 2.623, 2.957 ] ], analysis.transcription_segments.map { |span| [ span["start"], span["end"] ] }
+    assert_equal [ [ 323, 657 ], [ 2623, 2957 ] ], analysis.ai_audio_transcript_spans.order(:position).pluck(:start_ms, :end_ms)
   end
 
   test "音声長と削減率・処理時間を、ファイル・送信バッチ・ジョブの単位で監査ログに残す" do

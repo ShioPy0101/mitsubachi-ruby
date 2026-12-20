@@ -530,8 +530,14 @@ module AiMaterials
       text = join_ranges(parts.filter_map { |part| part.fetch("text").presence })
       item_start_ms = analysis.ai_audio_segment.item_start_ms
       timestamps = parts.flat_map do |part|
-        offset = (part.fetch("source_start_ms") - item_start_ms) / 1000.0
-        Array(part["timestamps"]).map { |item| item.merge("start" => item.fetch("start") + offset, "end" => item.fetch("end") + offset) }
+        offset_ms = part.fetch("source_start_ms") - item_start_ms
+        Array(part["timestamps"]).map do |item|
+          # Source offsets are integer milliseconds. Restore them once before
+          # exposing seconds in the legacy JSON; source_ranges remain absolute.
+          start_ms = (item.fetch("start") * 1000).round + offset_ms
+          end_ms = (item.fetch("end") * 1000).round + offset_ms
+          item.merge("start" => start_ms / 1000.0, "end" => end_ms / 1000.0)
+        end
       end
       model = parts.filter_map { |part| part["model"] }.uniq.join(",").presence
       analysis.update!(transcription_state: "succeeded", transcription: text, transcription_model: model,

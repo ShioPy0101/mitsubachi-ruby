@@ -2614,6 +2614,25 @@ paths:
         "200": { description: The organizations and their policy. }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { description: Invalid input. }
+  /api/v1/organizations/{organization_id}/drive_items/{id}/audio_transcripts/{job_id}/spans:
+    get:
+      operationId: readOrganizationAudioTranscriptSpans
+      summary: Read the original recording's timestamped transcript.
+      parameters:
+        - $ref: "#/components/parameters/OrganizationId"
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: job_id, in: path, required: true, schema: { type: integer } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: view, in: query, schema: { type: string, enum: [materials] } }
+      responses:
+        "200":
+          description: >-
+            With view=materials, returns materials, their related natural sentences,
+            sentences anchored on this page, full transcription, summary and next_page.
+            Sentence IDs and original-time ranges remain consistent across materials and pages.
+            Without view=materials, returns the existing timed span page.
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/organizations/{organization_id}/drive_items/{id}/ai_analysis:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
