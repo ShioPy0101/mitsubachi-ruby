@@ -40,6 +40,15 @@ module AiMaterials
       JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
     end
 
+    def self.document_summary(job_id)
+      return unless available?
+
+      connection.select_value(<<~SQL, "AI document summary", [ job_id_bind(job_id) ]).presence
+        SELECT result->>'document_summary' FROM ai_audio_collection_reviews
+        WHERE audio_job_id = $1 AND state = 'succeeded'
+      SQL
+    end
+
     def self.enqueue(job)
       return unless available?
 

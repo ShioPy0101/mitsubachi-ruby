@@ -7,14 +7,18 @@ module AiMaterials
     TTL = 5.minutes
     module_function
 
-    def issue!(query:, job:, user:, ids:, before_ms:, after_ms:)
+    def issue!(query:, job:, user:, ids:, before_ms:, after_ms:, selection: "spans")
       raise Invalid unless ids.is_a?(Array) && ids.size.between?(1, MAX_SELECTION) && ids.all? { |id| id.is_a?(Integer) && id.positive? } && ids.uniq == ids
       raise Invalid unless [ before_ms, after_ms ].all? { |ms| ms.is_a?(Integer) && ms.between?(0, MAX_PADDING_MS) }
       raise Invalid unless query.source_verified?(job)
 
-      rows = query.leaders(job).where(id: ids).to_a
-      raise Invalid unless rows.size == ids.size
-      groups = query.groups(job, rows)
+      groups = case selection
+      when "materials" then query.selected_materials(job, ids)
+      when "sentences" then query.selected_sentences(job, ids)
+      when "spans" then query.groups(job, query.leaders(job).where(id: ids).to_a)
+      else raise Invalid
+      end
+      raise Invalid unless groups.size == ids.size
       raise Invalid unless groups.all? { |group| group[:downloadable] }
       duration = job.source_duration_ms
       ranges = TranscriptSpans.merge_ranges(groups.flat_map { |group| group[:source_ranges] }.map do |start_ms, end_ms|

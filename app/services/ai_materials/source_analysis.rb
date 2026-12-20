@@ -5,7 +5,7 @@ module AiMaterials
     # 範囲の状態をまとめるときの優先順。1つでも失敗・処理中があればファイル全体もそうなる。
     # 文字起こしが空の範囲は要約しない（idle のまま）ので、成功を idle より優先する。
     STATE_ORDER = %w[failed running queued succeeded idle].freeze
-    SUMMARY_TEXTS = %w[summary formatted_transcription corrected_transcription].freeze
+    SUMMARY_TEXTS = %w[formatted_transcription corrected_transcription].freeze
 
     def self.result_json(job)
       segments = job.ai_audio_segments.order(:position).includes(:ai_audio_analysis).to_a
@@ -18,25 +18,30 @@ module AiMaterials
         transcription_state: state(results, :transcription_state), transcription_method: first(results, :transcription_method),
         transcription_model: first(results, :transcription_model), transcription: join(results, :transcription),
         language: first(results, :language), transcription_invalid: results.any? { |result| result[:transcription_invalid] },
-        summary_state: state(results, :summary_state), summary: summary(summaries),
+        summary_state: state(results, :summary_state), summary: summary(summaries, CollectionReview.document_summary(job.id)),
         corrected_transcription: join(results, :corrected_transcription),
-        collection_transcription: join(results, :collection_transcription),
+        collection_transcription: results.filter_map { |result| transcript(result).presence }.join("\n").presence,
         summary_model: first(results, :summary_model), error_code: first(results, :error_code),
         transcribed_at: results.filter_map { |result| result[:transcribed_at] }.max,
         summarized_at: results.filter_map { |result| result[:summarized_at] }.max
       }
     end
 
-    def self.summary(summaries)
+    def self.summary(summaries, overview)
       return if summaries.empty?
 
       combined = SUMMARY_TEXTS.index_with { |key| summaries.filter_map { |summary| summary[key].presence }.join("\n") }
+      combined["summary"] = overview.to_s
       combined.merge(
         "category" => summaries.filter_map { |summary| summary["category"].presence }.first.to_s,
         "keywords" => summaries.flat_map { |summary| Array(summary["keywords"]) }.uniq,
         "entities" => summaries.flat_map { |summary| Array(summary["entities"]) }.uniq,
         "correction_status" => summaries.all? { |summary| summary["correction_status"] == "applied" } ? "applied" : "not_applied"
       )
+    end
+
+    def self.transcript(result)
+      result[:collection_transcription].presence || result[:corrected_transcription].presence || result[:transcription].to_s
     end
 
     def self.state(results, key)
