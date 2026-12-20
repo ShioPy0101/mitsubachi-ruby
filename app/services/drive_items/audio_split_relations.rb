@@ -10,7 +10,9 @@ module DriveItems
     def for(item, page:)
       return { source: nil, runs: [], next_page: nil } unless item.file?
 
+      # 命名のみのジョブは素材を切り出さない（区間は元ファイルそのもの）ので、分割の関係に含めない。
       parents = AiAudioJob.where(organization: @organization, state: "completed")
+        .where("(ai_audio_jobs.processing_options->>'naming_only') IS DISTINCT FROM 'true'")
       segments = AiAudioSegment.where(drive_item_id: @visible_items.file.select(:id))
       runs = parents.where(source_id: item.id, id: segments.select(:ai_audio_job_id))
         .order(id: :desc).offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE + 1).to_a

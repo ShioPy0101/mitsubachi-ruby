@@ -14,6 +14,11 @@ module AiMaterials
       path!(item, Limits.max_source_bytes)
     end
 
+    # 区間の音声を読むファイル。命名のみの区間は元ファイルの範囲なので、元音声の上限で確かめる。
+    def self.segment_audio_path!(segment, item)
+      segment.ai_audio_job.naming_only? ? source_path!(item) : segment_path!(item)
+    end
+
     # 分割で作った区間ファイル。上限は内部の定数で、元音声の設定とは独立している。
     def self.segment_path!(item)
       path!(item, Limits::MAX_SEGMENT_FILE_BYTES)

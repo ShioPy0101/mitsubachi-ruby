@@ -15,6 +15,8 @@ module AiMaterials
     def self.apply(item, segment, title)
       # 呼び出し元が DriveItem の行ロックを取得する。作成時の仮名と更新時刻を
       # 両方確認し、手動で一度変更して仮名に戻した素材も保護する。
+      return false if segment.ai_audio_job.processing_options&.key?("folder_mode")
+
       return false unless title && item.extension == "mp3" &&
           item.parent_id.present? && item.parent_id == segment.ai_audio_job.output_folder_id &&
           item.name == AiAudioSegment.provisional_name(segment.position) && item.updated_at == item.created_at

@@ -1,5 +1,4 @@
 class Api::V1::AiAudioJobsController < ApplicationController
-  MAX_SOURCES = AiMaterials::Limits::MAX_SOURCES
   UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i
 
   before_action :authenticate_user!
@@ -22,10 +21,14 @@ class Api::V1::AiAudioJobsController < ApplicationController
   }
 
   def create
+    setting = AiSystemSetting.current
+    limits = setting.limits_json
+    max_sources = limits.fetch(:max_sources)
+    split_limits = setting.split_settings_json.stringify_keys
     ids = params[:source_ids]
     raw_destination = params[:destination_id]
     submission = params[:submission_id]
-    unless ids.is_a?(Array) && ids.length.between?(1, MAX_SOURCES) && ids.all? { |id| valid_id?(id) } &&
+    unless ids.is_a?(Array) && ids.length.between?(1, max_sources) && ids.all? { |id| valid_id?(id) } &&
         (raw_destination.nil? || valid_id?(raw_destination)) && submission.is_a?(String) && UUID.match?(submission)
       return render_api_error(:bad_request, "素材と保存先を指定してください", status: :bad_request)
     end
@@ -52,12 +55,15 @@ class Api::V1::AiAudioJobsController < ApplicationController
       lease = nil
     end
     raise AiMaterials::ProcessingOptions::Invalid if options["routing"] && destination.nil?
+    # 命名のみは元ファイルをその場で改名するだけなので、保存先を持たない。
+    naming_only = options["naming_only"] == true
+    raise AiMaterials::ProcessingOptions::Invalid if naming_only && destination && !options.key?("folder_mode")
     vad = request.request_parameters["browser_vad"]
     browser_vad = options["detection"] == "browser_vad"
     if (!vad.nil? && !browser_vad) || (vad.nil? && browser_vad && !organize)
       return render_api_error(:invalid_browser_vad, "組織の発話検出設定と処理結果が一致しません", status: :unprocessable_content)
     end
-    results = vad.nil? ? {} : validate_browser_vad!(vad, sources)
+    results = vad.nil? ? {} : validate_browser_vad!(vad, sources, split_limits)
     jobs = current_membership.with_lock do
       scope = jobs_for_membership
       existing = scope.where(submission_id: submission).order(:source_id).to_a
@@ -70,14 +76,16 @@ class Api::V1::AiAudioJobsController < ApplicationController
         next nil
       end
       # 分割は推論枠を消費しないが、同じメンバーの保留ジョブで滞留しないよう上限を設ける。
-      next :limited if scope.where(state: %w[queued running]).count { |job| job.browser_run_state != "ended" } + sources.size > MAX_SOURCES
+      next :limited if scope.where(state: %w[queued running]).count { |job| job.browser_run_state != "ended" } + sources.size > max_sources
 
       # 同じユーザーの並行リクエストはこのロックで直列化し、処理中の同一素材を再登録しない。
+      DriveItems::LockPlan.new(organization: current_organization).lock_audio_placement! if options.key?("folder_mode")
       if destination
         DriveItems::LockPlan.new(organization: current_organization).lock_active_parent_with_items!(destination.id, sources)
       else
         sources.sort_by(&:id).each(&:lock!)
       end
+      raise AiMaterials::ProcessingOptions::Invalid if options.key?("folder_mode") && sources.any? { |source| source.parent_id != destination&.id }
       running = AiAudioJob.where(organization: current_organization, source_id: sources.map(&:id))
         .includes(ai_audio_segments: :ai_audio_analysis).to_a
       next :duplicate if running.any?(&:organizing_in_progress?)
@@ -90,13 +98,16 @@ class Api::V1::AiAudioJobsController < ApplicationController
       provider = current_organization.ai_usage_policy.cloud_transcription_provider
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
-          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options,
+          organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options, split_limits: split_limits,
           cloud_transcription_provider: provider)
         if lease
           AiMaterials::BrowserRun.register(job, lease)
           AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
         end
-        AiMaterials::WorkerJobs.new.prepare_folder!(job, source) if organize
+        if organize && (options.key?("folder_mode") ? options["folder_mode"] != "none" : !naming_only)
+          AiMaterials::WorkerJobs.new.prepare_folder!(job, source)
+        end
+        job.update!(state: "completed") if naming_only && options["transcription"] == "none"
         AiMaterials::CollectionReview.enqueue(job) if organize && options["gemini"]
         saved_vad = job.browser_vad
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
@@ -139,7 +150,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
     end
 
     current_membership.with_lock do
-      if job.reload.state_failed? && jobs_for_membership.where(state: %w[queued running]).count < MAX_SOURCES
+      if job.reload.state_failed? && jobs_for_membership.where(state: %w[queued running]).count < AiMaterials::Limits.for_client.fetch(:max_sources)
         job.update!(state: "queued", error_code: nil)
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user, audio_job_id: job.id,
           event: "queued", operation: "split", details: { retry: true })
@@ -203,15 +214,15 @@ class Api::V1::AiAudioJobsController < ApplicationController
       next true if result && result == job.browser_vad
       next true if failed && job.state_failed? && job.error_code == "browser_vad_failed"
       next true if failed && job.browser_vad.present?
-      next false unless job.state_queued? && job.browser_vad_pending? && job.output_folder_id && policy.options["detection"] == "browser_vad"
+      next false unless job.state_queued? && job.browser_vad_pending? && (job.naming_only? || job.output_folder_id || job.processing_options["folder_mode"] == "none") && policy.options["detection"] == "browser_vad"
 
       source = current_organization.drive_items.active.lock.find(job.source_id)
-      next false unless source.parent_id == job.output_folder_id
+      next false unless source.parent_id == (job.output_folder_id || job.destination_id) || (job.naming_only? && !job.processing_options.key?("folder_mode"))
 
       if failed
         job.update!(state: "failed", error_code: "browser_vad_failed")
       else
-        job.update!(browser_vad: AiMaterials::BrowserVad.validate!(result, source))
+        job.update!(browser_vad: AiMaterials::BrowserVad.validate!(result, source, limits: job.effective_split_limits))
         if job.processing_options["transcription"] != "browser" && AiMaterials::BrowserRun.lease(job)
           AiMaterials::BrowserRun.transition(job, "handoff", payload["browser_lease"])
         end
@@ -283,8 +294,9 @@ class Api::V1::AiAudioJobsController < ApplicationController
   private
 
   def recoverable_jobs(jobs)
-    recent = jobs.order(id: :desc).limit(MAX_SOURCES)
-    waiting = jobs.where(id: AiAudioTranscriptionBatch.where(state: %w[queued running quota_waiting]).select(:ai_audio_job_id)).limit(MAX_SOURCES)
+    max_sources = AiMaterials::Limits.for_client.fetch(:max_sources)
+    recent = jobs.order(id: :desc).limit(max_sources)
+    waiting = jobs.where(id: AiAudioTranscriptionBatch.where(state: %w[queued running quota_waiting]).select(:ai_audio_job_id)).limit(max_sources)
     recent = jobs.where(id: (recent.ids + waiting.ids).uniq).order(id: :desc)
     return recent unless AiMaterials::BrowserRun.available?
 
@@ -306,11 +318,11 @@ class Api::V1::AiAudioJobsController < ApplicationController
     jobs.where(id: (pending + recent).uniq.map(&:id)).order(id: :desc)
   end
 
-  def validate_browser_vad!(payload, sources)
+  def validate_browser_vad!(payload, sources, split_limits)
     raise AiMaterials::BrowserVad::Invalid unless payload.is_a?(Hash) && payload.keys.sort == sources.map { |item| item.id.to_s }.sort
 
     sources.to_h do |source|
-      [ source.id, AiMaterials::BrowserVad.validate!(payload.fetch(source.id.to_s), source) ]
+      [ source.id, AiMaterials::BrowserVad.validate!(payload.fetch(source.id.to_s), source, limits: split_limits) ]
     end
   end
 

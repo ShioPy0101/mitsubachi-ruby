@@ -170,6 +170,7 @@ module AiMaterials
           analysis.with_lock { save_segment!(analysis, related) }
         end
         audit(batch, "completed", **metrics(payload))
+        AudioMetrics.transcription_finished!(batch.ai_audio_job)
         # The final transcript now lives on each segment. Keep durable completion
         # markers and mappings without duplicating the text after the job finishes.
         if related.all? { |part| part.state == "completed" }
@@ -343,7 +344,7 @@ module AiMaterials
         job = batch.ai_audio_job
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
-          parts: inputs.fetch(batch.id) }
+          audio_speed: job.audio_speed, parts: inputs.fetch(batch.id) }
       end
     end
 
@@ -369,7 +370,7 @@ module AiMaterials
             raise Unavailable
           end
 
-          part.merge("source_path" => paths[item.id] ||= AudioSource.segment_path!(item))
+          part.merge("source_path" => paths[item.id] ||= AudioSource.segment_audio_path!(segment, item))
         end
         [ batch.id, parts ]
       rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
@@ -395,7 +396,7 @@ module AiMaterials
         attempts: batch.attempts + 1, quota_wait_ms: batch.quota_wait_ms + waited, quota_wait_started_at: nil,
         claimed_at: now)
       { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
-        lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, parts: inputs }
+        lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, audio_speed: batch.ai_audio_job.audio_speed, parts: inputs }
     end
 
     def repack!(batch, maximum, now, attempts:, **details)
@@ -450,7 +451,7 @@ module AiMaterials
         item = job.organization.drive_items.active.find(segment.drive_item_id)
         raise Unavailable unless analyses[segment.id]&.source_sha256 == item.file_hash
 
-        [ segment.id, AudioSource.segment_path!(item) ]
+        [ segment.id, AudioSource.segment_audio_path!(segment, item) ]
       end
       batch.parts.map { |part| part.merge("source_path" => paths.fetch(part.fetch("segment_id"))) }
     end
@@ -504,7 +505,7 @@ module AiMaterials
         timestamps = TranscriptionSegments.validate!(timestamps, duration)
         raise InvalidResult if !silence && timestamps.blank?
 
-        result.slice("segment_id", "source_start_ms", "text", "silence", "language").merge("timestamps" => timestamps)
+        result.slice("segment_id", "source_start_ms", "text", "silence", "language", "timed_spans_complete").merge("timestamps" => timestamps)
       end
     rescue TranscriptionSegments::Invalid
       raise InvalidResult
@@ -527,25 +528,16 @@ module AiMaterials
 
       parts = required.flat_map(&:results).select { |part| part.fetch("segment_id") == id }.sort_by { |part| part.fetch("source_start_ms") }
       text = join_ranges(parts.filter_map { |part| part.fetch("text").presence })
+      item_start_ms = analysis.ai_audio_segment.item_start_ms
       timestamps = parts.flat_map do |part|
-        offset = part.fetch("source_start_ms") / 1000.0
+        offset = (part.fetch("source_start_ms") - item_start_ms) / 1000.0
         Array(part["timestamps"]).map { |item| item.merge("start" => item.fetch("start") + offset, "end" => item.fetch("end") + offset) }
-      end
-      if timestamps.size > 256
-        timestamps = timestamps.each_slice((timestamps.size / 256.0).ceil).map do |group|
-          { "start" => group.first.fetch("start"), "end" => group.last.fetch("end"),
-            "text" => group.pluck("text").join(" ") }
-        end
-      end
-      [ 24, 12, 6, 3, 1 ].each do |limit|
-        break if timestamps.to_json.bytesize <= 32.kilobytes
-
-        timestamps.each { |span| span["text"] = span.fetch("text").truncate(limit, omission: "") }
       end
       model = parts.filter_map { |part| part["model"] }.uniq.join(",").presence
       analysis.update!(transcription_state: "succeeded", transcription: text, transcription_model: model,
         language: parts.filter_map { |part| part["language"] }.first, transcription_segments: timestamps,
         transcribed_at: Time.current, error_code: nil)
+      TranscriptSpans.replace!(analysis, complete: parts.all? { |part| part["timed_spans_complete"] == true })
       analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
         .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all({ state: "consumed", model: model }.compact)
       SegmentAnalyses.new.enqueue_requested_summary!(analysis)
@@ -563,6 +555,7 @@ module AiMaterials
         end
       end
       audit(batch, "failed", reason: reason, retryable: retryable, **details)
+      AudioMetrics.transcription_finished!(batch.ai_audio_job)
     end
 
     def metrics(payload)
@@ -579,6 +572,8 @@ module AiMaterials
         value = payload[key]
         data[key.to_sym] = value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
       end
+      # この試行で提供元へ送った長さ（このバッチの分と要求全体）・音声作成と文字起こしの時間。
+      metrics.merge(AudioMetrics.sent(payload), PlaybackMetrics.from(payload))
     end
 
     def failure_details(payload, code)
@@ -599,8 +594,9 @@ module AiMaterials
 
     def audit(batch, event, **details)
       job = batch.ai_audio_job
+      # audio_ms はバッチの時間軸（区間の間の空白を含む）。recognition_ms がその中の処理対象。
       metadata = { provider: job.cloud_transcription_provider, batch_id: batch.id,
-        segment_count: segment_ids(batch).size, audio_ms: batch.duration_ms,
+        segment_count: segment_ids(batch).size, audio_ms: batch.duration_ms, **AudioMetrics.batch(batch),
         retry_count: [ batch.attempts - 1, 0 ].max, quota_wait_ms: batch.quota_wait_ms, **details }
       AiAuditEvent.create!(organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
         audio_job_id: job.id, event: event, operation: "transcription", details: metadata)

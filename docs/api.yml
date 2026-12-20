@@ -2482,28 +2482,35 @@ paths:
   /api/v1/system_admin/ai_system_settings:
     get:
       operationId: readAiSystemSettings
-      summary: Read the AI system settings (max_source_bytes), their allowed range, and the fixed constraints.
+      summary: Read the common AI limits and recognition compression settings.
       responses:
-        "200": { description: "data: { max_source_bytes, lock_version }, ranges, fixed." }
+        "200": { description: "data: { max_source_bytes, max_sources, max_source_duration_ms, max_segments, compression_enabled, compression_threshold_db, audio_speed, lock_version }, ranges, fixed (legacy display)." }
         "403": { $ref: "#/components/responses/Forbidden" }
     patch:
       operationId: updateAiSystemSettings
-      summary: Update the maximum source audio size. The change is recorded in ai_audit_events (operation ai_system_settings).
+      summary: Update the common audio limits. The change is recorded in ai_audit_events (operation ai_system_settings).
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [max_source_bytes, lock_version]
+              required: [lock_version]
+              minProperties: 2
               properties:
                 max_source_bytes: { type: integer, minimum: 1048576, maximum: 524288000 }
+                max_sources: { type: integer, minimum: 1, maximum: 2147483647 }
+                max_source_duration_ms: { type: integer, minimum: 3600000, maximum: 43200000 }
+                max_segments: { type: integer, minimum: 1, maximum: 1000 }
+                compression_enabled: { type: boolean }
+                compression_threshold_db: { type: integer, minimum: 0, maximum: 80 }
+                audio_speed: { type: number, minimum: 1.0, maximum: 2.0, multipleOf: 0.01 }
                 lock_version: { type: integer }
       responses:
         "200": { description: Updated settings. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { description: Another administrator changed the settings first. }
-        "422": { description: The size is outside the allowed range. }
+        "422": { description: A value is outside the allowed range. }
   /api/v1/system_admin/organizations/{organization_id}/ai_audio_settings:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2781,6 +2788,9 @@ paths:
                     mode: { type: string, nullable: true, enum: [standard, fast, server, null] }
                     model: { type: string, nullable: true, enum: [auto, small, medium, large, null] }
                     routing: { type: boolean, description: Use destination_id as the root for automatic filing after full review. }
+                    naming_only: { type: boolean, description: "With scope full only and without destination_id or routing: do not split or re-encode the source; transcribe it in ranges and rename the source DriveItem (same id, folder and extension) after the full review unless keep_names." }
+                    keep_names: { type: boolean, description: "With scope full only: preserve file names. Legacy requests without folder_mode also preserve the folder name." }
+                    folder_mode: { type: string, enum: [none, original, ai], description: "Explicit placement per source in its current parent. none places split files beside the source; original creates a folder named after the source; ai requires full scope and applies the review title to the new folder. Incompatible with routing. Omitted keeps legacy placement." }
                 browser_lease: { type: string, format: uuid }
                 start_paused: { type: boolean, description: Register browser work in the interrupted state. }
                 browser_vad:

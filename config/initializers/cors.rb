@@ -52,7 +52,7 @@ class ApiCors
         "Origin, Content-Type, Accept, X-CSRF-Token, X-Requested-With, X-Upload-Session-ID, X-Upload-ID",
       # フロントエンドのXHRがApiErrorへrequest_idを載せられるよう、
       # ブラウザから読み取るレスポンスヘッダーを明示的に公開する。
-      "Access-Control-Expose-Headers" => "Content-Disposition, X-Request-ID",
+      "Access-Control-Expose-Headers" => "Content-Disposition, X-Request-ID, Content-Range, Accept-Ranges",
       "Vary" => vary_header(existing_vary)
     }
   end

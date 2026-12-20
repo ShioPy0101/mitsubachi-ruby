@@ -69,7 +69,11 @@ module AiMaterials
             item = authorized_source!(analysis, operation)
             attributes = if operation == "transcription"
               segment = analysis.ai_audio_segment
-              { source_path: AudioSource.segment_path!(item), duration_ms: segment.end_ms - segment.start_ms }
+              # 命名のみの区間は元ファイルの範囲。Go はその範囲だけを読む（分割した素材は 0 から全体）。
+              # AI認識用の範囲（区間の先頭から）があれば、Go はその部分だけを連結して送り、時刻は区間に戻す。
+              { source_path: AudioSource.segment_audio_path!(segment, item), duration_ms: segment.end_ms - segment.start_ms,
+                source_start_ms: segment.item_start_ms, recognition_ranges: segment.recognition_ranges.presence,
+                audio_speed: segment.ai_audio_job.audio_speed, source_is_original: segment.ai_audio_job.naming_only? }.compact
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
@@ -118,14 +122,24 @@ module AiMaterials
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
           lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))
+        if operation == "transcription"
+          TranscriptSpans.replace!(analysis, complete: result["timed_spans_complete"] == true)
+        else
+          TranscriptSpans.correct!(analysis, fields[:summary][:corrected_transcription])
+        end
         # The reservation names the model planned; the result names the one
         # the Gateway used from its pool, which is what is kept.
         model = fields[(operation == "summary" ? :summary_model : :transcription_model)]
         usage.update!(state: "consumed", model: model)
+        # 文字起こしは区間・AI認識用の範囲の長さと、実際に送った長さ・処理時間も残す。
+        lengths = operation == "transcription" ? AudioMetrics.segment(analysis.ai_audio_segment).merge(AudioMetrics.sent(result)) : {}
         AnalysisLog.record(analysis, "completed", operation, reservation_id: usage.id, model: model,
           audio_ms: usage.audio_ms, request_count: usage.request_count, gateway_request_ids: gateway_request_ids(result),
-          filename_changed: renamed, **provider_post_metadata(result))
-        SegmentAnalyses.new.enqueue_requested_summary!(analysis) if operation == "transcription"
+          filename_changed: renamed, **lengths, **PlaybackMetrics.from(result), **provider_post_metadata(result))
+        if operation == "transcription"
+          SegmentAnalyses.new.enqueue_requested_summary!(analysis)
+          AudioMetrics.transcription_finished!(analysis.ai_audio_segment.ai_audio_job)
+        end
       end
     end
 
@@ -133,10 +147,12 @@ module AiMaterials
       with_lease(id, token) do |analysis, operation|
         if (retry_at = quota_retry_at(failure))
           defer_for_quota!(analysis, operation, retry_at, allocation: failure["failure_source"] == "mitsubachi",
-            **failure_metadata(failure), **provider_post_metadata(failure))
+            **failure_metadata(failure), **PlaybackMetrics.from(failure), **provider_post_metadata(failure))
         else
+          sent = operation == "transcription" ? AudioMetrics.sent(failure).slice(:sent_audio_ms) : {}
           finish_failure!(analysis, operation, "analysis_failed", dispatched == false ? "released" : "unknown",
-            **failure_metadata(failure), **provider_post_metadata(failure))
+            **failure_metadata(failure), **sent, **PlaybackMetrics.from(failure), **provider_post_metadata(failure))
+          AudioMetrics.transcription_finished!(analysis.ai_audio_segment.ai_audio_job) if operation == "transcription"
         end
       end
     end

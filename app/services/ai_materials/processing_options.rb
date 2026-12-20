@@ -34,17 +34,28 @@ module AiMaterials
     def self.for_run(policy, input)
       options = policy.options
       return options if input.nil?
-      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing]).empty?
+      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing naming_only keep_names folder_mode]).empty?
 
       scope = input.fetch("scope", nil)
       mode = input.fetch("mode", nil)
       model = input.fetch("model", nil)
       routing = input.fetch("routing", false)
-      raise Invalid unless %w[split transcription full].include?(scope) && [ true, false ].include?(routing)
+      # 命名のみ：素材を切り出さず、元ファイルの名前だけを変える。文字起こしだけにも使え、振り分けはしない。
+      naming_only = input.fetch("naming_only", false)
+      # 名前の維持：全体補正の結果でファイル・フォルダの名前を変えない。指定がなければ従来どおり変える。
+      keep_names = input.fetch("keep_names", false)
+      raise Invalid unless %w[split transcription full].include?(scope) && [ true, false ].include?(routing) &&
+        [ true, false ].include?(naming_only) && [ true, false ].include?(keep_names)
       raise Invalid if routing && scope != "full"
+      raise Invalid if keep_names && scope != "full"
+      folder_mode = input["folder_mode"]
+      raise Invalid if input.key?("folder_mode") && (!%w[none original ai].include?(folder_mode) || routing)
+      raise Invalid if folder_mode == "ai" && scope != "full"
+      raise Invalid if naming_only && (routing || (scope == "split" && folder_mode.nil?))
+      options = options.merge("folder_mode" => folder_mode) if folder_mode
       if scope == "split"
         raise Invalid unless mode.nil? && model.nil?
-        return options.merge("transcription" => "none", "gemini" => false)
+        return options.merge("transcription" => "none", "gemini" => false).merge(naming_only ? { "naming_only" => true, "detection" => "silence" } : {})
       end
 
       transcription = { "standard" => "browser", "fast" => "browser", "server" => "cloud" }[mode]
@@ -52,7 +63,9 @@ module AiMaterials
       raise Invalid unless transcription && transcription == options["transcription"] && models.fetch(mode).include?(model)
       raise Invalid if scope == "full" && !options["gemini"]
 
-      options.merge("gemini" => scope == "full", "mode" => mode, "model" => model, "routing" => routing)
+      options = options.merge("gemini" => scope == "full", "mode" => mode, "model" => model, "routing" => routing)
+      options = options.merge("naming_only" => true) if naming_only
+      keep_names ? options.merge("keep_names" => true) : options
     end
 
     def self.permits?(job, operation)
