@@ -1640,7 +1640,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_nil response.parsed_body.dig("data", "source")
   end
 
-  test "命名のみは命名まで行う実行だけで選べ、保存先や区間のファイルを受け取らない" do
+  test "元ファイル維持は分割のみと組み合わせず、保存先や区間のファイルを受け取らない" do
     migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
       Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
     end
@@ -1652,7 +1652,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true),
       provider: "gemini_transcribe")
     [
-      [ { scope: "transcription", mode: "server", model: "auto", naming_only: true }, nil ],
+      [ { scope: "split", mode: nil, model: nil, naming_only: true }, nil ],
       [ { scope: "full", mode: "server", model: "auto", naming_only: true }, destination.id ],
       [ { scope: "full", mode: "server", model: "auto", naming_only: "yes" }, nil ]
     ].each do |settings, destination_id|
@@ -1670,6 +1670,34 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       assert_equal 422, response.status
     end
     assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
+  end
+
+  test "元ファイル維持でブラウザ発話検出と文字起こしのみを実行できる" do
+    migration = Pathname.new(ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))).dirname.join("0002_browser_audio_runs.sql")
+    skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
+    ApplicationRecord.connection.execute(File.read(migration))
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "detection" => "browser_vad", "transcription" => "cloud"), provider: "whisper")
+    source = create_audio!(organization: @organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    before = source.attributes.slice("id", "name", "parent_id", "storage_key", "file_hash")
+    token = SecureRandom.uuid
+    assert_no_difference "DriveItem.count" do
+      post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true, browser_lease: token,
+        settings: { scope: "transcription", mode: "server", model: "auto", naming_only: true } }, as: :json
+      assert_response :accepted
+      job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+      assert job.naming_only?
+      assert_nil job.output_folder_id
+      vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy", duration_ms: 1000, speech_ms: 800,
+        segment_count: 1, segments: [ [ 100, 900 ] ], source_sha256: source.file_hash }
+      post "#{@path}/#{job.id}/complete_browser_vad", params: { browser_lease: token, browser_vad: vad }, as: :json
+      assert_response :accepted
+      lease = AiMaterials::WorkerJobs.new.claim
+      assert_equal job.id, lease.fetch(:id)
+      assert_equal 200, post_part(lease, "complete", [ [ 100, 900 ] ], files: false).status
+      assert_equal source.id, job.ai_audio_segments.sole.drive_item_id
+    end
+    assert_equal before, source.reload.attributes.slice(*before.keys)
   end
 
   test "命名のみの Whisper の文字起こしは元ファイルの範囲を読む" do
