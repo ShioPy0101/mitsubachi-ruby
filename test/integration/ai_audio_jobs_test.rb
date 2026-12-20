@@ -77,6 +77,36 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "長時間録音の素材・文章区間と全文を取得し、補正のある範囲だけに表示を限定しない" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 2_793_142)
+    segment.update!(drive_item: job.source, start_ms: 150_000, end_ms: 160_000)
+    positions = [ 150_000, 1_400_000, 2_715_000 ]
+    positions.each_with_index do |start, index|
+      item = index.zero? ? segment : job.ai_audio_segments.create!(drive_item: job.source, position: index + 1, start_ms: start, end_ms: start + 10_000)
+      analysis = item.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded", summary_state: "succeeded",
+        transcription: "お客様はご注意ください。次は終点です。", summary: { "summary" => "注意と終点の案内" },
+        transcription_segments: [ { "start" => 0.1, "end" => 0.3, "text" => "お客様" }, { "start" => 0.3, "end" => 0.4, "text" => "は" },
+          { "start" => 0.5, "end" => 2.0, "text" => "ご注意ください。" }, { "start" => 3.5, "end" => 5.0, "text" => "次は終点です。" } ])
+      AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    end
+    query = AiMaterials::TranscriptQuery.new(organization: @organization, source: job.source)
+    data = query.materials_page(job, 1)
+    assert_equal positions, data.fetch(:materials).pluck(:start_ms)
+    assert_equal 3, data.fetch(:transcription).scan("お客様はご注意ください。").size
+    data.fetch(:materials).each do |material|
+      assert_equal [ "お客様はご注意ください。", "次は終点です。" ], material.fetch(:sentences).pluck(:text)
+      assert_equal material[:start_ms] + 100, material[:sentences].first[:start_ms]
+      assert_equal "注意と終点の案内", material[:summary]
+    end
+    chosen = data.fetch(:materials).last
+    token = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: @actor, ids: [ chosen[:id] ], selection: "materials", before_ms: 0, after_ms: 0).fetch(:token)
+    AiMaterials::TranscriptExport.authorize!(query: query, token: token, user: @actor)
+    assert_equal [ [ 2_715_000, 2_725_000 ] ], AiMaterials::TranscriptExport.claim!(token).fetch(:ranges)
+  end
+
   test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -1964,7 +1994,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     input = review.input(job.id, token)
     assert_equal "REC0001", input.fetch(:folder_name)
     assert_equal [ first.id, second.id ], input.fetch(:items).pluck(:id)
-    plan = { folder_title: "新得 到着案内", items: [ { id: first.id, title: "到着", text: nil }, { id: second.id, title: "忘れ物", text: nil } ] }
+    plan = { folder_title: "新得 到着案内", document_summary: "到着案内と忘れ物への注意です。", items: [ { id: first.id, title: "到着", text: nil }, { id: second.id, title: "忘れ物", text: nil } ] }
     connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)} WHERE audio_job_id = #{job.id}")
     assert_no_difference "DriveItem.count" do
       review.apply(job.id, token)
@@ -1984,6 +2014,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal "まもなく新得です\nお忘れ物のないように", response.parsed_body.dig("data", "transcription")
     assert_equal "succeeded", response.parsed_body.dig("data", "transcription_state")
+    assert_equal "到着案内と忘れ物への注意です。", response.parsed_body.dig("data", "summary", "summary")
     get "#{drive_path}/audio_split_relations"
     assert_response :ok
     assert_equal [], response.parsed_body.dig("data", "runs")
