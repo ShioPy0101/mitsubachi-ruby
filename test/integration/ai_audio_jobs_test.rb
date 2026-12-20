@@ -1658,6 +1658,47 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal AiMaterials::UsageMeasure.whisper(500), AiMaterials::UsageBudget.new.send(:estimate, analysis, "transcription")
   end
 
+  test "現在のフォルダに分割した素材と元ファイルをAI命名し、既存ファイルとの衝突を回避する" do
+    migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))
+    skip "Go の全体補正スキーマを MITSUBACHI_COLLECTION_SCHEMA_SQL で指定してください" unless File.file?(migration)
+
+    connection = ApplicationRecord.connection
+    connection.execute(File.read(migration))
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    source = job.source
+    parent = @organization.drive_items.create!(name: "現在のフォルダ", owner_user: @actor, item_type: :directory)
+    source.update!(parent: parent)
+    segment.drive_item.update!(parent: parent)
+    job.update!(destination: parent, output_folder: nil, processing_options: { "gemini" => true, "transcription" => "browser", "folder_mode" => "none" })
+    conflicts = [ [ "録音タイトル", "wav" ], [ "001-素材タイトル", "mp3" ] ].map do |name, extension|
+      @organization.drive_items.create!(name: name, extension: extension, parent: parent, owner_user: @actor,
+        item_type: :file, storage_key: "#{SecureRandom.uuid}.#{extension}")
+    end
+    segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+      source_sha256: segment.drive_item.file_hash, transcription: "到着です。", summary_state: "succeeded",
+      summary: { corrected_transcription: "到着です。" })
+    AiMaterials::CollectionReview.enqueue(job)
+    token = "b" * 64
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='running', lease_token='#{token}', lease_expires_at=now()+interval '5 minutes'")
+    review = AiMaterials::CollectionReview.new
+    input = review.input(job.id, token)
+    plan = { folder_title: "録音タイトル", items: [ { id: segment.id, title: "素材タイトル", text: "到着です。" } ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
+    original = source.attributes.slice("id", "parent_id", "extension", "storage_key", "file_hash")
+    assert_no_difference "DriveItem.count" do
+      review.apply(job.id, token)
+      assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
+    end
+    assert_equal "録音タイトル (1)", source.reload.name
+    assert_equal "001-素材タイトル (1)", segment.drive_item.reload.name
+    assert_equal [ "録音タイトル", "001-素材タイトル" ], conflicts.map { |item| item.reload.name }
+    assert_equal parent.id, segment.drive_item.parent_id
+    assert_equal original, source.attributes.slice(*original.keys)
+    assert_equal wav, source.absolute_storage_path.binread
+  end
+
   test "明示保存形式の分割素材は元ファイルの横に作り、再試行時は続きから生成する" do
     destination = @organization.drive_items.create!(name: "録音先", owner_user: @actor, item_type: :directory)
     source = create_audio!(organization: @organization)
