@@ -154,6 +154,7 @@ module AiMaterials
 
     def apply(id, token)
       with_review(id, token, "applying") do |job, review|
+        DriveItems::LockPlan.new(organization: job.organization).lock_audio_placement! if job.processing_options.key?("folder_mode")
         data = snapshot(job)
         saved = JSON.parse(review.fetch("input"))
         raise SourceChanged unless saved.fetch("snapshot") == data.dig(:input, :snapshot)
@@ -173,32 +174,38 @@ module AiMaterials
           analysis = data.fetch(:analyses).fetch(segment.id)
           save_organized_analysis!(analysis, edit) if job.two_stage_collection?
           TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"])
-          title = clean_name(edit.fetch("title", nil))
+          title = job.keep_names? ? nil : clean_name(edit.fetch("title", nil))
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
-          item.update!(name: format("%03d-%s", segment.position, title))
+          name = format("%03d-%s", segment.position, title)
+          siblings = job.organization.drive_items.active.where(parent_id: item.parent_id, extension: item.extension).where.not(id: item.id)
+          item.update!(name: available_folder_name(siblings, name))
           renamed_count += 1
         end
 
         source = data.fetch(:source)
         output = data.fetch(:folder)
-        previous_folder = [ output.name, output.parent_id ]
-        folder_title = clean_name(plan.fetch("folder_title"))
-        name = folder_title || output.name
-        parent = output.parent_id
-        selected = plan["destination_id"]
-        if selected && saved.fetch("destinations", []).any? { |entry| entry["id"] == selected } &&
-            destination_candidates(job, selected: selected).any?
-          parent = selected
-        end
-        siblings = job.organization.drive_items.active.directory.where.not(id: output.id)
-        if folder_title
-          # The segment titles can omit context only when the proposed folder name is applied.
-          name = available_folder_name(siblings.where(parent_id: parent), name)
-        elsif siblings.exists?(parent_id: parent, name: name)
+        previous_folder = [ output&.name, output&.parent_id ]
+        if job.processing_options.key?("folder_mode")
+          apply_requested_names!(job, source, output, plan)
+        else
+          folder_title = job.keep_names? ? nil : clean_name(plan.fetch("folder_title"))
+          name = folder_title || output.name
           parent = output.parent_id
+          selected = plan["destination_id"]
+          if selected && saved.fetch("destinations", []).any? { |entry| entry["id"] == selected } &&
+              destination_candidates(job, selected: selected).any?
+            parent = selected
+          end
+          siblings = job.organization.drive_items.active.directory.where.not(id: output.id)
+          if folder_title
+            # The segment titles can omit context only when the proposed folder name is applied.
+            name = available_folder_name(siblings.where(parent_id: parent), name)
+          elsif siblings.exists?(parent_id: parent, name: name)
+            parent = output.parent_id
+          end
+          output.update!(parent_id: parent, name: name)
         end
-        output.update!(parent_id: parent, name: name)
         finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
         raise Unavailable unless finished == true
 
@@ -209,9 +216,10 @@ module AiMaterials
         AiAuditEvent.create!(
           organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
           audio_job_id: job.id, event: "completed", operation: "collection_review",
-          details: { source_id: source.id, output_folder_id: output.id, segment_count: edits.size,
+          details: { source_id: source.id, output_folder_id: output&.id, segment_count: edits.size,
             corrected_count: corrected_count, renamed_count: renamed_count,
-            folder_renamed: output.name != previous_folder[0], folder_moved: output.parent_id != previous_folder[1] }
+            folder_renamed: output&.name != previous_folder[0], folder_moved: output&.parent_id != previous_folder[1],
+            **(job.keep_names? ? { keep_names: true } : {}) }
         )
       end
     rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, KeyError, TypeError
@@ -265,14 +273,18 @@ module AiMaterials
       items = job.organization.drive_items.active.where(id: ids).order(:id).lock.index_by(&:id)
       source = items.fetch(job.source_id) { raise Unavailable }
       # 命名のみは出力フォルダを持たず、どの区間も元ファイルの範囲を指す。
-      folder = naming_only ? nil : items.fetch(job.output_folder_id) { raise Unavailable }
-      raise Unavailable unless source.file? && (naming_only || folder.directory?) && segments.any?
+      folder = items.fetch(job.output_folder_id) { raise Unavailable } if job.output_folder_id
+      raise Unavailable unless source.file? && (folder&.directory? || naming_only || job.processing_options["folder_mode"] == "none") && segments.any?
+
+      if job.processing_options.key?("folder_mode") && source.parent_id != (folder&.id || job.destination_id)
+        raise Unavailable
+      end
 
       identity = [ source, folder ].compact.map { |item| item.attributes.slice("id", "parent_id", "name", "extension", "updated_at") }
       records = segments.map do |segment|
         item = items.fetch(segment.drive_item_id) { raise Unavailable }
         analysis = analyses[segment.id]
-        material = naming_only ? item.id == source.id : item.extension == "mp3" && item.parent_id == folder.id
+        material = naming_only ? item.id == source.id : item.extension == "mp3" && item.parent_id == (folder&.id || job.destination_id)
         unless item.file? && material &&
             analysis&.transcription_state == "succeeded" && item.file_hash == analysis.source_sha256 &&
             !analysis.invalid_browser_transcript? &&
@@ -294,7 +306,7 @@ module AiMaterials
       end
       # 命名のみでは、録音全体に提案された名前（folder_title）を元ファイルの名前にする。
       input = {
-        source_filename: source.filename, folder_name: naming_only ? source.name : folder.name, items: records,
+        source_filename: source.filename, folder_name: folder&.name || source.name, items: records,
         snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
       }
       input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
@@ -311,8 +323,10 @@ module AiMaterials
       end
       source = data.fetch(:source)
       previous = source.name
-      title = clean_name(plan.fetch("folder_title"))
-      if title && title != source.name
+      title = job.keep_names? ? nil : clean_name(plan.fetch("folder_title"))
+      if job.processing_options.key?("folder_mode")
+        apply_requested_names!(job, source, data.fetch(:folder), plan)
+      elsif title && title != source.name
         siblings = job.organization.drive_items.active.where(parent_id: source.parent_id, extension: source.extension).where.not(id: source.id)
         source.update!(name: available_folder_name(siblings, title))
       end
@@ -327,8 +341,21 @@ module AiMaterials
         organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
         audio_job_id: job.id, event: "completed", operation: "collection_review",
         details: { source_id: source.id, naming_only: true, segment_count: edits.size, corrected_count: corrected_count,
-          source_renamed: source.name != previous }
+          source_renamed: source.name != previous, **(job.keep_names? ? { keep_names: true } : {}) }
       )
+    end
+
+    def apply_requested_names!(job, source, folder, plan)
+      title = clean_name(plan.fetch("folder_title"))
+      return unless title
+
+      targets = []
+      targets << source unless job.keep_names?
+      targets << folder if folder && job.processing_options["folder_mode"] == "ai"
+      targets.each do |item|
+        siblings = job.organization.drive_items.active.where(parent_id: item.parent_id, extension: item.extension).where.not(id: item.id)
+        item.update!(name: available_folder_name(siblings, title))
+      end
     end
 
     def save_organized_analysis!(analysis, edit)
