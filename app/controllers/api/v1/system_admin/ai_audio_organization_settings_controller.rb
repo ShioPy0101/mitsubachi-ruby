@@ -1,8 +1,8 @@
 class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::SystemAdmin::BaseController
   before_action :set_current_organization
 
-  # 利用許可・文字起こし方式・利用量の上限は AI利用ポリシーで管理する（組織ごとに二重に持たない）。
-  POLICY_FIELDS = %w[materials_allowed analysis_paused cloud_transcription_provider limits].freeze
+  # AIの利用許可・音声処理・利用量の設定はすべて所属ポリシーで管理する。
+  POLICY_FIELDS = %w[materials_allowed analysis_paused cloud_transcription_provider limits processing_options audio_split_settings].freeze
 
   rescue_from AiMaterials::ProcessingOptions::Invalid, with: -> {
     render_api_error(:invalid_settings, "音声処理方式を確認してください", status: :unprocessable_content)
@@ -14,12 +14,8 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
 
   def update
     body = request.request_parameters
-    options = body["processing_options"]
-    if body.key?("processing_options") && !options.is_a?(Hash)
-      raise AiMaterials::ProcessingOptions::Invalid
-    end
-    if (body.keys & POLICY_FIELDS).any? || (options && (options.keys & AiMaterials::ProcessingOptions::POLICY_KEYS).any?)
-      return render_api_error(:managed_by_policy, "AIの利用許可・文字起こし方式・利用量の上限はAI利用ポリシーで設定してください",
+    if (body.keys & POLICY_FIELDS).any?
+      return render_api_error(:managed_by_policy, "AIの利用許可・音声分割・文字起こし方式・利用量の上限はAI利用ポリシーで設定してください",
         status: :unprocessable_content)
     end
 
@@ -29,13 +25,6 @@ class Api::V1::SystemAdmin::AiAudioOrganizationSettingsController < Api::V1::Sys
 
     current_organization.with_lock do
       changes = {}
-      if options
-        current = AiMaterials::ProcessingOptions.for(current_organization)
-        tuning = AiMaterials::ProcessingOptions.validate!(current.merge(options)).except(*AiMaterials::ProcessingOptions::POLICY_KEYS)
-        record = current_organization.ai_material_tenant_setting || current_organization.build_ai_material_tenant_setting
-        record.update!(processing_options: tuning)
-        changes.merge!(record.previous_changes.slice("processing_options"))
-      end
       unless audio_only.nil?
         current_organization.update!(audio_only_uploads: audio_only)
         changes.merge!(current_organization.previous_changes.slice("audio_only_uploads"))

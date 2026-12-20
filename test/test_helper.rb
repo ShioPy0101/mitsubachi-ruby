@@ -26,8 +26,7 @@ module ActiveSupport
     # Add more helper methods to be used by all tests here...
 
     # 組織に専用の AI利用ポリシーを割り当てて変更する。options は旧来の processing_options と同じ形で、
-    # 指定すると置き換える（省略したキーは既定値）。利用許可・方式・補正はポリシーへ、音声処理の調整値は
-    # 組織の設定へ書く。上限を渡すと利用量制限を有効にする。
+    # 指定すると置き換える（省略したキーは既定値）。上限を渡すと利用量制限を有効にする。
     def configure_ai!(organization, options = nil, provider: nil, **limits)
       policy = organization.ai_usage_policy
       unless policy.name == "test-#{organization.id}"
@@ -43,8 +42,7 @@ module ActiveSupport
         method = merged["transcription"] == "cloud" ? cloud.call(policy.cloud_transcription_provider) : merged["transcription"]
         attributes.merge!(ai_enabled: merged["enabled"], transcription_method: method,
           cloud_correction: merged["gemini"] && method != "none")
-        setting = organization.ai_material_tenant_setting || organization.build_ai_material_tenant_setting
-        setting.update!(processing_options: options.except(*AiMaterials::ProcessingOptions::POLICY_KEYS))
+        attributes[:audio_split_settings] = merged.slice(*AiMaterials::ProcessingOptions::SPLIT_DEFAULTS.keys)
       elsif provider && policy.transcription_method.in?(%w[whisper gemini])
         attributes[:transcription_method] = cloud.call(nil)
       end

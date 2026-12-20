@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_010300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_010400) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -186,14 +186,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010300) do
     t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
   end
 
-  create_table "ai_material_tenant_settings", force: :cascade do |t|
-    t.jsonb "processing_options", default: {}, null: false
-    t.datetime "created_at", null: false
-    t.bigint "organization_id", null: false
-    t.datetime "updated_at", null: false
-    t.index [ "organization_id" ], name: "index_ai_material_tenant_settings_on_organization_id", unique: true
-  end
-
   create_table "ai_system_settings", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.integer "lock_version", default: 0, null: false
@@ -230,6 +222,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010300) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "audio_split_settings", default: { "noise_db" => -35, "detection" => "silence", "padding_ms" => 150, "bitrate_kbps" => 96, "minimum_silence_ms" => 500 }, null: false
     t.index [ "default_policy" ], name: "index_ai_usage_policies_single_default", unique: true, where: "default_policy"
     t.index [ "name" ], name: "index_ai_usage_policies_on_name", unique: true
     t.check_constraint "cloud_audio_daily_ms IS NULL OR cloud_audio_daily_ms >= 0", name: "ai_usage_policies_cloud_audio_daily_ms_non_negative"
@@ -589,7 +582,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010300) do
   add_foreign_key "ai_audio_transcription_batches", "ai_audio_jobs"
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
-  add_foreign_key "ai_material_tenant_settings", "organizations"
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "organizations"

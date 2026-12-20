@@ -35,14 +35,14 @@ module AiMaterials
       assert_not policy(@organization.reload).enabled?
     end
 
-    test "組織の設定に残る旧項目は使わず、音声処理の調整値だけを読む" do
-      setting = @organization.ai_material_tenant_setting
-      AiMaterialTenantSetting.where(id: setting.id).update_all(
-        processing_options: { "enabled" => false, "transcription" => "cloud", "noise_db" => -40 })
-      @organization.update!(ai_usage_policy: ai_usage_policies(:browser))
+    test "所属ポリシーの音声分割設定が反映される" do
+      browser = ai_usage_policies(:browser)
+      browser.update!(audio_split_settings: { "detection" => "browser_vad", "noise_db" => -40 })
+      @organization.update!(ai_usage_policy: browser)
 
       assert policy(@organization.reload).enabled?
       assert_equal "browser", policy(@organization).options.fetch("transcription")
+      assert_equal "browser_vad", policy(@organization).options.fetch("detection")
       assert_equal(-40, policy(@organization).options.fetch("noise_db"))
     end
 

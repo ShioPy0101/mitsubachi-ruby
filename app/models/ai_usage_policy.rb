@@ -13,6 +13,7 @@ class AiUsagePolicy < ApplicationRecord
   validates :ai_enabled, :cloud_correction, :usage_limits_enabled, inclusion: { in: [ true, false ], message: "設定値が不正です" }
   validates :transcription_method, inclusion: { in: TRANSCRIPTION_METHODS, message: "文字起こし方式が不正です" }
   validate :correction_needs_transcription
+  validate :valid_audio_split_settings
   validates(*LIMIT_ATTRIBUTES, numericality: { only_integer: true, greater_than_or_equal_to: 0,
     message: "利用量の上限は0以上の整数で指定してください" }, allow_nil: true)
   validates :cloud_audio_daily_ms, :cloud_audio_monthly_ms, numericality: { less_than_or_equal_to: 2**53 - 1,
@@ -36,7 +37,7 @@ class AiUsagePolicy < ApplicationRecord
       "enabled" => ai_enabled,
       "transcription" => { "whisper" => "cloud", "gemini" => "cloud" }.fetch(transcription_method, transcription_method),
       "gemini" => ai_enabled && cloud_correction
-    }
+    }.merge(audio_split_settings)
   end
 
   def cloud_transcription_provider
@@ -62,11 +63,17 @@ class AiUsagePolicy < ApplicationRecord
       id: id, name: name, ai_enabled: ai_enabled, transcription_method: transcription_method,
       cloud_correction: cloud_correction, usage_limits_enabled: usage_limits_enabled,
       limits: LIMIT_ATTRIBUTES.index_with { |attribute| public_send(attribute) },
-      default_policy: default_policy, lock_version: lock_version
+      audio_split_settings: audio_split_settings, default_policy: default_policy, lock_version: lock_version
     }
   end
 
   private
+
+  def valid_audio_split_settings
+    self.audio_split_settings = AiMaterials::ProcessingOptions.validate_split_settings!(audio_split_settings)
+  rescue AiMaterials::ProcessingOptions::Invalid
+    errors.add(:audio_split_settings, "音声分割の設定を確認してください")
+  end
 
   def correction_needs_transcription
     errors.add(:cloud_correction, "クラウド補正・自動命名は、文字起こしなしでは使えません") if cloud_correction && transcription_method == "none"

@@ -5,24 +5,20 @@ module AiMaterials
       "gemini" => false, "bitrate_kbps" => 96, "minimum_silence_ms" => 500,
       "noise_db" => -35, "padding_ms" => 150
     }.freeze
-    # 利用許可・文字起こし方式・クラウド補正は AI利用ポリシーが決める。組織ごとの設定に残るのは音声処理の調整値だけ。
-    POLICY_KEYS = %w[enabled transcription gemini].freeze
+    SPLIT_DEFAULTS = DEFAULTS.except("enabled", "transcription", "gemini").freeze
     MODELS = { "browser" => SegmentAnalyses::BROWSER_MODEL, "cloud" => UsageBudget::TRANSCRIPTION_MODEL }.freeze
 
     class Invalid < StandardError; end
 
     def self.for(organization)
-      tuning = (organization.ai_material_tenant_setting&.processing_options || {}).except(*POLICY_KEYS)
-      DEFAULTS.merge(tuning).merge(organization.ai_usage_policy.processing_options)
+      organization.ai_usage_policy.processing_options
     end
 
-    def self.validate!(input)
-      raise Invalid unless input.is_a?(Hash) && (input.keys - DEFAULTS.keys).empty?
+    def self.validate_split_settings!(input)
+      raise Invalid unless input.is_a?(Hash) && (input.keys - SPLIT_DEFAULTS.keys).empty?
 
-      options = DEFAULTS.merge(input)
-      unless [ true, false ].include?(options["enabled"]) && [ true, false ].include?(options["gemini"]) &&
-          %w[silence browser_vad].include?(options["detection"]) && %w[none browser cloud].include?(options["transcription"]) &&
-          (!options["gemini"] || options["transcription"] != "none") &&
+      options = SPLIT_DEFAULTS.merge(input)
+      unless %w[silence browser_vad].include?(options["detection"]) &&
           [ 64, 96, 128, 192 ].include?(options["bitrate_kbps"]) && options["bitrate_kbps"].is_a?(Integer) &&
           { "minimum_silence_ms" => 100..5000, "noise_db" => -80..-10, "padding_ms" => 0..1000 }.all? { |key, range| options[key].is_a?(Integer) && range.cover?(options[key]) }
         raise Invalid

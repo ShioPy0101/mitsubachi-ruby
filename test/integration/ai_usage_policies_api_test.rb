@@ -59,6 +59,29 @@ class AiUsagePoliciesApiTest < ActionDispatch::IntegrationTest
     assert_equal %w[policy_created policy_updated policy_default_changed policy_default_changed policy_deleted], events
   end
 
+  test "音声分割設定をポリシーで変更すると所属組織すべてに反映される" do
+    sign_in_with_magic_link(@admin)
+    policy = ai_usage_policies(:browser)
+    organizations = [ organizations(:one), organizations(:two) ]
+    organizations.each { |organization| organization.update!(ai_usage_policy: policy) }
+
+    patch "#{@path}/#{policy.id}", params: { lock_version: policy.lock_version,
+      audio_split_settings: { detection: "browser_vad", bitrate_kbps: 128, noise_db: -40 } }, as: :json
+    assert_response :ok
+    settings = response.parsed_body.dig("data", "audio_split_settings")
+    assert_equal "browser_vad", settings.fetch("detection")
+    assert_equal 128, settings.fetch("bitrate_kbps")
+    assert_equal 500, settings.fetch("minimum_silence_ms")
+    organizations.each do |organization|
+      assert_equal settings, AiMaterials::ProcessingOptions.for(organization.reload).slice(*settings.keys)
+    end
+
+    patch "#{@path}/#{policy.id}", params: { lock_version: policy.reload.lock_version,
+      audio_split_settings: { noise_db: -100 } }, as: :json
+    assert_response :unprocessable_content
+    assert_equal settings, policy.reload.audio_split_settings
+  end
+
   test "所属組織があるポリシーは削除できない" do
     sign_in_with_magic_link(@admin)
     delete "#{@path}/#{ai_usage_policies(:disabled).id}"

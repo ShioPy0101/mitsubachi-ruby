@@ -6,7 +6,7 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
 
   class InvalidInput < StandardError; end
 
-  rescue_from InvalidInput, AiMaterials::UsageBudget::InvalidLimit, with: -> {
+  rescue_from InvalidInput, AiMaterials::UsageBudget::InvalidLimit, AiMaterials::ProcessingOptions::Invalid, with: -> {
     render_api_error(:invalid_policy, "ポリシーの設定を確認してください", status: :unprocessable_content)
   }
   rescue_from ActiveRecord::StaleObjectError, with: -> {
@@ -129,6 +129,13 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
     end
     if body.key?("limits")
       attributes.merge!(AiMaterials::UsageBudget.settings_input(body["limits"]).transform_keys(&:to_sym))
+    end
+    if body.key?("audio_split_settings")
+      settings = body["audio_split_settings"]
+      raise InvalidInput unless settings.is_a?(Hash)
+
+      current = @policy&.audio_split_settings || AiMaterials::ProcessingOptions::SPLIT_DEFAULTS
+      attributes[:audio_split_settings] = AiMaterials::ProcessingOptions.validate_split_settings!(current.merge(settings))
     end
     attributes
   end
