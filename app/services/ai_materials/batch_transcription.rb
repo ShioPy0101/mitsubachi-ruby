@@ -344,7 +344,7 @@ module AiMaterials
         job = batch.ai_audio_job
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
-          parts: inputs.fetch(batch.id) }
+          audio_speed: job.audio_speed, parts: inputs.fetch(batch.id) }
       end
     end
 
@@ -396,7 +396,7 @@ module AiMaterials
         attempts: batch.attempts + 1, quota_wait_ms: batch.quota_wait_ms + waited, quota_wait_started_at: nil,
         claimed_at: now)
       { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
-        lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, parts: inputs }
+        lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, audio_speed: batch.ai_audio_job.audio_speed, parts: inputs }
     end
 
     def repack!(batch, maximum, now, attempts:, **details)
@@ -573,7 +573,7 @@ module AiMaterials
         data[key.to_sym] = value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
       end
       # この試行で提供元へ送った長さ（このバッチの分と要求全体）・音声作成と文字起こしの時間。
-      metrics.merge(AudioMetrics.sent(payload))
+      metrics.merge(AudioMetrics.sent(payload), PlaybackMetrics.from(payload))
     end
 
     def failure_details(payload, code)

@@ -101,6 +101,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010300) do
     t.jsonb "processing_options"
     t.string "split_stage"
     t.string "cloud_transcription_provider", default: "whisper", null: false
+    t.jsonb "split_limits"
     t.string "source_sha256"
     t.bigint "source_duration_ms"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
@@ -199,8 +200,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010300) do
     t.bigint "max_source_bytes", default: 157286400, null: false
     t.boolean "singleton", default: true, null: false
     t.datetime "updated_at", null: false
+    t.integer "max_sources", default: 20, null: false
+    t.integer "max_source_duration_ms", default: 21600000, null: false
+    t.integer "max_segments", default: 1000, null: false
+    t.boolean "compression_enabled", default: true, null: false
+    t.integer "compression_threshold_db", default: 18, null: false
+    t.decimal "audio_speed", precision: 3, scale: 2, default: "1.0", null: false
     t.index [ "singleton" ], name: "index_ai_system_settings_on_singleton", unique: true
     t.check_constraint "max_source_bytes >= 1048576 AND max_source_bytes <= 524288000", name: "ai_system_settings_max_source_bytes"
+    t.check_constraint "audio_speed >= 1.0 AND audio_speed <= 2.0", name: "ai_system_settings_audio_speed"
+    t.check_constraint "compression_threshold_db >= 0 AND compression_threshold_db <= 80", name: "ai_system_settings_compression_threshold"
+    t.check_constraint "max_segments >= 1 AND max_segments <= 1000", name: "ai_system_settings_max_segments"
+    t.check_constraint "max_source_duration_ms >= 3600000 AND max_source_duration_ms <= 43200000", name: "ai_system_settings_max_source_duration"
+    t.check_constraint "max_sources > 0", name: "ai_system_settings_max_sources"
     t.check_constraint "singleton", name: "ai_system_settings_singleton"
   end
 

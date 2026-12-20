@@ -193,6 +193,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "一括文字起こしはプロバイダーを固定し、利用枠待ちの処理を先送りする" do
+    AiSystemSetting.create!(audio_speed: 1.5)
     first = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
     configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
@@ -224,6 +225,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     lease = scheduler.claim
     assert_equal 2, lease.fetch(:parts).size
     assert_equal 1950, lease.fetch(:duration_ms)
+    assert_equal 1.5, lease.fetch(:audio_speed)
     scheduler.permit(lease.fetch(:id), lease.fetch(:lease_token))
     retry_at = 10.minutes.from_now
     scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token),
@@ -258,7 +260,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       part.slice("segment_id", "source_start_ms").merge("text" => index.zero? ? "東京" : "", "silence" => index.positive?,
         "timestamps" => index.zero? ? [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ] : [])
     end
-    scheduler.complete(next_lease.fetch(:id), next_lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
+    scheduler.complete(next_lease.fetch(:id), next_lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1,
+      "audio_speed" => 1.5, "speed_input_ms" => 1950, "speed_output_ms" => 1300 })
+    playback = AiAuditEvent.where(audio_job_id: next_lease.fetch(:job_id), event: "completed", operation: "transcription").last.details
+    assert_equal [ 1.5, 1950, 1300, 33.3 ], playback.values_at("audio_speed", "speed_input_ms", "speed_output_ms", "speed_reduction_percent")
     assert_equal "completed", AiAudioTranscriptionBatch.find(next_lease.fetch(:id)).state
     assert_nil scheduler.claim
     completed = jobs.find { |job| job.id == next_lease.fetch(:job_id) }.ai_audio_segments.order(:position).map(&:ai_audio_analysis)
@@ -755,6 +760,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   test "Workers AIの原文を保存した後も鉄道補正を自動予約する" do
     segment = create_analysis_segment!
+    segment.ai_audio_job.update!(split_limits: AiMaterials::Limits.current_split_limits.merge("audio_speed" => 1.25))
     path = segment.drive_item.absolute_storage_path
     FileUtils.mkdir_p(path.dirname)
     path.binwrite("ID3\x03\x00\x00\x00\x00\x00\x00".b)
@@ -766,12 +772,15 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     worker = AiMaterials::AnalysisWorker.new
     transcription_job = worker.claim
     assert_equal "transcription", transcription_job[:operation]
+    assert_equal 1.25, transcription_job[:audio_speed]
     segments = [ { "start" => 0, "end" => 0.8, "text" => "新宿行きです。" } ]
     worker.complete(id: transcription_job[:id], token: transcription_job[:lease_token], result: {
-      "transcription" => "新宿行きです。", "model" => "mock", "audio_ms" => 1000, "request_count" => 1,
-      "segments" => segments
+      "transcription" => "新宿行きです。", "model" => "mock", "audio_ms" => 800, "request_count" => 1,
+      "audio_speed" => 1.25, "speed_input_ms" => 1000, "speed_output_ms" => 800, "segments" => segments
     })
 
+    playback = AiAuditEvent.where(analysis_id: transcription_job[:id], event: "completed", operation: "transcription").last.details
+    assert_equal [ 1.25, 1000, 800, 20.0 ], playback.values_at("audio_speed", "speed_input_ms", "speed_output_ms", "speed_reduction_percent")
     summary_job = worker.claim
     assert_equal "summary", summary_job[:operation]
     assert_equal "新宿行きです。", summary_job[:transcription]
@@ -1526,8 +1535,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     options = AiMaterials::WorkerJobs.new.claim.fetch(:split_options)
     assert_equal({ "bitrate_kbps" => 96, "minimum_silence_ms" => 500, "noise_db" => -35, "padding_ms" => 150,
-      "browser_transcription" => false, "maximum_duration_ms" => AiMaterials::Limits::MAX_SOURCE_DURATION_MS,
-      "maximum_segments" => AiMaterials::Limits::MAX_SEGMENTS }, options)
+      "browser_transcription" => false, "maximum_duration_ms" => AiMaterials::Limits::DEFAULT_MAX_SOURCE_DURATION_MS,
+      "maximum_segments" => AiMaterials::Limits::DEFAULT_MAX_SEGMENTS, "compression_enabled" => true, "compression_threshold_db" => 18 }, options)
 
     configure_ai!(@organization, { "enabled" => true, "transcription" => "browser", "noise_db" => -40 })
     second = create_audio!(organization: @organization)
@@ -1537,14 +1546,33 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ -40, true, AiMaterials::Limits::BROWSER_SEGMENT_MS ], options.values_at("noise_db", "browser_transcription", "maximum_segment_ms")
   end
 
+  test "選択件数と分割上限は共通設定に従い、開始済みジョブには保存した値を使う" do
+    setting = AiSystemSetting.create!(max_sources: 1, max_source_duration_ms: 8.hours.in_milliseconds.to_i, max_segments: 12, compression_enabled: false, compression_threshold_db: 25, audio_speed: 1.25)
+    first = create_audio!(organization: @organization)
+    second = create_audio!(organization: @organization)
+    post @path, params: { source_ids: [ first.id, second.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :bad_request
+    post @path, params: { source_ids: [ first.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+    assert_equal({ "max_source_duration_ms" => 8.hours.in_milliseconds.to_i, "max_segments" => 12, "compression_enabled" => false, "compression_threshold_db" => 25, "audio_speed" => 1.25 }, job.split_limits)
+    setting.update!(max_sources: 2, max_source_duration_ms: 4.hours.in_milliseconds.to_i, max_segments: 5, compression_enabled: true, compression_threshold_db: 15)
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal [ 8.hours.in_milliseconds.to_i, 12, false, 25 ], lease.fetch(:split_options).values_at("maximum_duration_ms", "maximum_segments", "compression_enabled", "compression_threshold_db")
+    post @path, params: { source_ids: [ second.id ], submission_id: SecureRandom.uuid }, as: :json
+    assert_response :accepted
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal [ 4.hours.in_milliseconds.to_i, 5, true, 15 ], lease.fetch(:split_options).values_at("maximum_duration_ms", "maximum_segments", "compression_enabled", "compression_threshold_db")
+  end
+
   test "利用者の設定 API は入力の確認に使う上限を返す" do
     AiSystemSetting.create!(max_source_bytes: 200.megabytes)
     get "/api/v1/organizations/#{@organization.id}/audio_preferences"
     assert_response :ok
     limits = response.parsed_body.dig("data", "limits")
     assert_equal 200.megabytes, limits.fetch("max_source_bytes")
-    assert_equal AiMaterials::Limits::MAX_SOURCES, limits.fetch("max_sources")
-    assert_equal AiMaterials::Limits::MAX_SEGMENTS, limits.fetch("max_segments")
+    assert_equal AiMaterials::Limits::DEFAULT_MAX_SOURCES, limits.fetch("max_sources")
+    assert_equal AiMaterials::Limits::DEFAULT_MAX_SEGMENTS, limits.fetch("max_segments")
   end
 
   test "長い音声の区間を分けて受け取り、失敗した分割は公開済みの区間の続きから再開する" do
