@@ -7,7 +7,11 @@ module AiMaterials
 
     def prepare_folder!(job, source)
       folder = create_output_folder!(job, source, job.destination)
-      source.update!(parent: folder, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
+      if job.processing_options&.key?("folder_mode")
+        source.update!(parent: folder)
+      else
+        source.update!(parent: folder, name: "000-#{source.name.sub(/\A000[-_](?=.)/, '')}")
+      end
       job.update!(output_folder: folder)
     end
 
@@ -106,12 +110,13 @@ module AiMaterials
       committed = false
       job.with_lock do
         verify_lease!(job, token)
+        DriveItems::LockPlan.new(organization: job.organization).lock_audio_placement! if job.processing_options&.key?("folder_mode")
         source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.source_path!(source)
         start = validate_part!(job, offset, intervals)
-        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !naming_only
+        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !naming_only && job.processing_options&.fetch("folder_mode", nil) != "none"
         intervals.zip(naming_only ? [] : files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
-          item = naming_only ? source : publish_segment!(job, folder, file, position, published)
+          item = naming_only ? source : publish_segment!(job, folder || destination, file, position, published)
           job.ai_audio_segments.create!(drive_item: item, position: position, start_ms: start_ms, end_ms: end_ms,
             recognition_ranges: ranges)
         end
@@ -136,9 +141,14 @@ module AiMaterials
     end
 
     def create_output_folder!(job, source, destination)
+      name = "#{source.name}_MP3_#{job.id}"
+      if job.processing_options&.key?("folder_mode")
+        name = DriveItems::NameConflict.new(organization: job.organization, parent_id: destination&.id,
+          name: source.name, extension: nil).details.fetch(:suggested_name)
+      end
       job.organization.drive_items.create!(
         parent: destination, owner_user: job.organization_membership.user,
-        name: "#{source.name}_MP3_#{job.id}", item_type: :directory
+        name: name, item_type: :directory
       )
     end
 
@@ -164,6 +174,9 @@ module AiMaterials
       end
       destination = scope.directory.find(job.destination_id) if job.destination_id
       folder = scope.directory.find(job.output_folder_id) if job.output_folder_id
+      if job.processing_options&.key?("folder_mode") && source.parent_id != (folder&.id || destination&.id)
+        raise NotAuthorized
+      end
       [ source, destination, folder ]
     end
 
@@ -215,6 +228,11 @@ module AiMaterials
       storage_key = "#{SecureRandom.uuid}.mp3"
       path = DriveItem.storage_root.join(DriveItem.storage_relative_path_for(storage_key))
       name = AiAudioSegment.provisional_name(position)
+      if job.processing_options&.key?("folder_mode")
+        name = "#{job.source.name.truncate_bytes(200, omission: '')}_#{name}"
+        name = DriveItems::NameConflict.new(organization: job.organization, parent_id: folder&.id,
+          name: name, extension: "mp3").details.fetch(:suggested_name)
+      end
       upload = ActionDispatch::Http::UploadedFile.new(tempfile: file.fetch(:tempfile), filename: "#{name}.mp3", type: "audio/mpeg")
       staged = DriveItems::StoredFileInspector.copy_upload!(uploaded_file: upload, storage_path: path, filename: upload.original_filename, storage_key: storage_key)
       segment = job.organization.drive_items.create!(

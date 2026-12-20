@@ -1658,12 +1658,72 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal AiMaterials::UsageMeasure.whisper(500), AiMaterials::UsageBudget.new.send(:estimate, analysis, "transcription")
   end
 
+  test "明示保存形式の分割素材は元ファイルの横に作り、再試行時は続きから生成する" do
+    destination = @organization.drive_items.create!(name: "録音先", owner_user: @actor, item_type: :directory)
+    source = create_audio!(organization: @organization)
+    source.update!(parent: destination, name: "録音")
+    original = source.attributes.slice("id", "name", "parent_id", "storage_key", "file_hash")
+    settings = { scope: "split", mode: nil, model: nil, folder_mode: "none" }
+    post @path, params: { source_ids: [ source.id ], destination_id: destination.id, submission_id: SecureRandom.uuid, organize: true, settings: settings }, as: :json
+    assert_response :accepted
+    job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+    assert_nil job.output_folder_id
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    assert_equal 200, post_part(lease, "segments", [ [ 0, 1000 ] ], offset: 0).status
+    worker.fail(job_id: job.id, token: lease[:lease_token])
+    job.reload.update!(state: "queued", error_code: nil)
+    lease = worker.claim
+    assert_equal 1, lease[:published_segments]
+    assert_equal 200, post_part(lease, "complete", [ [ 1000, 2000 ] ], offset: 1).status
+    assert_equal [ destination.id, destination.id ], job.ai_audio_segments.map { |segment| segment.drive_item.parent_id }
+    assert_nil job.reload.output_folder_id
+    assert_equal original, source.reload.attributes.slice(*original.keys)
+    assert_equal wav, source.absolute_storage_path.binread
+  end
+
+  test "フォルダだけの操作は元ファイルごとに独立し、同じ送信IDで重複作成しない" do
+    parent = @organization.drive_items.create!(name: "録音先", owner_user: @actor, item_type: :directory)
+    sources = Array.new(2) { create_audio!(organization: @organization) }
+    sources.each_with_index { |source, index| source.update!(name: "録音#{index}", parent: parent) }
+    existing = @organization.drive_items.create!(name: "録音0", parent: parent, owner_user: @actor, item_type: :directory)
+    params = { source_ids: sources.map(&:id), destination_id: parent.id, submission_id: SecureRandom.uuid, organize: true,
+      settings: { scope: "split", mode: nil, model: nil, naming_only: true, folder_mode: "original" } }
+    assert_difference "DriveItem.count", 2 do
+      post @path, params: params, as: :json
+      assert_response :accepted
+    end
+    jobs = AiAudioJob.where(id: response.parsed_body.fetch("data").pluck("id")).order(:source_id).to_a
+    assert jobs.all?(&:state_completed?)
+    assert_equal 2, jobs.map(&:output_folder_id).uniq.size
+    assert_not_equal existing.id, jobs.first.output_folder_id
+    assert_not_equal existing.name, jobs.first.output_folder.name
+    jobs.zip(sources).each do |job, source|
+      assert_equal job.output_folder_id, source.reload.parent_id
+      assert_equal parent.id, job.output_folder.parent_id
+      assert_equal 0, job.ai_audio_segments.count
+      assert_equal wav, source.absolute_storage_path.binread
+    end
+    assert_no_difference [ "DriveItem.count", "AiAudioJob.count" ] do
+      post @path, params: params, as: :json
+      assert_response :accepted
+    end
+  end
+
   test "命名のみは元ファイルを分割・移動せず、範囲ごとに文字起こしして元ファイルだけを改名する" do
     naming_only_review(keep_names: false)
   end
 
   test "名前の維持を指定した命名のみは、全体補正の結果を保存しても元ファイル名を変えない" do
     naming_only_review(keep_names: true)
+  end
+
+  test "分割なしでAIフォルダ命名だけを行い元ファイル名を保持する" do
+    naming_only_review(keep_names: true, folder_mode: "ai")
+  end
+
+  test "分割なしでAIファイル命名だけを行い元ファイル名のフォルダを保持する" do
+    naming_only_review(keep_names: false, folder_mode: "original")
   end
 
   test "元ファイル維持は分割のみと組み合わせず、保存先や区間のファイルを受け取らない" do
@@ -1764,7 +1824,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   private
 
-  def naming_only_review(keep_names:)
+  def naming_only_review(keep_names:, folder_mode: nil)
     migration = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
       Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
     end
@@ -1779,8 +1839,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud", "gemini" => true),
       provider: "gemini_transcribe")
     settings = { scope: "full", mode: "server", model: "auto", routing: false, naming_only: true, keep_names: keep_names }
-    assert_no_difference "DriveItem.count" do
-      post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true, settings: settings }, as: :json
+    settings[:folder_mode] = folder_mode if folder_mode
+    assert_difference "DriveItem.count", folder_mode ? 1 : 0 do
+      post @path, params: { source_ids: [ source.id ], destination_id: folder_mode ? folder.id : nil, submission_id: SecureRandom.uuid, organize: true, settings: settings }, as: :json
       assert_response :accepted
     end
     job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
@@ -1792,9 +1853,16 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     else
       assert_nil response.parsed_body.dig("data", 0, "processing_options", "keep_names")
     end
-    assert_nil job.output_folder_id
-    assert_nil job.destination_id
-    assert_equal [ folder.id, "REC0001" ], source.reload.values_at(:parent_id, :name)
+    if folder_mode
+      assert_equal folder.id, job.destination_id
+      assert_equal "REC0001", job.output_folder.name
+      assert_equal job.output_folder_id, source.reload.parent_id
+      original["parent_id"] = job.output_folder_id
+    else
+      assert_nil job.output_folder_id
+      assert_nil job.destination_id
+      assert_equal [ folder.id, "REC0001" ], source.reload.values_at(:parent_id, :name)
+    end
 
     lease = AiMaterials::WorkerJobs.new.claim
     assert_equal true, lease.dig(:split_options, "naming_only")
@@ -1837,6 +1905,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       review.apply(job.id, token)
     end
     source.reload
+    assert_equal(folder_mode == "ai" ? "新得 到着案内" : "REC0001", job.output_folder.reload.name) if folder_mode
     assert_equal keep_names ? "REC0001" : "新得 到着案内", source.name
     assert_equal original, source.attributes.slice("id", "parent_id", "extension", "storage_key", "file_hash")
     assert_equal wav, source.absolute_storage_path.binread

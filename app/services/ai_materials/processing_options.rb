@@ -34,7 +34,7 @@ module AiMaterials
     def self.for_run(policy, input)
       options = policy.options
       return options if input.nil?
-      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing naming_only keep_names]).empty?
+      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing naming_only keep_names folder_mode]).empty?
 
       scope = input.fetch("scope", nil)
       mode = input.fetch("mode", nil)
@@ -48,10 +48,14 @@ module AiMaterials
         [ true, false ].include?(naming_only) && [ true, false ].include?(keep_names)
       raise Invalid if routing && scope != "full"
       raise Invalid if keep_names && scope != "full"
-      raise Invalid if naming_only && (scope == "split" || routing)
+      folder_mode = input["folder_mode"]
+      raise Invalid if input.key?("folder_mode") && (!%w[none original ai].include?(folder_mode) || routing)
+      raise Invalid if folder_mode == "ai" && scope != "full"
+      raise Invalid if naming_only && (routing || (scope == "split" && folder_mode.nil?))
+      options = options.merge("folder_mode" => folder_mode) if folder_mode
       if scope == "split"
         raise Invalid unless mode.nil? && model.nil?
-        return options.merge("transcription" => "none", "gemini" => false)
+        return options.merge("transcription" => "none", "gemini" => false).merge(naming_only ? { "naming_only" => true, "detection" => "silence" } : {})
       end
 
       transcription = { "standard" => "browser", "fast" => "browser", "server" => "cloud" }[mode]

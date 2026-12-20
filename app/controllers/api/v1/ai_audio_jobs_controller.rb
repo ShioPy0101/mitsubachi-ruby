@@ -54,7 +54,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
     raise AiMaterials::ProcessingOptions::Invalid if options["routing"] && destination.nil?
     # 命名のみは元ファイルをその場で改名するだけなので、保存先を持たない。
     naming_only = options["naming_only"] == true
-    raise AiMaterials::ProcessingOptions::Invalid if naming_only && destination
+    raise AiMaterials::ProcessingOptions::Invalid if naming_only && destination && !options.key?("folder_mode")
     vad = request.request_parameters["browser_vad"]
     browser_vad = options["detection"] == "browser_vad"
     if (!vad.nil? && !browser_vad) || (vad.nil? && browser_vad && !organize)
@@ -76,11 +76,13 @@ class Api::V1::AiAudioJobsController < ApplicationController
       next :limited if scope.where(state: %w[queued running]).count { |job| job.browser_run_state != "ended" } + sources.size > MAX_SOURCES
 
       # 同じユーザーの並行リクエストはこのロックで直列化し、処理中の同一素材を再登録しない。
+      DriveItems::LockPlan.new(organization: current_organization).lock_audio_placement! if options.key?("folder_mode")
       if destination
         DriveItems::LockPlan.new(organization: current_organization).lock_active_parent_with_items!(destination.id, sources)
       else
         sources.sort_by(&:id).each(&:lock!)
       end
+      raise AiMaterials::ProcessingOptions::Invalid if options.key?("folder_mode") && sources.any? { |source| source.parent_id != destination&.id }
       running = AiAudioJob.where(organization: current_organization, source_id: sources.map(&:id))
         .includes(ai_audio_segments: :ai_audio_analysis).to_a
       next :duplicate if running.any?(&:organizing_in_progress?)
@@ -99,7 +101,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
           AiMaterials::BrowserRun.register(job, lease)
           AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
         end
-        AiMaterials::WorkerJobs.new.prepare_folder!(job, source) if organize && !naming_only
+        if organize && (options.key?("folder_mode") ? options["folder_mode"] != "none" : !naming_only)
+          AiMaterials::WorkerJobs.new.prepare_folder!(job, source)
+        end
+        job.update!(state: "completed") if naming_only && options["transcription"] == "none"
         AiMaterials::CollectionReview.enqueue(job) if organize && options["gemini"]
         saved_vad = job.browser_vad
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user,
@@ -206,10 +211,10 @@ class Api::V1::AiAudioJobsController < ApplicationController
       next true if result && result == job.browser_vad
       next true if failed && job.state_failed? && job.error_code == "browser_vad_failed"
       next true if failed && job.browser_vad.present?
-      next false unless job.state_queued? && job.browser_vad_pending? && (job.naming_only? || job.output_folder_id) && policy.options["detection"] == "browser_vad"
+      next false unless job.state_queued? && job.browser_vad_pending? && (job.naming_only? || job.output_folder_id || job.processing_options["folder_mode"] == "none") && policy.options["detection"] == "browser_vad"
 
       source = current_organization.drive_items.active.lock.find(job.source_id)
-      next false unless job.naming_only? || source.parent_id == job.output_folder_id
+      next false unless source.parent_id == (job.output_folder_id || job.destination_id) || (job.naming_only? && !job.processing_options.key?("folder_mode"))
 
       if failed
         job.update!(state: "failed", error_code: "browser_vad_failed")
