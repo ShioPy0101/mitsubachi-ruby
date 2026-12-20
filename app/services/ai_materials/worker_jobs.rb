@@ -27,7 +27,7 @@ module AiMaterials
             job.update!(state: "failed", error_code: "source_unavailable")
             next
           end
-          job.update!(state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
+          job.update!(split_limits: job.effective_split_limits, state: "running", split_stage: job.browser_vad ? "generating" : "detecting", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
           published = job.ai_audio_segments
           {
             id: job.id, organization_id: job.organization_id, source_path: source_path,
@@ -114,13 +114,13 @@ module AiMaterials
       published&.each { |path| FileUtils.rm_f(path) } unless committed
     end
 
-    # 音声処理の値はジョブ作成時のスナップショット、長さ・区間数の上限は Ruby の今の値。
+    # 音声処理の値はジョブ作成時のスナップショット、長さ・区間数の上限もジョブのスナップショット。
     # browser_transcription は maximum_segment_ms を読まない古い Go のために残す。
     def split_options(job)
       options = ProcessingOptions::DEFAULTS.merge(job.processing_options || {})
       browser = options["transcription"] == "browser"
       options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
-        .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser))
+        .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser, split_limits: job.effective_split_limits))
     end
 
     def create_output_folder!(job, source, destination)
@@ -173,11 +173,12 @@ module AiMaterials
       published = job.ai_audio_segments
       count = published.count
       raise InvalidOutput unless (offset.nil? && count.zero?) || offset.eql?(count)
-      raise InvalidOutput if count + intervals.length > Limits::MAX_SEGMENTS
+      limits = job.effective_split_limits
+      raise InvalidOutput if count + intervals.length > limits.fetch("max_segments")
 
       cursor = published.maximum(:end_ms) || 0
       intervals.each do |start_ms, end_ms|
-        raise InvalidOutput unless start_ms >= cursor && end_ms > start_ms && end_ms <= Limits::MAX_SOURCE_DURATION_MS
+        raise InvalidOutput unless start_ms >= cursor && end_ms > start_ms && end_ms <= limits.fetch("max_source_duration_ms")
 
         cursor = end_ms
       end
