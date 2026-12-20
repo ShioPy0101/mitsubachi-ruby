@@ -46,12 +46,17 @@ module AiMaterials
     # rows groups them for display and selection, without inventing new times.
     # When the raw text cannot be matched to all timed rows, leave the raw
     # rows available and keep the corrected transcript on the analysis.
-    def correct!(analysis, corrected, changes: nil)
-      return unless corrected.is_a?(String) && corrected.present?
-
+    # breaks: the rows (numbered from 1) where the review starts a sentence.
+    # Sentences only group whole timed rows; a row is never cut, so no time
+    # is invented and the raw rows stay as they are.
+    def correct!(analysis, corrected, changes: nil, breaks: nil)
       spans = analysis.ai_audio_transcript_spans.order(:position).to_a
       return if spans.empty?
       base = analysis.transcription.to_s
+      sentences = sentence_ranges(breaks, spans.size)
+      corrected = base if !(corrected.is_a?(String) && corrected.present?) && sentences
+      return unless corrected.is_a?(String) && corrected.present?
+
       offsets = text_offsets(base, spans)
       return unless offsets
       edits = replacement_offsets(base, corrected, changes)
@@ -63,6 +68,11 @@ module AiMaterials
         last = offsets.rindex { |left, _right| left < finish } || first
         related = groups.select { |left, right| left <= [ first, last ].max && right >= first }
         next if related.empty?
+        groups -= related
+        groups << [ related.map(&:first).min, related.map(&:last).max ]
+      end
+      sentences&.each do |first, last|
+        related = groups.select { |left, right| left <= last && right >= first }
         groups -= related
         groups << [ related.map(&:first).min, related.map(&:last).max ]
       end
@@ -78,6 +88,14 @@ module AiMaterials
         analysis.ai_audio_transcript_spans.where(id: members.map(&:id)).update_all(group_position: members.first.position)
         members.first.update!(corrected_text: text.strip)
       end
+    end
+
+    def sentence_ranges(breaks, size)
+      return unless breaks.is_a?(Array) && breaks.any?
+      return unless breaks.all? { |unit| unit.is_a?(Integer) && unit.between?(2, size) } && breaks.each_cons(2).all? { |a, b| a < b }
+
+      starts = [ 0 ] + breaks.map { |unit| unit - 1 }
+      starts.zip(starts.drop(1).map { |start| start - 1 } + [ size - 1 ])
     end
 
     def text_offsets(base, spans)

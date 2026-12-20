@@ -173,7 +173,7 @@ module AiMaterials
           edit = edits.fetch(segment.id) { raise InvalidOutput }
           analysis = data.fetch(:analyses).fetch(segment.id)
           save_organized_analysis!(analysis, edit) if job.two_stage_collection?
-          TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"])
+          TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
           title = job.keep_names? ? nil : clean_name(edit.fetch("title", nil))
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
@@ -298,6 +298,8 @@ module AiMaterials
         {
           id: segment.id, position: segment.position, start_ms: segment.start_ms, end_ms: segment.end_ms,
           filename: item.filename, raw: analysis.transcription.to_s,
+          # Timed rows the review may group into sentences (bounded like the Gateway input).
+          units: analysis.ai_audio_transcript_spans.order(:position).limit(1001).pluck(:raw_text).then { |units| units.size <= 1000 ? units : nil },
           corrected: analysis.summary&.fetch("corrected_transcription", nil),
           formatted: analysis.summary&.fetch("summary", nil),
           proposed_filename: analysis.summary&.fetch("filename_title", nil),
@@ -319,7 +321,7 @@ module AiMaterials
         edit = edits.fetch(segment.id) { raise InvalidOutput }
         analysis = data.fetch(:analyses).fetch(segment.id)
         save_organized_analysis!(analysis, edit) if job.two_stage_collection?
-        TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"])
+        TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
       end
       source = data.fetch(:source)
       previous = source.name
