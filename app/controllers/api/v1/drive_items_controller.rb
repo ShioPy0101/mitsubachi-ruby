@@ -10,7 +10,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
   before_action :require_drive_organization!
-  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -295,6 +295,21 @@ class Api::V1::DriveItemsController < ApplicationController
 
     text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
     render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
+  end
+
+  def audio_transcripts
+    return unless authorize_audio_transcript!
+
+    render json: { data: transcript_query.runs }
+  end
+
+  def audio_transcript_spans
+    return unless authorize_audio_transcript!
+
+    query = transcript_query
+    job = query.find_job(params[:job_id])
+    page = (Integer(params[:page], exception: false) || 1).clamp(1, 100_000)
+    render json: { data: query.page(job, page) }
   end
 
   def audio_split_relations
@@ -582,6 +597,18 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   private
+
+  def authorize_audio_transcript!
+    response.headers["Cache-Control"] = "private, no-store"
+    return true if AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).enabled?
+
+    render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
+    false
+  end
+
+  def transcript_query
+    AiMaterials::TranscriptQuery.new(organization: current_organization, source: @drive_item)
+  end
 
   def set_active_drive_item
     @drive_item = drive_item_query.find_active(params[:id])
