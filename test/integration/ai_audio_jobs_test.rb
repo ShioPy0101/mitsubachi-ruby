@@ -53,6 +53,35 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 5000)
+    segment.update!(drive_item: job.source, end_ms: 5000)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded", transcription: "一二",
+      transcription_segments: [ { "start" => 0.2, "end" => 1.0, "text" => "一" }, { "start" => 2.0, "end" => 4.9, "text" => "二" } ])
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}"
+    ids = analysis.ai_audio_transcript_spans.order(:position).ids
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: ids }, as: :json
+    assert_response :created
+    result = response.parsed_body.fetch("data")
+    assert_equal 5000, result.fetch("duration_ms")
+    token = result.fetch("token")
+    assert_raises(AiMaterials::TranscriptExport::Invalid) { AiMaterials::TranscriptExport.claim!(token) }
+    get "#{path}/audio_exports/#{token}/download"
+    assert_response :ok
+    assert_equal "/internal/audio-exports/#{token}", response.headers["X-Accel-Redirect"]
+    assert_no_difference "DriveItem.count" do
+      manifest = AiMaterials::TranscriptExport.claim!(token)
+      assert_equal [ [ 0, 5000 ] ], manifest.fetch(:ranges)
+    end
+    assert_raises(ActiveRecord::RecordNotFound) { AiMaterials::TranscriptExport.claim!(token) }
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: [ -1 ] }, as: :json
+    assert_response :unprocessable_entity
+  end
+
   test "複数の既存素材を保存し直さず一括登録し、同じ送信IDでは重複させない" do
     audio = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
@@ -1279,8 +1308,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "指定フォルダと処理範囲を記録し、ブラウザ処理を明示的に再開する" do
-    migrations = Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations")
-    migration = migrations.join("0002_browser_audio_runs.sql")
+    schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))
+    migration = Pathname.new(schema).dirname.join("0002_browser_audio_runs.sql")
     skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
 
     connection = ApplicationRecord.connection

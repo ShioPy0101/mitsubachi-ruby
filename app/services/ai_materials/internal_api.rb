@@ -13,6 +13,8 @@ module AiMaterials
       respond(404, error: "not_found")
     rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
       respond(409, error: "job_unavailable")
+    rescue TranscriptExport::Invalid
+      respond(404, error: "export_unavailable")
     rescue CollectionReview::SourceChanged
       respond(410, error: "source_changed")
     rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable, BatchTranscription::Unavailable
@@ -28,6 +30,10 @@ module AiMaterials
 
     def dispatch(request)
       return respond(404, error: "not_found") unless request.post?
+
+      if (export = %r{\A/internal/ai/v1/audio_exports/([0-9a-f]{64})/claim\z}.match(request.path_info))
+        return respond(200, data: TranscriptExport.claim!(export[1]))
+      end
 
       if (collection = %r{\A/internal/ai/v1/collections/([1-9][0-9]*)/(input|apply)\z}.match(request.path_info))
         review = CollectionReview.new

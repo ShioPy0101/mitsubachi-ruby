@@ -10,7 +10,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
   before_action :require_drive_organization!
-  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans create_audio_export download_audio_export update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -310,6 +310,28 @@ class Api::V1::DriveItemsController < ApplicationController
     job = query.find_job(params[:job_id])
     page = (Integer(params[:page], exception: false) || 1).clamp(1, 100_000)
     render json: { data: query.page(job, page) }
+  end
+
+  def create_audio_export
+    return unless authorize_audio_transcript!
+
+    query = transcript_query
+    job = query.find_job(params[:job_id])
+    result = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: current_user,
+      ids: params[:span_ids], before_ms: params.fetch(:before_ms, 1000), after_ms: params.fetch(:after_ms, 1000))
+    render json: { data: result }, status: :created
+  rescue AiMaterials::TranscriptExport::Invalid
+    render_api_error(:unprocessable_entity, "ダウンロードする音声区間を確認してください", status: :unprocessable_entity)
+  end
+
+  def download_audio_export
+    return unless authorize_audio_transcript!
+
+    AiMaterials::TranscriptExport.authorize!(query: transcript_query, token: params[:token], user: current_user)
+    response.headers["X-Accel-Redirect"] = "/internal/audio-exports/#{params[:token]}"
+    head :ok
+  rescue AiMaterials::TranscriptExport::Invalid
+    render_not_found
   end
 
   def audio_split_relations
