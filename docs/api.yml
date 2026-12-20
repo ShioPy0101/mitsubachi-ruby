@@ -2792,7 +2792,11 @@ paths:
                     additionalProperties: false
                     required: [schema_version, method, model, duration_ms, speech_ms, segment_count, segments, source_sha256]
                     properties:
-                      schema_version: { type: integer, enum: [1] }
+                      schema_version: { type: integer, enum: [1, 2], description: Version 2 adds voiced_frames. }
+                      voiced_frames:
+                        type: string
+                        format: byte
+                        description: "Version 2 only. One bit per 96 ms frame of the same inference (the first frame in the high bit of the first byte), set where the frame was not quiet. The worker cuts the audio sent for recognition from these; the material segments do not change."
                       method: { type: string, enum: [browser] }
                       model: { type: string, enum: [silero-vad-legacy] }
                       duration_ms: { type: integer, minimum: 1, maximum: 300000 }

@@ -510,6 +510,14 @@ module AiMaterials
       raise InvalidResult
     end
 
+    # 1つの区間の範囲は1続きの音声を間で切っただけなので、改行を入れずにつなぐ。各範囲の文字起こしは前後の
+    # 空白を除いてあるので、英数字どうしが接するところにだけ空白を入れる。
+    def join_ranges(texts)
+      texts.inject("") do |text, piece|
+        text.match?(/[A-Za-z0-9]\z/) && piece.match?(/\A[A-Za-z0-9]/) ? "#{text} #{piece}" : text + piece
+      end
+    end
+
     def save_segment!(analysis, related)
       return if analysis.transcription_state == "succeeded"
 
@@ -518,7 +526,7 @@ module AiMaterials
       return unless required.all? { |batch| batch.state == "completed" }
 
       parts = required.flat_map(&:results).select { |part| part.fetch("segment_id") == id }.sort_by { |part| part.fetch("source_start_ms") }
-      text = parts.filter_map { |part| part.fetch("text").presence }.join("\n")
+      text = join_ranges(parts.filter_map { |part| part.fetch("text").presence })
       timestamps = parts.flat_map do |part|
         offset = part.fetch("source_start_ms") / 1000.0
         Array(part["timestamps"]).map { |item| item.merge("start" => item.fetch("start") + offset, "end" => item.fetch("end") + offset) }

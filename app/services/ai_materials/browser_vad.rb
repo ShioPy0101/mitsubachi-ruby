@@ -1,12 +1,16 @@
 module AiMaterials
   module BrowserVad
     FIELDS = %w[schema_version method model duration_ms speech_ms segment_count segments source_sha256].sort.freeze
+    # schema_version 2 は、同じ推論の 96ms ごとの発話フレーム（1フレーム1ビット、先頭が最上位ビット）を
+    # voiced_frames（Base64）で加える。Go がここから AI認識用の範囲を作る。
+    VERSIONS = { 1 => FIELDS, 2 => (FIELDS + %w[voiced_frames]).sort.freeze }.freeze
+    FRAME_MS = 96
 
     class Invalid < StandardError; end
 
     def self.validate!(result, source)
-      unless result.is_a?(Hash) && result.keys.sort == FIELDS &&
-          result["schema_version"].eql?(1) && result["method"] == "browser" && result["model"] == "silero-vad-legacy" &&
+      unless result.is_a?(Hash) && VERSIONS[result["schema_version"]] == result.keys.sort &&
+          result["schema_version"].is_a?(Integer) && result["method"] == "browser" && result["model"] == "silero-vad-legacy" &&
           result["duration_ms"].is_a?(Integer) && result["duration_ms"].between?(1, Limits::MAX_SOURCE_DURATION_MS) &&
           result["segments"].is_a?(Array) && result["segments"].length <= Limits::MAX_SEGMENTS &&
           result["segment_count"].eql?(result["segments"].length)
@@ -28,7 +32,20 @@ module AiMaterials
       end
       raise Invalid unless result["speech_ms"].eql?(speech_ms)
 
+      verify_voiced_frames!(result) if result["schema_version"] == 2
       result
+    end
+
+    # 再標本化した音声から数えるので、丸めた長さより1フレーム多いことがある。
+    def self.verify_voiced_frames!(result)
+      encoded = result["voiced_frames"]
+      raise Invalid unless encoded.is_a?(String)
+
+      bytes = Base64.strict_decode64(encoded).bytesize
+      frames = (result["duration_ms"] + FRAME_MS - 1) / FRAME_MS
+      raise Invalid unless (bytes - (frames + 7) / 8).abs <= 1
+    rescue ArgumentError
+      raise Invalid
     end
 
     def self.verify_source!(result, source)

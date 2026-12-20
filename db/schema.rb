@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_20_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -100,6 +100,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_000200) do
     t.bigint "drive_item_id", null: false
     t.bigint "end_ms", null: false
     t.integer "position", null: false
+    t.jsonb "recognition_ranges"
     t.bigint "start_ms", null: false
     t.datetime "updated_at", null: false
     t.index [ "ai_audio_job_id", "position" ], name: "index_ai_audio_segments_on_ai_audio_job_id_and_position", unique: true

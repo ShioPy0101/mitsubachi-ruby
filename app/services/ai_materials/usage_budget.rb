@@ -197,8 +197,12 @@ module AiMaterials
       return UsageMeasure.summary_item unless operation == "transcription"
 
       segment = analysis.ai_audio_segment
-      duration = segment.end_ms - segment.start_ms
-      segment.ai_audio_job.batch_transcription? ? UsageMeasure.gemini_batch(duration) : UsageMeasure.whisper(duration)
+      # まとめて送る文字起こしは、AI認識用の範囲だけを送る。
+      if segment.ai_audio_job.batch_transcription?
+        UsageMeasure.gemini_batch(RecognitionRanges.duration_ms(segment))
+      else
+        UsageMeasure.whisper(segment.end_ms - segment.start_ms)
+      end
     end
   end
 end

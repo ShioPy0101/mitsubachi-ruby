@@ -1,8 +1,9 @@
 require "minitest/autorun"
 require_relative "../../../app/services/ai_materials/transcription_batch_plan"
+require_relative "../../../app/services/ai_materials/recognition_ranges"
 
 class TranscriptionBatchPlanTest < Minitest::Test
-  Segment = Struct.new(:id, :start_ms, :end_ms)
+  Segment = Struct.new(:id, :start_ms, :end_ms, :recognition_ranges)
 
   def test_next_fit_keeps_order_and_counts_the_padding
     items = [ Segment.new(3, 12, 412), Segment.new(1, 500, 850), Segment.new(2, 1_000, 1_325) ]
@@ -29,5 +30,14 @@ class TranscriptionBatchPlanTest < Minitest::Test
     assert_equal 2, batches.length
     assert batches.all? { |batch| batch.fetch(:duration_ms) < 3_600_000 }
     assert_equal 3_600_000, batches.sum { |batch| batch.fetch(:duration_ms) }
+  end
+
+  def test_recognition_ranges_follow_each_other_and_only_materials_are_padded
+    items = [ Segment.new(1, 0, 5_000, [ [ 100, 600 ], [ 3_000, 3_400 ] ]), Segment.new(2, 6_000, 6_500) ]
+    batches = AiMaterials::TranscriptionBatchPlan.build(items, maximum_ms: 10_000)
+
+    assert_equal [ [ 1, 0, 500, 100, 600 ], [ 1, 500, 900, 3_000, 3_400 ], [ 2, 1_150, 1_650, 0, 500 ] ],
+      batches.sole.fetch(:parts).map { |part| part.values_at(:segment_id, :start_ms, :end_ms, :source_start_ms, :source_end_ms) }
+    assert_equal 1_650, batches.sole.fetch(:duration_ms)
   end
 end
