@@ -15,6 +15,12 @@ module AiMaterials
     INTEGER_RANGE = (0..1_000_000_000)
     SPLIT_KEYS = %w[source_duration_ms detect_ms encode_ms].freeze
     DETECTIONS = %w[silence browser_vad].freeze
+    # 発話検出（第1段階）の後の圧縮段階（Go の audio.Compression）。
+    COMPRESSION_STAGES = %w[pauses stationary].freeze
+    COMPRESSION_KEYS = %w[input_ms pauses_removed_ms stationary_removed_ms analysis_ms].freeze
+    # ジョブの集計にファイル単位の値から引き継ぐ項目。
+    STAGE_KEYS = %w[compression_stages vad_recognition_ms vad_removed_ms pauses_removed_ms stationary_removed_ms
+      vad_reduction_percent pauses_reduction_percent stationary_reduction_percent analysis_ms].freeze
     # 試行ごとの送信量・処理時間（Go が報告する）。
     SENT_KEYS = %w[sent_audio_ms request_audio_ms render_ms transcribe_ms prepare_ms].freeze
 
@@ -30,7 +36,18 @@ module AiMaterials
         result[key.to_sym] = value if value.is_a?(Integer) && INTEGER_RANGE.cover?(value)
       end
       values[:detection] = data["detection"] if DETECTIONS.include?(data["detection"])
+      compression = reported_compression(data["compression"])
+      values[:compression] = compression if compression
       values
+    end
+
+    def reported_compression(data)
+      return unless data.is_a?(Hash) && data["stages"].is_a?(Array) && (data["stages"] - COMPRESSION_STAGES).empty?
+
+      values = COMPRESSION_KEYS.to_h { |key| [ key.to_sym, data[key] ] }
+      return unless values.values.all? { |value| value.is_a?(Integer) && INTEGER_RANGE.cover?(value) }
+
+      values.merge(stages: data["stages"].uniq)
     end
 
     # ファイル単位：素材出力用区間と AI認識用の範囲の長さ・数、削減率、前処理時間。
@@ -40,7 +57,8 @@ module AiMaterials
       recognition = segments.map { |segment| RecognitionRanges.for(segment) }
       recognition_ms = recognition.sum { |ranges| ranges.sum { |start_ms, end_ms| end_ms - start_ms } }
       source_ms = reported[:source_duration_ms]
-      preprocessing = reported.values_at(:detect_ms, :encode_ms).compact
+      compression = reported[:compression]
+      preprocessing = [ *reported.values_at(:detect_ms, :encode_ms), compression&.dig(:analysis_ms) ].compact
       {
         material_kind: job.naming_only? ? "comparison" : "files",
         source_duration_ms: source_ms,
@@ -50,8 +68,26 @@ module AiMaterials
         material_to_recognition_reduction_percent: reduction(recognition_ms, material_ms),
         total_reduction_percent: reduction(recognition_ms, source_ms),
         detection: reported[:detection], detect_ms: reported[:detect_ms], encode_ms: reported[:encode_ms],
-        preprocessing_ms: (preprocessing.sum if preprocessing.any?)
+        preprocessing_ms: (preprocessing.sum if preprocessing.any?),
+        **stages(material_ms, recognition_ms, compression)
       }.compact
+    end
+
+    # AI認識用の範囲を作る段階ごとの削減：発話検出（第1段階）、間（第2段階）、定常区間（第3段階）。
+    # 削減率はその段階に入った長さに対する割合。圧縮が動かなかったときは第1段階だけ。
+    def stages(material_ms, recognition_ms, compression)
+      vad_ms = compression ? compression[:input_ms] : recognition_ms
+      after_pauses = compression && vad_ms - compression[:pauses_removed_ms]
+      {
+        compression_stages: compression ? compression[:stages] : [],
+        vad_recognition_ms: vad_ms, vad_removed_ms: [ material_ms - vad_ms, 0 ].max,
+        vad_reduction_percent: reduction(vad_ms, material_ms),
+        pauses_removed_ms: compression&.dig(:pauses_removed_ms),
+        pauses_reduction_percent: (reduction(after_pauses, vad_ms) if compression),
+        stationary_removed_ms: compression&.dig(:stationary_removed_ms),
+        stationary_reduction_percent: (reduction(after_pauses - compression[:stationary_removed_ms], after_pauses) if compression),
+        analysis_ms: compression&.dig(:analysis_ms)
+      }
     end
 
     # 送信バッチ単位：処理対象の長さ（AI認識用の範囲）と、区間の間に入れた空白。
@@ -101,6 +137,7 @@ module AiMaterials
       reported = (split_event&.details || {}).slice("source_duration_ms", "detection", "detect_ms", "encode_ms", "preprocessing_ms")
         .symbolize_keys
       file = split(job, reported.slice(:source_duration_ms, :detection, :detect_ms, :encode_ms))
+        .merge((split_event&.details || {}).slice(*STAGE_KEYS, "preprocessing_ms").symbolize_keys)
       method = job.processing_options&.fetch("transcription", nil) == "browser" ? "browser" : job.cloud_transcription_provider
       # 端末の文字起こしは区間全体を読む。クラウドは AI認識用の範囲だけを送る。
       logical_ms = method == "browser" ? file[:material_ms] : file[:recognition_ms]
