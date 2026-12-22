@@ -5,7 +5,7 @@ module AiMaterials
   module TranscriptionRequests
     UUID = /\A[0-9a-f-]{36}\z/i
     PIECE_KEYS = %w[text start_ms end_ms language timing_unreadable].freeze
-    WORD_KEYS = %w[text language provider_start_ms provider_end_ms timing_unreadable timing].freeze
+    WORD_KEYS = %w[index text language provider_start_ms provider_end_ms timing_unreadable timing start_ms end_ms bound_start_ms bound_end_ms].freeze
     MAX_PARTS = 10_000
 
     module_function
