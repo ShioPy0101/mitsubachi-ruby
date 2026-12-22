@@ -72,6 +72,7 @@ class CreateAiAudioTranscriptWords < ActiveRecord::Migration[8.1]
     add_column :ai_audio_transcription_batches, :segment_ids, :bigint, array: true, null: false, default: []
     add_column :ai_audio_transcription_batches, :exclusive, :boolean, null: false, default: false
 
+    migrate_material_json
     migrate_spans
     migrate_batches
     drop_table :ai_audio_transcript_spans
@@ -84,6 +85,37 @@ class CreateAiAudioTranscriptWords < ActiveRecord::Migration[8.1]
   end
 
   private
+
+  # 旧 spans が素材の文字起こしを全ては持てなかった素材（時刻の不正確な語を捨てていた）は、全ての語を残している
+  # 素材の JSON（transcription_segments）から語にする。時刻は素材の先頭からの秒。推定の時刻・素材の外の時刻は
+  # 時刻として扱わない。
+  def migrate_material_json
+    execute <<~SQL
+      INSERT INTO ai_audio_transcript_words (ai_audio_job_id, ai_audio_analysis_id, origin_ms, position, text,
+        timing, time_basis, start_ms, end_ms, bound_start_ms, bound_end_ms, ai_audio_segment_id, attribution, created_at, updated_at)
+      SELECT segment.ai_audio_job_id, analysis.id, segment.start_ms, item.ordinality, item.value->>'text',
+        CASE WHEN times.timed THEN 'timed' WHEN times.start_ms IS NULL OR item.value->>'estimated' = 'true' THEN 'untimed' ELSE 'outside' END,
+        'legacy',
+        CASE WHEN times.timed THEN times.start_ms END,
+        CASE WHEN times.timed AND times.end_ms >= times.start_ms AND times.end_ms <= segment.end_ms THEN times.end_ms END,
+        CASE WHEN times.timed THEN times.start_ms ELSE segment.start_ms END,
+        CASE WHEN times.timed AND times.end_ms >= times.start_ms AND times.end_ms <= segment.end_ms THEN times.end_ms
+          WHEN times.timed THEN times.start_ms ELSE segment.end_ms END,
+        segment.id, 'producer', now(), now()
+      FROM ai_audio_analyses AS analysis
+      JOIN ai_audio_segments AS segment ON segment.id = analysis.ai_audio_segment_id
+      CROSS JOIN LATERAL jsonb_array_elements(analysis.transcription_segments) WITH ORDINALITY AS item(value, ordinality)
+      CROSS JOIN LATERAL (SELECT
+        CASE WHEN jsonb_typeof(item.value->'start') = 'number' AND (item.value->>'start')::numeric >= 0
+          THEN segment.start_ms + round((item.value->>'start')::numeric * 1000)::bigint END AS start_ms,
+        CASE WHEN jsonb_typeof(item.value->'end') = 'number' AND (item.value->>'end')::numeric >= 0
+          THEN segment.start_ms + round((item.value->>'end')::numeric * 1000)::bigint END AS end_ms) AS raw
+      CROSS JOIN LATERAL (SELECT raw.start_ms, raw.end_ms,
+        coalesce(item.value->>'estimated', 'false') <> 'true' AND raw.start_ms BETWEEN segment.start_ms AND segment.end_ms AS timed) AS times
+      WHERE analysis.transcription_state = 'succeeded' AND NOT analysis.timed_spans_complete
+        AND jsonb_typeof(analysis.transcription_segments) = 'array' AND jsonb_typeof(item.value->'text') = 'string';
+    SQL
+  end
 
   # 旧 spans の行を語にする。時刻は出所の記録が無いので legacy。推定（estimated）の時刻は時刻として扱わず、
   # 素材の範囲を語のありうる範囲にする。補正のまとまりはそのまま引き継ぐ。
@@ -101,12 +133,13 @@ class CreateAiAudioTranscriptWords < ActiveRecord::Migration[8.1]
         segment.id, 'producer', span.corrected_text, span.created_at, span.updated_at
       FROM ai_audio_transcript_spans AS span
       JOIN ai_audio_analyses AS analysis ON analysis.id = span.ai_audio_analysis_id
-      JOIN ai_audio_segments AS segment ON segment.id = analysis.ai_audio_segment_id;
+      JOIN ai_audio_segments AS segment ON segment.id = analysis.ai_audio_segment_id
+      WHERE NOT EXISTS (SELECT 1 FROM ai_audio_transcript_words AS word WHERE word.ai_audio_analysis_id = analysis.id);
 
       UPDATE ai_audio_transcript_words AS word SET group_leader_id = leader.id
       FROM ai_audio_transcript_spans AS span, ai_audio_transcript_words AS leader
       WHERE word.ai_audio_analysis_id = span.ai_audio_analysis_id AND word.position = span.position
-        AND span.group_position IS NOT NULL
+        AND span.group_position IS NOT NULL AND word.text = span.raw_text
         AND leader.ai_audio_analysis_id = span.ai_audio_analysis_id AND leader.position = span.group_position;
     SQL
   end
