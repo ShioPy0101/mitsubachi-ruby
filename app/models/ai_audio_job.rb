@@ -18,6 +18,10 @@ class AiAudioJob < ApplicationRecord
     processing_options&.fetch("naming_only", false) == true
   end
 
+  def normalize_volume?
+    processing_options&.fetch("normalize_volume", false) == true
+  end
+
   def keep_names?
     processing_options&.fetch("keep_names", false) == true
   end
@@ -80,7 +84,9 @@ class AiAudioJob < ApplicationRecord
     {
       id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
-      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline", "naming_only", "keep_names", "folder_mode"),
+      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline", "naming_only", "keep_names", "folder_mode", "normalize_volume"),
+      # 音量を揃えたジョブの利得。ブラウザが元ファイルの範囲を文字起こしするときに同じ値を掛ける。
+      volume_gain_db: volume_gain_db,
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,
