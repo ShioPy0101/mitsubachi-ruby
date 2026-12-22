@@ -603,7 +603,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ "次は品川です。" ], job.ai_audio_transcript_sentences.pluck(:text)
   end
 
-  test "単独で送り直したバッチは二度と結合せず、共有した要求の答えも残す" do
+  test "以前のワーカーが送った exclusive と superseded は読み込んで残す（互換）" do
     scheduler = AiMaterials::BatchTranscription.new
     batch = enqueue_dispatch_batch!(scheduler)
     lease = scheduler.claim
@@ -621,22 +621,143 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "東京", job_words(batch.ai_audio_job_id).sole.text
   end
 
-  test "元音声の範囲から外れた時刻や欠けた値の結果は保存しない" do
+  test "元音声の範囲から外れた時刻や欠けた値の結果は語として保存せず、結果のまま残して自動では送り直さない" do
     scheduler = AiMaterials::BatchTranscription.new
-    batch = enqueue_dispatch_batch!(scheduler)
-    lease = scheduler.claim
-    valid = go_result(lease)
-    [ valid.merge("words" => [ valid["words"].sole.merge("start_ms" => 5_000) ]),
-      valid.merge("words" => [ valid["words"].sole.merge("index" => 3) ]),
-      valid.merge("words" => [ valid["words"].sole.merge("timing" => "estimated") ]),
-      valid.merge("words" => [ valid["words"].sole.merge("bound_end_ms" => 50) ]),
-      valid.merge("no_speech" => true),
-      valid.except("request_ms") ].each do |payload|
-      answer = scheduler.report_all([ { "id" => lease.fetch(:id), "lease_token" => lease.fetch(:lease_token), "outcome" => "completed", "payload" => payload } ])
-      assert_equal "invalid", answer.sole.fetch(:status), payload.inspect
+    edits = [ ->(valid) { valid.merge("words" => [ valid["words"].sole.merge("start_ms" => 5_000) ]) },
+      ->(valid) { valid.merge("words" => [ valid["words"].sole.merge("index" => 3) ]) },
+      ->(valid) { valid.merge("words" => [ valid["words"].sole.merge("timing" => "estimated") ]) },
+      ->(valid) { valid.merge("words" => [ valid["words"].sole.merge("bound_end_ms" => 50) ]) },
+      ->(valid) { valid.merge("no_speech" => true) },
+      ->(valid) { valid.except("request_ms") } ]
+    edits.each do |edit|
+      batch = enqueue_dispatch_batch!(scheduler)
+      lease = scheduler.claim
+      payload = edit.call(go_result(lease))
+      report = { "id" => lease.fetch(:id), "lease_token" => lease.fetch(:lease_token), "outcome" => "completed", "payload" => payload }
+      assert_equal "invalid", scheduler.report_all([ report ]).sole.fetch(:status), payload.inspect
+      batch.reload
+      assert_equal [ "failed", true ], [ batch.state, batch.retryable ], payload.inspect
+      assert_equal payload, batch.results.fetch("rejected_result")
+      assert_empty job_words(batch.ai_audio_job_id)
+      assert_equal "invalid_result", AiAuditEvent.where(audio_job_id: batch.ai_audio_job_id, event: "failed").last.details.fetch("reason")
+      # The worker saving the same outcome again finds the batch finished.
+      assert_equal "unavailable", scheduler.report_all([ report ]).sole.fetch(:status)
+      assert_nil scheduler.claim
     end
-    assert_equal "running", batch.reload.state
-    assert_empty job_words(batch.ai_audio_job_id)
+  end
+
+  def provider_request(leases, response: nil, unusable: nil, unplaced: [])
+    parts = leases.each_with_index.flat_map do |lease, index|
+      lease.fetch("parts").map do |part|
+        offset = index * 10_000
+        { "batch" => index, "sent_start_ms" => part.fetch("start_ms") + offset, "sent_end_ms" => part.fetch("end_ms") + offset,
+          "source_start_ms" => part.fetch("source_start_ms"), "source_end_ms" => part.fetch("source_end_ms") }
+      end
+    end
+    { "leases" => leases.map { |lease| lease.slice("id", "lease_token") }, "dispatch_id" => SecureRandom.uuid,
+      "gateway_request_id" => SecureRandom.uuid, "model" => "gemini-transcribe-1", "request_ms" => parts.last.fetch("sent_end_ms"),
+      "parts" => parts, "response" => response, "unusable" => unusable, "unplaced" => unplaced }.compact
+  end
+
+  def answered(text = "東京")
+    { "pieces" => [ { "text" => text, "start_ms" => 100, "end_ms" => 500 } ], "no_speech" => false, "provider_times" => "provider" }
+  end
+
+  test "結合した要求の答えは使う前に要求単位で1回だけ保存し、帰属の決まらない文字も要求に1回だけ持つ" do
+    scheduler = AiMaterials::BatchTranscription.new
+    first, second = 2.times.map { enqueue_dispatch_batch!(scheduler) }
+    leases = internal_bulk("lease", limit: 2, per_owner: 2)
+    assert_equal [ first.id, second.id ], leases.pluck("id")
+    unplaced = [ { "text" => "どちら", "timing" => "untimed", "batches" => [ 0, 1 ] } ]
+    saved = internal_bulk("requests", provider_request(leases, response: answered, unplaced: unplaced))
+
+    request = AiAudioTranscriptionRequest.find(saved.fetch("id"))
+    assert_equal [ "answered", [ first.id, second.id ], 2 ], [ request.outcome, request.batch_ids, request.parts.size ]
+    assert_equal [ { "text" => "どちら", "timing" => "untimed", "batch_ids" => [ first.id, second.id ] } ], request.unplaced
+    assert_equal [ request.id, request.id ], [ first.reload, second.reload ].map(&:ai_audio_transcription_request_id)
+
+    leases.each do |lease|
+      answer = scheduler.report_all([ { "id" => lease.fetch("id"), "lease_token" => lease.fetch("lease_token"), "outcome" => "completed",
+        "payload" => go_result(lease.symbolize_keys).merge("transcription_request_id" => request.id) } ])
+      assert_equal "saved", answer.sole.fetch(:status)
+    end
+    assert_equal [ "completed", "completed" ], [ first.reload, second.reload ].map(&:state)
+    # The unplaced text is kept once, with the request: not stored as words of either batch.
+    assert_equal [ "東京", "東京" ], AiAudioTranscriptWord.where(ai_audio_transcription_batch_id: [ first.id, second.id ]).pluck(:text)
+  end
+
+  test "答えを得た後に貸し出しが切れたバッチは保存した答えと一緒に貸し出し、許可だけのものと区別する" do
+    scheduler = AiMaterials::BatchTranscription.new
+    answered_batch, permitted_batch, leased_batch = 3.times.map { enqueue_dispatch_batch!(scheduler) }
+    leases = internal_bulk("lease", limit: 3, per_owner: 3)
+    assert(leases.none? { |lease| lease.key?("saved_response") })
+    internal_bulk("permit", batches: leases.first(2).map { |lease| lease.slice("id", "lease_token") })
+    assert_equal [ true, true, false ], [ answered_batch, permitted_batch, leased_batch ].map { |batch| batch.reload.permitted_at.present? }
+    saved = internal_bulk("requests", provider_request(leases.first(1), response: answered("品川")))
+
+    AiAudioTranscriptionBatch.where(id: leases.pluck("id")).update_all(lease_expires_at: 1.minute.ago)
+    again = internal_bulk("lease", limit: 3, per_owner: 3).index_by { |lease| lease.fetch("id") }
+    response = again.fetch(answered_batch.id).fetch("saved_response")
+    assert_equal [ saved.fetch("id"), 0, 1, "品川" ], [ response.fetch("id"), response.fetch("position"), response.fetch("batch_count"),
+      response.dig("response", "pieces", 0, "text") ]
+    refute again.fetch(permitted_batch.id).key?("saved_response")
+    refute again.fetch(leased_batch.id).key?("saved_response")
+    claimed = AiAuditEvent.where(event: "claimed").order(:id).last(3).to_h { |event| [ event.details.fetch("batch_id"), event.details["expired_lease"] ] }
+    assert_equal({ answered_batch.id => "answered", permitted_batch.id => "permitted", leased_batch.id => "leased" }, claimed)
+    assert_nil permitted_batch.reload.permitted_at, "a new lease has not been permitted yet"
+
+    # A person running a failed batch again gets the saved answer: nothing is sent.
+    lease = again.fetch(answered_batch.id)
+    scheduler.fail(lease.fetch("id"), lease.fetch("lease_token"), { "reason" => "invalid_saved_response", "retryable" => false })
+    answered_batch.reload.update!(retryable: true)
+    assert scheduler.retry(answered_batch.ai_audio_job)
+    assert_equal saved.fetch("id"), internal_bulk("lease", limit: 3, per_owner: 3).sole.dig("saved_response", "id")
+  end
+
+  test "読めなかった答えは受け取ったまま要求に残し、失敗した各バッチがそれを指す" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batches = 2.times.map { enqueue_dispatch_batch!(scheduler) }
+    leases = internal_bulk("lease", limit: 2, per_owner: 2)
+    unusable = { "provider_status" => 200, "failure_code" => "provider_incomplete_transcription", "body" => "{\"status\":\"completed\"}" }
+    saved = internal_bulk("requests", provider_request(leases, unusable: unusable))
+    leases.each do |lease|
+      scheduler.fail(lease.fetch("id"), lease.fetch("lease_token"), { "reason" => "provider_incomplete_transcription", "retryable" => false,
+        "provider_status" => 200, "transcription_request_id" => saved.fetch("id") })
+    end
+    request = AiAudioTranscriptionRequest.find(saved.fetch("id"))
+    assert_equal [ "unusable", unusable ], [ request.outcome, request.unusable ]
+    assert_equal [ [ "failed", false, request.id ] ] * 2, batches.map { |batch| batch.reload.values_at(:state, :retryable, :ai_audio_transcription_request_id) }
+    # An unusable answer is not given back as a saved answer.
+    assert_nil AiMaterials::TranscriptionRequests.saved_response(batches.first)
+  end
+
+  test "Rubyが先に保存できなかった答えは結果と一緒に受け取って保存する" do
+    scheduler = AiMaterials::BatchTranscription.new
+    first, second = 2.times.map { enqueue_dispatch_batch!(scheduler) }
+    leases = internal_bulk("lease", limit: 2, per_owner: 2)
+    carried = provider_request(leases, response: answered, unplaced: [ { "text" => "どちら", "batches" => [ 0, 1 ] } ])
+    reports = leases.each_with_index.map do |lease, index|
+      payload = go_result(lease.symbolize_keys)
+      payload = payload.merge("provider_request" => carried) if index.zero?
+      { "id" => lease.fetch("id"), "lease_token" => lease.fetch("lease_token"), "outcome" => "completed", "payload" => payload }
+    end
+    assert_equal [ "saved", "saved" ], scheduler.report_all(reports).pluck(:status)
+    request = AiAudioTranscriptionRequest.sole
+    assert_equal [ request.id, request.id ], [ first.reload, second.reload ].map(&:ai_audio_transcription_request_id)
+    assert_equal 1, request.unplaced.size
+  end
+
+  test "要求の保存は存在しないバッチや別の組織のバッチを含めると受け付けない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    enqueue_dispatch_batch!(scheduler)
+    other = organizations(:two)
+    enqueue_dispatch_batch!(scheduler, organization: other, membership: users(:two).active_membership_for(other))
+    leases = internal_bulk("lease", limit: 2, per_owner: 1)
+    assert_equal 2, leases.size
+    assert_raises(AiMaterials::BatchTranscription::InvalidResult) { scheduler.record_request(provider_request(leases, response: answered)) }
+    missing = provider_request(leases.first(1), response: answered).merge("leases" => [ { "id" => 0, "lease_token" => "x" } ])
+    assert_raises(AiMaterials::BatchTranscription::InvalidResult) { scheduler.record_request(missing) }
+    assert_equal 0, AiAudioTranscriptionRequest.count
   end
 
   test "Geminiが応答した後の不完全な結果は同じ音声を分割も再送もせずに終了する" do
@@ -1074,6 +1195,64 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       })
       analysis = segment.ai_audio_analysis.reload
       assert_equal [ "succeeded", nil, nil ], [ analysis.summary_state, analysis.error_code, analysis.available_at ]
+    end
+  end
+
+  test "プロバイダーが答えた後に失敗した解析は、答えを残して自動では送り直さない" do
+    segment = create_analysis_segment!
+    segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: segment.id }, as: :json
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    rejected = { "summary" => "", "model" => "mock" }
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "mitsubachi", "failure_code" => "save_failed", "result" => rejected
+    })
+    analysis = segment.ai_audio_analysis.reload
+    assert_equal [ "failed", rejected, "save_failed" ],
+      [ analysis.summary_state, analysis.retained_response.fetch("result"), analysis.retained_response.fetch("failure_code") ]
+    assert_nil worker.claim
+
+    other = create_analysis_segment!
+    other.create_ai_audio_analysis!(source_sha256: other.drive_item.file_hash,
+      transcription: "次は新宿です。", transcription_state: "succeeded", transcription_method: "browser")
+    post "#{@path}/#{other.ai_audio_job_id}/analyses", params: { operation: "summary", segment_id: other.id }, as: :json
+    job = worker.claim
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "gemini", "failure_code" => "provider_invalid_json", "failure_class" => "provider_contract",
+      "provider_status" => 200, "gateway_status" => 422, "provider_response" => "not json"
+    })
+    analysis = other.ai_audio_analysis.reload
+    assert_equal [ "failed", "not json" ], [ analysis.summary_state, analysis.retained_response.fetch("provider_response") ]
+    assert_nil worker.claim
+  end
+
+  test "利用枠待ちの前に答えを得た要求の分は残し、回復後は続きから送る" do
+    segment = create_analysis_segment!
+    path = segment.drive_item.absolute_storage_path
+    FileUtils.mkdir_p(path.dirname)
+    path.binwrite("ID3\x03\x00\x00\x00\x00\x00\x00".b)
+    @saved_paths << path
+    post "#{@path}/#{segment.ai_audio_job_id}/analyses", params: { operation: "transcription", segment_id: segment.id }, as: :json
+    assert_response :accepted
+    worker = AiMaterials::AnalysisWorker.new
+    job = worker.claim
+    assert_nil job[:partial_result]
+    partial = { "transcription" => "前半", "request_count" => 1, "chunks" => 2, "chunks_done" => 1, "model" => "whisper" }
+    worker.fail(id: job[:id], token: job[:lease_token], dispatched: true, failure: {
+      "failure_source" => "gateway", "failure_code" => "quota_rpd", "gateway_status" => 429, "quota_wait" => true,
+      "retry_at" => 1.minute.from_now.utc.iso8601, "result" => partial
+    })
+    analysis = segment.ai_audio_analysis.reload
+    assert_equal [ "queued", true ], [ analysis.transcription_state, analysis.retained_response.fetch("partial") ]
+    travel 2.minutes do
+      job = worker.claim
+      assert_equal partial, job[:partial_result]
+      worker.complete(id: job[:id], token: job[:lease_token], result: {
+        "transcription" => "前半\n後半", "model" => "mock", "audio_ms" => 800, "request_count" => 1, "chunks" => 2, "chunks_done" => 2
+      })
+      assert_equal [ "succeeded", nil ], segment.ai_audio_analysis.reload.values_at(:transcription_state, :retained_response)
     end
   end
 
