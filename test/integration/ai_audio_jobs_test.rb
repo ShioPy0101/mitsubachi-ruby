@@ -2217,10 +2217,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal 422, post_part(lease, "complete", [ [ 2000, 3000 ] ], offset: 1, recognition: [ [ [ 0, 1000 ] ] ], volume_gain_db: "3.0").status
     completed = post_part(lease, "complete", [ [ 2000, 3000 ] ], offset: 1, recognition: [ [ [ 0, 1000 ] ] ], volume_gain_db: "12.5",
       transcription_batches: batches, metrics: { source_duration_ms: 4000, detection: "silence", detect_ms: 30, encode_ms: 20,
-        volume: { gain_db: 12.5, measured: false } })
+        volume: { gain_db: 12.5, measured: true, integrated_lufs: -32.5, peak_dbfs: -14.2, floor_dbfs: -71.3 } })
     assert_equal 200, completed.status, completed.body
     split = AiAuditEvent.find_by!(audio_job_id: job.id, operation: "split", event: "completed").details
-    assert_equal [ 12.5, false ], split.values_at("volume_gain_db", "volume_measured")
+    assert_equal [ 12.5, true, -32.5, -14.2, -71.3 ], split.values_at("volume_gain_db", "volume_measured", "loudness_lufs", "loudness_peak_dbfs", "loudness_floor_dbfs")
 
     batch = AiMaterials::BatchTranscription.new.claim
     assert_equal 12.5, batch.fetch(:volume_gain_db)

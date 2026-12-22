@@ -43,12 +43,12 @@ module AiMaterials
       values
     end
 
-    # 音量を揃えたときの利得と、その試行が測った録音のラウドネス（16 kHz モノラル）。
+    # 音量を揃えたときの利得と、その試行が測った録音のラウドネス・大きい標本・背景の床（16 kHz モノラル）。
     def reported_volume(data)
       return unless data.is_a?(Hash) && data["gain_db"].is_a?(Numeric) && BrowserVad::GAIN_RANGE.cover?(data["gain_db"]) &&
         [ true, false ].include?(data["measured"])
 
-      measured = %w[integrated_lufs peak_dbfs].to_h { |key| [ key.to_sym, data[key] ] }
+      measured = %w[integrated_lufs peak_dbfs floor_dbfs].to_h { |key| [ key.to_sym, data[key] ] }
         .select { |_key, value| value.is_a?(Numeric) && value.between?(-200, 20) }
       { gain_db: data["gain_db"], measured: data["measured"], **measured }
     end
@@ -83,6 +83,7 @@ module AiMaterials
         preprocessing_ms: (preprocessing.sum if preprocessing.any?),
         volume_gain_db: reported.dig(:volume, :gain_db), volume_measured: reported.dig(:volume, :measured),
         loudness_lufs: reported.dig(:volume, :integrated_lufs), loudness_peak_dbfs: reported.dig(:volume, :peak_dbfs),
+        loudness_floor_dbfs: reported.dig(:volume, :floor_dbfs),
         **stages(material_ms, recognition_ms, compression)
       }.compact
     end
