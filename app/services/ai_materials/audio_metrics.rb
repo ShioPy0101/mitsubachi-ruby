@@ -95,8 +95,7 @@ module AiMaterials
     def batch(batch)
       parts = Array(batch.parts)
       recognition_ms = parts.sum { |part| part["end_ms"].to_i - part["start_ms"].to_i }
-      ids = parts.map { |part| part["segment_id"] }.uniq
-      material_ms = AiAudioSegment.where(id: ids).sum("end_ms - start_ms")
+      material_ms = AiAudioSegment.where(id: batch.segment_ids).sum("end_ms - start_ms")
       { part_count: parts.size, material_ms: material_ms.to_i, recognition_ms: recognition_ms,
         gap_ms: [ batch.duration_ms - recognition_ms, 0 ].max }
     end

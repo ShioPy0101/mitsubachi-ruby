@@ -38,7 +38,8 @@ class AiQuotaWaitCancelTest < ActionDispatch::IntegrationTest
     other = create_segment!(job, 2)
     recovers = 9.hours.from_now
     batch = job.ai_audio_transcription_batches.create!(position: 1, duration_ms: 1000, state: "quota_waiting",
-      parts: [ { "segment_id" => segment.id } ], available_at: recovers, quota_wait_started_at: Time.current)
+      parts: [ { "start_ms" => 0, "end_ms" => 1000, "source_start_ms" => 0, "source_end_ms" => 1000 } ], segment_ids: [ segment.id ],
+      available_at: recovers, quota_wait_started_at: Time.current)
     waiting = segment.ai_audio_analysis
     waiting.update!(transcription_state: "queued", transcription: nil)
     usage = waiting.ai_audio_analysis_usages.create!(operation: "transcription", state: "reserved", model: "gemini-transcribe-1", request_count: 1, estimated_cost_micro_usd: 0, audio_ms: 1000,
@@ -76,7 +77,8 @@ class AiQuotaWaitCancelTest < ActionDispatch::IntegrationTest
   test "再試行待ちと、他のメンバーの処理は取り消せない" do
     job = create_job!
     batch = job.ai_audio_transcription_batches.create!(position: 1, duration_ms: 1000, state: "queued",
-      parts: [ { "segment_id" => job.ai_audio_segments.sole.id } ], available_at: 1.minute.from_now)
+      parts: [ { "start_ms" => 0, "end_ms" => 1000, "source_start_ms" => 0, "source_end_ms" => 1000 } ],
+      segment_ids: [ job.ai_audio_segments.sole.id ], available_at: 1.minute.from_now)
     post cancel_path(job)
     assert_response :conflict
     assert_equal "queued", batch.reload.state

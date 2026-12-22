@@ -7,6 +7,9 @@ module AiMaterials
     # The Go worker decides whether a failure is retried and when. This ceiling
     # matches its limit and also stops batches whose worker never reports back.
     MAX_ATTEMPTS = 3
+    # One request carries less than an hour of audio (Go plans within it).
+    MAXIMUM_MS = 3_599_000
+    MAX_BATCHES = 1_000
     LEASE = 15.minutes
     # Bulk leases are bounded so one call stays short and its row locks brief.
     MAX_LEASE = 100
@@ -15,18 +18,57 @@ module AiMaterials
     class Unavailable < StandardError; end
     class InvalidResult < StandardError; end
 
-    def enqueue!(job, segments)
+    # planned: the requests Go planned from the recording's recognition
+    # ranges, on the source timeline. A material none of them touches had
+    # nothing to send: it is finished at once, without text.
+    def enqueue!(job, segments, planned)
       return if segments.empty?
 
-      maximum = Integer(ENV.fetch("MITSUBACHI_GEMINI_TRANSCRIBE_BATCH_MS", TranscriptionBatchPlan::MAXIMUM_MS.to_s), exception: false)
-      raise WorkerJobs::NotAuthorized unless maximum&.between?(1_000, TranscriptionBatchPlan::MAXIMUM_MS)
-
-      segments.each do |segment|
+      plans = begin
+        self.class.plan!(planned, segments)
+      rescue InvalidResult
+        raise WorkerJobs::InvalidOutput
+      end
+      analyses = segments.map do |segment|
         segment.create_ai_audio_analysis!(source_sha256: segment.drive_item.file_hash,
           transcription_state: "queued", transcription_method: "cloud", correction_requested: job.processing_options.fetch("gemini"))
       end
-      TranscriptionBatchPlan.build(segments, maximum_ms: maximum).each_with_index do |plan, index|
+      plans.each_with_index do |plan, index|
         job.ai_audio_transcription_batches.create!(**plan, position: index + 1, available_at: Time.current)
+      end
+      covered = plans.flat_map { |plan| plan[:segment_ids] }.to_set
+      analyses.reject { |analysis| covered.include?(analysis.ai_audio_segment_id) }.each { |analysis| save_segment!(analysis, []) }
+    end
+
+    # Checks the planned requests: each one's parts lie back to back from 0,
+    # each part as long as its source range, the source ranges in order,
+    # never overlapping, and inside the materials. Returns the rows to
+    # create, with the materials each request touches.
+    def self.plan!(planned, segments)
+      raise InvalidResult unless planned.is_a?(Array) && planned.size <= MAX_BATCHES
+
+      ordered = segments.sort_by(&:start_ms)
+      cursor = 0
+      planned.map do |batch|
+        raise InvalidResult unless batch.is_a?(Hash) && batch["parts"].is_a?(Array) && batch["parts"].any?
+
+        sent = 0
+        parts = batch["parts"].map do |part|
+          raise InvalidResult unless part.is_a?(Hash)
+
+          start, finish, from, to = part.values_at("start_ms", "end_ms", "source_start_ms", "source_end_ms")
+          unless [ start, finish, from, to ].all?(Integer) && start == sent && finish > start && to - from == finish - start && from >= cursor &&
+              ordered.sum { |segment| [ [ to, segment.end_ms ].min - [ from, segment.start_ms ].max, 0 ].max } == to - from
+            raise InvalidResult
+          end
+
+          sent, cursor = finish, to
+          { "start_ms" => start, "end_ms" => finish, "source_start_ms" => from, "source_end_ms" => to }
+        end
+        raise InvalidResult unless batch["duration_ms"].eql?(sent) && sent <= MAXIMUM_MS
+
+        ids = ordered.select { |segment| parts.any? { |part| part["source_start_ms"] < segment.end_ms && part["source_end_ms"] > segment.start_ms } }.map(&:id)
+        { duration_ms: sent, parts: parts, segment_ids: ids }
       end
     end
 
@@ -145,7 +187,7 @@ module AiMaterials
 
     def permit(id, token)
       with_lease(id, token) do |batch|
-        inputs_for(batch)
+        raise Unavailable unless source_path(batch.ai_audio_job)
         analyses_for(batch).sort_by(&:id).each do |analysis|
           analysis.with_lock do
             usages = analysis.ai_audio_analysis_usages.where(operation: "transcription").where.not(model: UsageBudget::TRANSCRIPTION_MODEL)
@@ -160,23 +202,22 @@ module AiMaterials
 
     def complete(id, token, payload)
       with_lease(id, token, lock_job: true, allow_completed: true) do |batch|
-        analyses = analyses_for(batch)
-        verify_sources!(batch, analyses)
-        model = AnalysisWorker.model_name(payload["model"])
-        results = validate_results!(batch, payload["parts"]).map { |part| model ? part.merge("model" => model) : part }
-        batch.update!(state: "completed", results: results, lease_token: nil, lease_expires_at: nil)
+        verify_sources!(batch)
+        results = validate_results!(batch, payload)
+        TranscriptWords.store_batch!(batch, payload["words"], time_basis: results["provider_times"] == "gateway" ? "reported" : "provider")
+        superseded = Array(batch.results&.fetch("superseded", nil))
+        batch.update!(state: "completed", results: results.merge("superseded" => superseded + Array(results["superseded"])),
+          exclusive: batch.exclusive || payload["exclusive"] == true, lease_token: nil, lease_expires_at: nil)
         related = batch.ai_audio_job.ai_audio_transcription_batches.order(:position).to_a
-        analyses.sort_by(&:id).each do |analysis|
+        analyses_for(batch).sort_by(&:id).each do |analysis|
           analysis.with_lock { save_segment!(analysis, related) }
         end
+        TranscriptSentences.rebuild!(batch.ai_audio_job)
         audit(batch, "completed", **metrics(payload))
         AudioMetrics.transcription_finished!(batch.ai_audio_job)
-        # The final transcript now lives on each segment. Keep durable completion
-        # markers and mappings without duplicating the text after the job finishes.
-        if related.all? { |part| part.state == "completed" }
-          batch.ai_audio_job.ai_audio_transcription_batches.update_all(results: nil)
-        end
       end
+    rescue TranscriptWords::Invalid
+      raise InvalidResult
     end
 
     def fail(id, token, payload)
@@ -194,10 +235,13 @@ module AiMaterials
         code = "transcription_failed" unless code.is_a?(String) && code.match?(/\A[a-z0-9_]{1,64}\z/)
         details = metrics(payload).merge(failure_details(payload, code))
         maximum = payload["maximum_audio_ms"]
-        if code == "gateway_batch_above_quota" && maximum.is_a?(Integer) && maximum.between?(1_000, batch.duration_ms - 1)
+        keep_superseded!(batch, payload)
+        if code == "gateway_batch_above_quota" && maximum.is_a?(Integer) && maximum.between?(1_000, batch.duration_ms - 1) &&
+            payload["replacement"].is_a?(Array)
           # The Gateway rejected the size before inference and named the size
-          # that fits. This is the only case that changes the batch layout.
-          repack!(batch, maximum, now, attempts: batch.attempts - 1)
+          # that fits; Go planned the batch again within it. This is the only
+          # case that changes the batch layout.
+          replace!(batch, payload["replacement"], maximum, now, attempts: batch.attempts - 1)
         elsif payload["quota"] == true
           # analysis_limit はテナントの利用枠（組織の上限）による待機。ポリシーを緩めたときに再評価する。
           batch.update!(state: "quota_waiting", available_at: retry_at, lease_token: nil, lease_expires_at: nil,
@@ -344,38 +388,30 @@ module AiMaterials
         job = batch.ai_audio_job
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
-          audio_speed: job.audio_speed, parts: inputs.fetch(batch.id) }
+          audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts }
       end
     end
 
-    # Source parts of each batch, or nil for a batch that may not run. Loads
-    # segments, analyses and files for all the batches at once.
+    # The source file of each batch, or nil for a batch that may not run.
+    # A batch is read from the job's original recording, as split: the file
+    # must still be the version the split read.
     def inputs_for_all(batches)
-      eligible = batches.map(&:ai_audio_job).uniq.to_h { |job| [ job.id, eligible?(job) ] }
-      ids = batches.flat_map { |batch| segment_ids(batch) }.uniq
-      segments = AiAudioSegment.where(id: ids).index_by(&:id)
-      analyses = AiAudioAnalysis.where(ai_audio_segment_id: ids).index_by(&:ai_audio_segment_id)
-      # Only files of the batches' own organizations; each part is checked
-      # against its job's organization again below.
-      items = DriveItem.active.where(organization_id: batches.map { |batch| batch.ai_audio_job.organization_id }.uniq,
-        id: segments.values.map(&:drive_item_id).uniq).index_by(&:id)
       paths = {}
       batches.to_h do |batch|
         job = batch.ai_audio_job
-        parts = batch.parts.map do |part|
-          segment = segments[part.fetch("segment_id")]
-          item = segment && items[segment.drive_item_id]
-          unless eligible.fetch(job.id) && segment&.ai_audio_job_id == job.id && item&.organization_id == job.organization_id &&
-              analyses[segment.id]&.source_sha256 == item.file_hash
-            raise Unavailable
-          end
-
-          part.merge("source_path" => paths[item.id] ||= AudioSource.segment_audio_path!(segment, item))
-        end
-        [ batch.id, parts ]
-      rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
-        [ batch.id, nil ]
+        [ batch.id, paths.fetch(job.id) { paths[job.id] = source_path(job) } ]
       end
+    end
+
+    def source_path(job)
+      return unless eligible?(job)
+
+      item = job.organization.drive_items.active.find_by(id: job.source_id)
+      return unless item && job.source_sha256.present? && item.file_hash == job.source_sha256
+
+      AudioSource.source_path!(item)
+    rescue AudioSource::Unsupported, AudioSource::TooLarge
+      nil
     end
 
     # Returns the claim payload, or nil when the batch was finished instead.
@@ -384,9 +420,8 @@ module AiMaterials
         finish_failure!(batch, "lease_expired", retryable: true)
         return
       end
-      begin
-        inputs = inputs_for(batch)
-      rescue Unavailable, AudioSource::Unsupported, AudioSource::TooLarge, ActiveRecord::RecordNotFound
+      path = source_path(batch.ai_audio_job)
+      unless path
         finish_failure!(batch, "source_unavailable", retryable: false)
         return
       end
@@ -396,11 +431,18 @@ module AiMaterials
         attempts: batch.attempts + 1, quota_wait_ms: batch.quota_wait_ms + waited, quota_wait_started_at: nil,
         claimed_at: now)
       { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
-        lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, audio_speed: batch.ai_audio_job.audio_speed, parts: inputs }
+        lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, audio_speed: batch.ai_audio_job.audio_speed,
+        source_path: path, exclusive: batch.exclusive, parts: batch.parts }
     end
 
-    def repack!(batch, maximum, now, attempts:, **details)
-      first, *remaining = TranscriptionBatchPlan.repack(batch.parts, maximum)
+    # Go planned the batch again in smaller requests (the Gateway refused its
+    # size). The new requests must carry exactly the same source ranges.
+    def replace!(batch, replacement, maximum, now, attempts:, **details)
+      segments = batch.ai_audio_job.ai_audio_segments.where(id: batch.segment_ids).to_a
+      first, *remaining = self.class.plan!(replacement, segments)
+      ranges = ->(parts) { TranscriptWords.merge_ranges(parts.map { |part| part.values_at("source_start_ms", "source_end_ms") }) }
+      raise InvalidResult unless first && ranges.call([ first, *remaining ].flat_map { |plan| plan[:parts] }) == ranges.call(batch.parts)
+
       previous_retry_count = [ batch.attempts - 1, 0 ].max
       batch.update!(**first, state: "queued", available_at: now, lease_token: nil, lease_expires_at: nil,
         attempts: attempts)
@@ -435,40 +477,19 @@ module AiMaterials
     end
 
     def segment_ids(batch)
-      batch.parts.map { |part| part.fetch("segment_id") }.uniq
+      batch.segment_ids
     end
 
     def analyses_for(batch)
       AiAudioAnalysis.where(ai_audio_segment_id: batch.ai_audio_job.ai_audio_segments.where(id: segment_ids(batch)).select(:id)).to_a
     end
 
-    def inputs_for(batch)
+    # Results are saved only while the job may still run and the recording
+    # is the version that was sent. The file itself is not read again.
+    def verify_sources!(batch)
       job = batch.ai_audio_job
-      raise Unavailable unless eligible?(job)
-
-      analyses = analyses_for(batch).index_by(&:ai_audio_segment_id)
-      paths = job.ai_audio_segments.where(id: segment_ids(batch)).to_h do |segment|
-        item = job.organization.drive_items.active.find(segment.drive_item_id)
-        raise Unavailable unless analyses[segment.id]&.source_sha256 == item.file_hash
-
-        [ segment.id, AudioSource.segment_audio_path!(segment, item) ]
-      end
-      batch.parts.map { |part| part.merge("source_path" => paths.fetch(part.fetch("segment_id"))) }
-    end
-
-    # Results are saved only while the job may still run and every source is
-    # the version that was sent. The files themselves are not read again.
-    def verify_sources!(batch, analyses)
-      job = batch.ai_audio_job
-      raise Unavailable unless eligible?(job)
-
-      segments = job.ai_audio_segments.where(id: segment_ids(batch)).to_a
-      items = job.organization.drive_items.active.where(id: segments.map(&:drive_item_id)).index_by(&:id)
-      by_segment = analyses.index_by(&:ai_audio_segment_id)
-      unless segments.size == segment_ids(batch).size &&
-          segments.all? { |segment| by_segment[segment.id]&.source_sha256.present? && by_segment[segment.id].source_sha256 == items[segment.drive_item_id]&.file_hash }
-        raise Unavailable
-      end
+      item = job.organization.drive_items.active.find_by(id: job.source_id)
+      raise Unavailable unless eligible?(job) && item && job.source_sha256.present? && item.file_hash == job.source_sha256
     end
 
     def with_lease(id, token, lock_job: false, allow_completed: false)
@@ -487,63 +508,65 @@ module AiMaterials
       end
     end
 
-    def validate_results!(batch, results)
-      unless results.is_a?(Array) && results.length == batch.parts.length
+    # What the batch's request returned, besides its words: how the request
+    # lay on the source (timeline), and what the provider and the worker
+    # said of it. A request that was sent once more alone keeps the answer
+    # it replaced (superseded).
+    def validate_results!(batch, payload)
+      quiet, no_speech, timeline, request_ms = payload.values_at("quiet", "no_speech", "timeline", "request_ms")
+      words = payload["words"]
+      unless [ quiet, no_speech ].all? { |flag| flag.nil? || flag == true || flag == false } && words.is_a?(Array) &&
+          ((quiet != true && no_speech != true) || words.none? { |word| word.is_a?(Hash) && word["text"].to_s.strip.present? }) &&
+          request_ms.is_a?(Integer) && request_ms >= 0 && timeline.is_a?(Array) && timeline.size <= batch.parts.size &&
+          timeline.all? { |segment| segment.is_a?(Hash) && segment.values_at(*TIMELINE_KEYS).all?(Integer) } &&
+          [ nil, "provider", "gateway" ].include?(payload["provider_times"])
         raise InvalidResult
       end
 
-      results.zip(batch.parts).map do |result, part|
-        raise InvalidResult unless result.is_a?(Hash) && result.slice("segment_id", "source_start_ms") == part.slice("segment_id", "source_start_ms")
-
-        text, silence, language, timestamps = result.values_at("text", "silence", "language", "timestamps")
-        unless text.is_a?(String) &&
-            [ true, false ].include?(silence) && silence == text.blank? &&
-            (language.nil? || (language.is_a?(String) && language.match?(/\A[a-zA-Z0-9-]{1,32}\z/)))
-          raise InvalidResult
-        end
-        duration = part.fetch("source_end_ms") - part.fetch("source_start_ms")
-        timestamps = TranscriptionSegments.validate!(timestamps, duration)
-        raise InvalidResult if !silence && timestamps.blank?
-
-        result.slice("segment_id", "source_start_ms", "text", "silence", "language", "timed_spans_complete").merge("timestamps" => timestamps)
-      end
-    rescue TranscriptionSegments::Invalid
-      raise InvalidResult
+      model = AnalysisWorker.model_name(payload["model"])
+      { "timeline" => timeline.map { |segment| segment.slice(*TIMELINE_KEYS) }, "request_ms" => request_ms,
+        "quiet" => quiet == true, "no_speech" => no_speech == true, "provider_times" => payload["provider_times"] || "provider",
+        "model" => model, "superseded" => superseded(payload) }.compact
     end
 
-    # 1つの区間の範囲は1続きの音声を間で切っただけなので、改行を入れずにつなぐ。各範囲の文字起こしは前後の
-    # 空白を除いてあるので、英数字どうしが接するところにだけ空白を入れる。
-    def join_ranges(texts)
-      texts.inject("") do |text, piece|
-        text.match?(/[A-Za-z0-9]\z/) && piece.match?(/\A[A-Za-z0-9]/) ? "#{text} #{piece}" : text + piece
+    TIMELINE_KEYS = %w[sent_start_ms sent_end_ms source_start_ms source_end_ms].freeze
+
+    # The answer to a shared request that could not be given to one
+    # recording safely, kept as received when the batch was sent alone.
+    def superseded(payload)
+      value = payload["superseded"]
+      return [] unless value.is_a?(Hash)
+
+      words = %w[words unplaced].to_h do |key|
+        list = value[key]
+        [ key, list.is_a?(Array) ? list.select { |word| word.is_a?(Hash) && word["text"].is_a?(String) }.first(TranscriptWords::MAX_WORDS) : [] ]
       end
+      request = value["gateway_request_id"]
+      [ { "gateway_request_id" => (request if request.is_a?(String) && request.match?(/\A[0-9a-f-]{36}\z/i)), **words }.compact ]
     end
 
+    def keep_superseded!(batch, payload)
+      kept = superseded(payload)
+      exclusive = payload["exclusive"] == true
+      return if kept.empty? && !exclusive
+
+      results = batch.results || {}
+      batch.update!(results: results.merge("superseded" => Array(results["superseded"]) + kept), exclusive: batch.exclusive || exclusive)
+    end
+
+    # A material's text is made from the words of the recording once every
+    # request that carried part of it has answered.
     def save_segment!(analysis, related)
       return if analysis.transcription_state == "succeeded"
 
       id = analysis.ai_audio_segment_id
-      required = related.select { |batch| segment_ids(batch).include?(id) }
+      required = related.select { |batch| batch.segment_ids.include?(id) }
       return unless required.all? { |batch| batch.state == "completed" }
 
-      parts = required.flat_map(&:results).select { |part| part.fetch("segment_id") == id }.sort_by { |part| part.fetch("source_start_ms") }
-      text = join_ranges(parts.filter_map { |part| part.fetch("text").presence })
-      item_start_ms = analysis.ai_audio_segment.item_start_ms
-      timestamps = parts.flat_map do |part|
-        offset_ms = part.fetch("source_start_ms") - item_start_ms
-        Array(part["timestamps"]).map do |item|
-          # Source offsets are integer milliseconds. Restore them once before
-          # exposing seconds in the legacy JSON; source_ranges remain absolute.
-          start_ms = (item.fetch("start") * 1000).round + offset_ms
-          end_ms = (item.fetch("end") * 1000).round + offset_ms
-          item.merge("start" => start_ms / 1000.0, "end" => end_ms / 1000.0)
-        end
-      end
-      model = parts.filter_map { |part| part["model"] }.uniq.join(",").presence
-      analysis.update!(transcription_state: "succeeded", transcription: text, transcription_model: model,
-        language: parts.filter_map { |part| part["language"] }.first, transcription_segments: timestamps,
-        transcribed_at: Time.current, error_code: nil)
-      TranscriptSpans.replace!(analysis, complete: parts.all? { |part| part["timed_spans_complete"] == true })
+      words = TranscriptWords.display_words(analysis.ai_audio_segment).to_a
+      model = required.filter_map { |batch| batch.results&.fetch("model", nil) }.uniq.join(",").presence
+      analysis.update!(transcription_state: "succeeded", transcription: TranscriptWords.text(words), transcription_model: model,
+        language: words.filter_map(&:language).first, transcription_segments: nil, transcribed_at: Time.current, error_code: nil)
       analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
         .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all({ state: "consumed", model: model }.compact)
       SegmentAnalyses.new.enqueue_requested_summary!(analysis)

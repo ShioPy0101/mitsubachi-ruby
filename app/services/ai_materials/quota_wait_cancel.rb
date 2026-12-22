@@ -39,7 +39,7 @@ module AiMaterials
       batches = @job.ai_audio_transcription_batches.where(state: "quota_waiting").lock.to_a
       batches.each do |batch|
         batch.update!(state: "failed", retryable: true, lease_token: nil, lease_expires_at: nil)
-        segment_ids = Array(batch.parts).filter_map { |part| part["segment_id"] if part.is_a?(Hash) }
+        segment_ids = batch.segment_ids
         AiAudioAnalysis.where(ai_audio_segment_id: segment_ids).where.not(transcription_state: "succeeded").find_each do |analysis|
           analysis.update!(transcription_state: "failed", error_code: CODE)
           release_reservations(analysis, "transcription")

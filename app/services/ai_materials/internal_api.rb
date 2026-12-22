@@ -83,7 +83,9 @@ module AiMaterials
           worker.append(**part, offset: offset)
         else
           # 分割の計測値（元ファイルの長さ・前処理時間）。記録だけに使う。
-          worker.complete(**part, offset: offset, metrics: AudioMetrics.reported_split(form["metrics"]))
+          # まとめて送る文字起こしの要求（Go が元音声の時間軸で計画したもの）。
+          batches = JSON.parse(form["transcription_batches"]) if form.key?("transcription_batches")
+          worker.complete(**part, offset: offset, metrics: AudioMetrics.reported_split(form["metrics"]), transcription_batches: batches)
         end
       end
       respond(200, data: nil)

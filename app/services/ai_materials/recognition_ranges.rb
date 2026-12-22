@@ -26,9 +26,10 @@ module AiMaterials
     end
     private_class_method :margin
 
-    # Go が送った1つの素材の範囲を確かめる。素材の中に、重ならず順に並んでいること。
+    # Go が送った1つの素材の範囲を確かめる。素材の中に、重ならず順に並んでいること。範囲は録音の上で決まるので、
+    # 送るところの無い素材（空の配列）もある。
     def self.validate!(ranges, duration_ms)
-      raise Invalid unless ranges.is_a?(Array) && ranges.any? && duration_ms.is_a?(Integer) && duration_ms.positive?
+      raise Invalid unless ranges.is_a?(Array) && duration_ms.is_a?(Integer) && duration_ms.positive?
 
       cursor = 0
       ranges.map do |range|
@@ -42,10 +43,12 @@ module AiMaterials
       end
     end
 
-    # 文字起こしに送る範囲。無い区間は素材全体。
+    # 文字起こしに送る範囲。範囲を持たない（記録の無い）区間は素材全体。空の範囲は、録音の上で計画した要求で
+    # 送る一括文字起こしでは送らない。素材ごとに送る文字起こしは素材全体を送る。
     def self.for(segment)
       ranges = segment.recognition_ranges
-      ranges.nil? || ranges.empty? ? [ [ 0, segment.end_ms - segment.start_ms ] ] : ranges
+      whole = ranges.nil? || (ranges.empty? && !segment.ai_audio_job.batch_transcription?)
+      whole ? [ [ 0, segment.end_ms - segment.start_ms ] ] : ranges
     end
 
     # 区間のファイルの中での範囲（命名のみの区間は元ファイルの中にある）。
