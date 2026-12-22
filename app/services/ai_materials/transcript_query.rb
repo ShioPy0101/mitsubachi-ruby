@@ -65,6 +65,12 @@ module AiMaterials
       }
     end
 
+    # ダウンロード対象を選ぶための、録音のすべての素材区間（materials_page に並ぶものと同じ）。本文は含めない。
+    def material_ranges(job)
+      segments = job.ai_audio_segments.order(:start_ms, :position).includes(:ai_audio_analysis).limit(TranscriptExport::MAX_SELECTION).to_a
+      { materials: materials(job, segments).map { |material| material.slice(:id, :start_ms, :end_ms, :downloadable) } }
+    end
+
     def materials(job, segments, sentences = {})
       texts = CollectionReview.final_texts(job.id)
       verified = source_verified?(job)

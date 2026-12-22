@@ -217,6 +217,65 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
+  test "ページを越えるすべての素材区間を一度に返し、選んだ全区間を余白の重複なしに結合して音量の倍率とともに渡す" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 300_000)
+    segment.update!(drive_item: job.source, start_ms: 0, end_ms: 1000)
+    # 1.5 秒おきの 1 秒の素材 150 件（2 ページ）と、文字起こしのない素材 1 件。
+    segments = [ segment ] + 2.upto(150).map do |position|
+      start_ms = (position - 1) * 1500
+      job.ai_audio_segments.create!(drive_item: job.source, position: position, start_ms: start_ms, end_ms: start_ms + 1000)
+    end
+    job.ai_audio_segments.create!(drive_item: job.source, position: 151, start_ms: 290_000, end_ms: 291_000)
+    segments.each do |item|
+      analysis = item.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+        transcription: "案内", transcription_segments: [ { "start" => 0.1, "end" => 0.9, "text" => "案内" } ])
+      store_words!(analysis)
+    end
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}"
+    get "#{path}/audio_transcripts/#{job.id}/spans", params: { view: "material_ranges" }
+    assert_response :ok
+    materials = response.parsed_body.dig("data", "materials")
+    assert_equal segments.map(&:id), materials.pluck("id")
+    assert_equal({ "id" => segments.last.id, "start_ms" => 223_500, "end_ms" => 224_500, "downloadable" => true }, materials.last)
+
+    # 1 秒の余白で隣どうしが重なる：全体が一続きの 1 区間になる。音量の倍率はそのまま渡す。
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: materials.pluck("id"), selection: "materials",
+      before_ms: 1000, after_ms: 1000, gain_db: 12.5 }, as: :json
+    assert_response :created
+    token = response.parsed_body.dig("data", "token")
+    assert_equal 225_500, response.parsed_body.dig("data", "duration_ms")
+    get "#{path}/audio_exports/#{token}/download"
+    assert_response :ok
+    manifest = AiMaterials::TranscriptExport.claim!(token)
+    assert_equal [ [ [ 0, 225_500 ] ], 150, 12.5 ], manifest.values_at(:ranges, :selected_count, :gain_db)
+
+    # 余白なしでは区間ごと。選択を外した区間は含まない。倍率を省くと元の音量（0 dB）。
+    chosen = materials.pluck("id") - [ segments[1].id ]
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0 }, as: :json
+    token = response.parsed_body.dig("data", "token")
+    get "#{path}/audio_exports/#{token}/download"
+    manifest = AiMaterials::TranscriptExport.claim!(token)
+    assert_equal 149, manifest[:ranges].size
+    assert_equal [ [ 0, 1000 ], [ 3000, 4000 ] ], manifest[:ranges].first(2)
+    assert_equal 0, manifest[:gain_db]
+
+    # 最大振幅が目標より大きい録音では小さくする（負の倍率）。
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0,
+      gain_db: -0.97 }, as: :json
+    token = response.parsed_body.dig("data", "token")
+    get "#{path}/audio_exports/#{token}/download"
+    assert_equal(-0.97, AiMaterials::TranscriptExport.claim!(token)[:gain_db])
+
+    [ -30.5, 30.5, "12", nil ].each do |gain|
+      post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0,
+        gain_db: gain }, as: :json
+      assert_response :unprocessable_entity, gain.inspect
+    end
+  end
+
   test "複数の既存素材を保存し直さず一括登録し、同じ送信IDでは重複させない" do
     audio = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)

@@ -309,7 +309,12 @@ class Api::V1::DriveItemsController < ApplicationController
     query = transcript_query
     job = query.find_job(params[:job_id])
     page = (Integer(params[:page], exception: false) || 1).clamp(1, 100_000)
-    render json: { data: params[:view] == "materials" ? query.materials_page(job, page) : query.page(job, page) }
+    data = case params[:view]
+    when "materials" then query.materials_page(job, page)
+    when "material_ranges" then query.material_ranges(job)
+    else query.page(job, page)
+    end
+    render json: { data: data }
   end
 
   def create_audio_export
@@ -318,7 +323,8 @@ class Api::V1::DriveItemsController < ApplicationController
     query = transcript_query
     job = query.find_job(params[:job_id])
     result = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: current_user,
-      ids: params[:span_ids], selection: params.fetch(:selection, "spans"), before_ms: params.fetch(:before_ms, 1000), after_ms: params.fetch(:after_ms, 1000))
+      ids: params[:span_ids], selection: params.fetch(:selection, "spans"), before_ms: params.fetch(:before_ms, 1000), after_ms: params.fetch(:after_ms, 1000),
+      gain_db: params.fetch(:gain_db, 0))
     render json: { data: result }, status: :created
   rescue AiMaterials::TranscriptExport::Invalid
     render_api_error(:unprocessable_entity, "ダウンロードする音声区間を確認してください", status: :unprocessable_entity)
