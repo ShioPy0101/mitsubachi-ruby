@@ -188,6 +188,73 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ sentence ], query.selected_sentences(job, [ sentence[:id] ])
   end
 
+  test "文章区間の本文を直すとAIの本文と元の時刻を残し、追記だけの履歴から差分の基と復元を返す" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 10_000)
+    segment.update!(drive_item: job.source, start_ms: 1000, end_ms: 9000)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+      transcription: "次は新得です。お忘れ物のないように。", transcription_segments: [
+        { "start" => 0.5, "end" => 2.0, "text" => "次は新得です。" }, { "start" => 3.0, "end" => 5.0, "text" => "お忘れ物のないように。" } ])
+    store_words!(analysis)
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}"
+    get "#{path}/spans", params: { view: "materials" }
+    first, second = response.parsed_body.dig("data", "sentences")
+    assert_equal [ "次は新得です。", 0 ], first.values_at("text", "revision")
+    words = AiAudioTranscriptWord.where(ai_audio_job_id: job.id).order(:origin_ms, :position).pluck(:id, :text, :start_ms, :end_ms)
+
+    get "#{path}/sentences/#{first["id"]}/revisions"
+    assert_response :ok
+    assert_equal({ "text" => "次は新得です。", "start_ms" => first["start_ms"], "end_ms" => first["end_ms"] }, response.parsed_body.dig("data", "original"))
+    assert_empty response.parsed_body.dig("data", "revisions")
+
+    post "#{path}/sentences/#{first["id"]}/revisions", params: { text: "次は新得です、新得です。", base_revision: 0 }, as: :json
+    assert_response :created
+    assert_equal 1, response.parsed_body.dig("data", "head")
+    post "#{path}/sentences/#{first["id"]}/revisions", params: { text: "次は新得に停まります。", base_revision: 1 }, as: :json
+    assert_response :created
+    # 古いリビジョンを基にした修正は受け付けず、最新を返す。
+    post "#{path}/sentences/#{first["id"]}/revisions", params: { text: "上書き", base_revision: 1 }, as: :json
+    assert_response :conflict
+    assert_equal 2, response.parsed_body.dig("error", "details", "current", "head")
+
+    # AI の出力（語・文章区間）は変わらない。表示は直した本文。
+    assert_equal words, AiAudioTranscriptWord.where(ai_audio_job_id: job.id).order(:origin_ms, :position).pluck(:id, :text, :start_ms, :end_ms)
+    assert_equal "次は新得です。", AiAudioTranscriptSentence.find(first["id"]).text
+    get "#{path}/spans", params: { view: "materials" }
+    assert_equal [ "次は新得に停まります。", 2 ], response.parsed_body.dig("data", "sentences", 0).values_at("text", "revision")
+    assert_equal [ "お忘れ物のないように。", 0 ], response.parsed_body.dig("data", "sentences", 1).values_at("text", "revision")
+
+    # 文章区間が作り直されて ID が変わっても、同じ語の範囲の修正は残る。
+    AiMaterials::TranscriptSentences.rebuild!(job)
+    rebuilt = job.ai_audio_transcript_sentences.order(:position).first
+    refute_equal first["id"], rebuilt.id
+    get "#{path}/spans", params: { view: "materials" }
+    assert_equal "次は新得に停まります。", response.parsed_body.dig("data", "sentences", 0, "text")
+
+    # AI の本文（0）へ戻すのも新しいリビジョン。履歴は消えない。
+    post "#{path}/sentences/#{rebuilt.id}/revisions", params: { restore_revision: 0, base_revision: 2 }, as: :json
+    assert_response :created
+    data = response.parsed_body.fetch("data")
+    assert_equal 3, data["head"]
+    assert_equal [ [ 1, 0, "次は新得です、新得です。", nil ], [ 2, 1, "次は新得に停まります。", nil ], [ 3, 2, "次は新得です。", 0 ] ],
+      data["revisions"].map { |revision| revision.values_at("number", "parent", "text", "restored_from") }
+    assert_equal [ @actor.id ], data["revisions"].map { |revision| revision.dig("user", "id") }.uniq
+    assert(data["revisions"].all? { |revision| revision["created_at"].present? })
+    post "#{path}/sentences/#{rebuilt.id}/revisions", params: { restore_revision: 1, base_revision: 3 }, as: :json
+    assert_equal [ "次は新得です、新得です。", 1 ], response.parsed_body.dig("data", "revisions").last.values_at("text", "restored_from")
+    assert_raises(ActiveRecord::ReadOnlyRecord) { AiAudioTranscriptRevision.first.update!(text: "改ざん") }
+
+    [ { text: "", base_revision: 4 }, { text: "a" * 10_001, base_revision: 4 }, { restore_revision: 9, base_revision: 4 }, { text: "x" } ].each do |body|
+      post "#{path}/sentences/#{rebuilt.id}/revisions", params: body, as: :json
+      assert_response :unprocessable_entity, body.inspect
+    end
+    get "#{path}/sentences/0/revisions"
+    assert_response :not_found
+    assert_equal 4, AiAudioTranscriptRevision.count
+  end
+
   test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
     segment = create_analysis_segment!
     job = segment.ai_audio_job
