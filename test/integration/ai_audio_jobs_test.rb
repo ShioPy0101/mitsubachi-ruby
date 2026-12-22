@@ -409,21 +409,21 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       AiMaterials::RecognitionRanges.for(segment).map { |start_ms, end_ms| [ segment.start_ms + start_ms, segment.start_ms + end_ms ] }
     end
     ranges = ranges.each_with_object([]) { |range, merged| merged.any? && merged.last[1] == range[0] ? merged.last[1] = range[1] : merged << range.dup }
-    batches = [ [] ]
+    # Go と同じく、元音声が PAUSE_MS 以上途切れる範囲どうしの間に PAUSE_MS の無音を入れる。
+    pause = AiMaterials::BatchTranscription::PAUSE_MS
+    batches = [ { "duration_ms" => 0, "parts" => [] } ]
     ranges.each do |from, to|
-      used = batches.last.sum { |a, b| b - a }
-      batches << [] if used.positive? && used + to - from > maximum
-      batches.last << [ from, to ]
-    end
-    batches.reject(&:empty?).map do |batch|
-      cursor = 0
-      parts = batch.map do |from, to|
-        part = { "start_ms" => cursor, "end_ms" => cursor + to - from, "source_start_ms" => from, "source_end_ms" => to }
-        cursor = part["end_ms"]
-        part
+      batch = batches.last
+      gap = batch["parts"].any? && from - batch["parts"].last["source_end_ms"] >= pause ? pause : 0
+      if batch["parts"].any? && batch["duration_ms"] + gap + to - from > maximum
+        batches << (batch = { "duration_ms" => 0, "parts" => [] })
+        gap = 0
       end
-      { "duration_ms" => cursor, "parts" => parts }
+      start = batch["duration_ms"] + gap
+      batch["parts"] << { "start_ms" => start, "end_ms" => start + to - from, "source_start_ms" => from, "source_end_ms" => to }
+      batch["duration_ms"] = start + to - from
     end
+    batches.reject { |batch| batch["parts"].empty? }
   end
 
   # A Go result: one word timed 100..500 ms into each part (none where the
@@ -1936,7 +1936,22 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: [ [ [ 0, 1000 ] ] ], transcription_batches: batches)
       assert_equal 422, response.status, batches.inspect
     end
+    # 範囲の間の無音は、元音声が PAUSE_MS 以上途切れるところに PAUSE_MS だけ。
+    recognition = [ [ [ 0, 300 ], [ 400, 500 ], [ 900, 1000 ] ] ]
+    plan = ->(second, third) {
+      [ { "duration_ms" => third + 100, "parts" => [ { "start_ms" => 0, "end_ms" => 300, "source_start_ms" => 0, "source_end_ms" => 300 },
+        { "start_ms" => second, "end_ms" => second + 100, "source_start_ms" => 400, "source_end_ms" => 500 },
+        { "start_ms" => third, "end_ms" => third + 100, "source_start_ms" => 900, "source_end_ms" => 1000 } ] } ]
+    }
+    [ plan.call(550, 650), plan.call(300, 500) ].each do |batches|
+      response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition, transcription_batches: batches)
+      assert_equal 422, response.status, batches.inspect
+    end
     assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
+    response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition, transcription_batches: plan.call(300, 650))
+    assert_equal 200, response.status, response.body
+    assert_equal [ [ 0, 300 ], [ 300, 400 ], [ 650, 750 ] ],
+      AiAudioJob.find(lease[:id]).ai_audio_transcription_batches.sole.parts.map { |part| part.values_at("start_ms", "end_ms") }
   end
 
   test "端末で文字起こしするジョブの分割には AI認識用の値を渡さない" do

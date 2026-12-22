@@ -9,6 +9,8 @@ module AiMaterials
     MAX_ATTEMPTS = 3
     # One request carries less than an hour of audio (Go plans within it).
     MAXIMUM_MS = 3_599_000
+    # Go が要求の中で、元音声が PAUSE_MS 以上途切れる範囲どうしの間に入れる無音。
+    PAUSE_MS = 250
     MAX_BATCHES = 1_000
     LEASE = 15.minutes
     # Bulk leases are bounded so one call stays short and its row locks brief.
@@ -57,7 +59,9 @@ module AiMaterials
           raise InvalidResult unless part.is_a?(Hash)
 
           start, finish, from, to = part.values_at("start_ms", "end_ms", "source_start_ms", "source_end_ms")
-          unless [ start, finish, from, to ].all?(Integer) && start == sent && finish > start && to - from == finish - start && from >= cursor &&
+          # 範囲は 0 から順に、隙間なく並ぶか、元音声が PAUSE_MS 以上途切れるところで PAUSE_MS 空ける。
+          paused = [ start, from ].all?(Integer) && sent.positive? && start == sent + PAUSE_MS && from - cursor >= PAUSE_MS
+          unless [ start, finish, from, to ].all?(Integer) && (start == sent || paused) && finish > start && to - from == finish - start && from >= cursor &&
               ordered.sum { |segment| [ [ to, segment.end_ms ].min - [ from, segment.start_ms ].max, 0 ].max } == to - from
             raise InvalidResult
           end
