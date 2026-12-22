@@ -21,7 +21,7 @@ module AiMaterials
       raise Invalid unless groups.size == ids.size
       raise Invalid unless groups.all? { |group| group[:downloadable] }
       duration = job.source_duration_ms
-      ranges = TranscriptSpans.merge_ranges(groups.flat_map { |group| group[:source_ranges] }.map do |start_ms, end_ms|
+      ranges = TranscriptWords.merge_ranges(groups.flat_map { |group| group[:source_ranges] }.map do |start_ms, end_ms|
         [ [ 0, start_ms - before_ms ].max, [ duration, end_ms + after_ms ].min ]
       end)
       total = ranges.sum { |start_ms, end_ms| end_ms - start_ms }

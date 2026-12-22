@@ -68,13 +68,13 @@ module AiMaterials
     end
 
     # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
-    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {})
+    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {}, transcription_batches: nil)
       publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
         segments = job.ai_audio_segments.order(:position).to_a
         if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
           segments.each { |segment| SegmentAnalyses.new.enqueue_organized_cloud!(segment, job) }
         end
-        BatchTranscription.new.enqueue!(job, segments) if job.batch_transcription?
+        BatchTranscription.new.enqueue!(job, segments, transcription_batches) if job.batch_transcription?
         job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil,
           source_duration_ms: metrics[:source_duration_ms] || job.browser_vad&.fetch("duration_ms", nil))
         if segments.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
@@ -137,7 +137,9 @@ module AiMaterials
         .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser, split_limits: job.effective_split_limits))
       split = split.merge("naming_only" => true) if job.naming_only?
       # クラウドの文字起こし（まとめて送る方式・Whisper）は AI認識用の範囲だけを送る。
-      options["transcription"] == "cloud" ? split.merge(RecognitionRanges.split_options) : split
+      split = split.merge(RecognitionRanges.split_options) if options["transcription"] == "cloud"
+      # まとめて送る方式では、Go が録音の範囲から文字起こしの要求を計画し、分割の完了と一緒に送る。
+      job.batch_transcription? ? split.merge("plan_transcription" => true) : split
     end
 
     def create_output_folder!(job, source, destination)

@@ -15,46 +15,68 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     @saved_paths.each { |path| FileUtils.rm_f(path) }
   end
 
-  test "文章区間を件数やバイト数で切り詰めず、補正で結合しても元区間を保持する" do
+  test "語を件数やバイト数で切り詰めず、補正で結合しても語の時刻と原文を保持する" do
     segment = create_analysis_segment!
     segment.update!(end_ms: 400_000)
     texts = Array.new(300) { |i| "文章#{i}#{'あ' * 50}" }
     timestamps = texts.each_with_index.map { |text, i| { "start" => i, "end" => i + 0.5, "text" => text } }
     analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription: texts.join, transcription_segments: timestamps)
-    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
-    assert_equal 300, analysis.ai_audio_transcript_spans.count
-    assert analysis.reload.timed_spans_complete
+    store_words!(analysis)
+    assert_equal 300, analysis.ai_audio_transcript_words.count
     corrected = texts.join.sub(texts[0] + texts[1], "統合した文章")
-    AiMaterials::TranscriptSpans.correct!(analysis, corrected)
-    first, second = analysis.ai_audio_transcript_spans.order(:position).first(2)
-    assert_equal first.position, second.group_position
+    AiMaterials::TranscriptCorrections.correct!(analysis, corrected)
+    first, second, third = analysis.ai_audio_transcript_words.order(:position).first(3)
+    assert_equal [ first.id, first.id, nil ], [ first, second, third ].map(&:group_leader_id)
     assert_equal "統合した文章", first.corrected_text
-    assert_equal [ [ 0, 500 ] ], first.source_ranges
-    assert_equal [ [ 1000, 1500 ] ], second.source_ranges
+    assert_equal [ [ 0, 500, texts[0] ], [ 1000, 1500, texts[1] ] ], [ first, second ].map { |word| [ word.start_ms, word.end_ms, word.text ] }
   end
 
-  test "全体補正の文の区切りで元区間を結合し、時刻と原文を変えない" do
+  test "全体補正の文の区切りは文の根拠として残し、句読点の無いところを区切る" do
     segment = create_analysis_segment!
     segment.update!(end_ms: 10_000)
     texts = %w[今日は 晴れです。 明日は 雨です。]
     timestamps = texts.each_with_index.map { |text, i| { "start" => i, "end" => i + 0.5, "text" => text } }
-    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription: texts.join, transcription_segments: timestamps)
-    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
-    before = analysis.ai_audio_transcript_spans.order(:position).pluck(:start_ms, :end_ms, :raw_text, :source_ranges)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription_state: "succeeded", transcription: texts.join, transcription_segments: timestamps)
+    store_words!(analysis)
+    job = segment.ai_audio_job
+    before = analysis.ai_audio_transcript_words.order(:position).pluck(:start_ms, :end_ms, :text)
+    sentences = -> { job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_basis) }
+    assert_equal [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
 
-    AiMaterials::TranscriptSpans.correct!(analysis, nil, breaks: [ 3 ])
-    spans = analysis.ai_audio_transcript_spans.order(:position).to_a
-    assert_equal before, spans.map { |span| [ span.start_ms, span.end_ms, span.raw_text, span.source_ranges ] }
-    assert_equal [ 1, 1, 3, 3 ], spans.map(&:group_position)
-    assert_equal [ "今日は晴れです。", nil, "明日は雨です。", nil ], spans.map(&:corrected_text)
+    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 3 ])
+    AiMaterials::TranscriptSentences.rebuild!(job)
+    words = analysis.ai_audio_transcript_words.order(:position).to_a
+    assert_equal before, words.map { |word| [ word.start_ms, word.end_ms, word.text ] }
+    # 素材の最初の語は、文の始まりと答えたときだけ根拠を持つ。
+    assert_equal [ nil, false, true, false ], words.map(&:review_start)
+    assert_equal [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
 
-    # 範囲外・降順の区切りは使わない。
-    AiMaterials::TranscriptSpans.correct!(analysis, nil, breaks: [ 3, 2 ])
-    assert_equal [ 1, 1, 3, 3 ], analysis.ai_audio_transcript_spans.order(:position).pluck(:group_position)
-    AiMaterials::TranscriptSpans.correct!(analysis, texts.join.sub("晴れ", "快晴"), breaks: [ 2 ])
-    spans = analysis.ai_audio_transcript_spans.order(:position).to_a
-    assert_equal [ 1, 2, 2, 2 ], spans.map(&:group_position)
-    assert_equal [ "今日は", "快晴です。明日は雨です。" ], spans.filter_map(&:corrected_text)
+    # 区切りは集合として読む（順序・重複は問わない）。範囲外を含む答えは使わない。
+    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 3, 1, 3 ])
+    assert_equal [ true, false, true, false ], analysis.ai_audio_transcript_words.order(:position).pluck(:review_start)
+    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 2, 5 ])
+    assert_equal [ true, false, true, false ], analysis.ai_audio_transcript_words.order(:position).pluck(:review_start)
+
+    # 全体補正が文の始まりとした語は、句読点が無くても区切る。続きという判断（区切りに含めない）は、
+    # 句読点のある区切りを消さない。全体補正の番号はずれることがあるため。
+    AiMaterials::TranscriptCorrections.correct!(analysis, texts.join.sub("晴れ", "快晴"), breaks: [ 2 ])
+    AiMaterials::TranscriptSentences.rebuild!(job)
+    assert_equal [ [ "今日は", "first" ], [ "快晴です。", "review" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
+  end
+
+  test "時刻の無い語・ゼロ長の語も保存し、文の範囲にはありうる範囲を含める" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    segment.update!(start_ms: 0, end_ms: 10_000)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription_state: "succeeded", transcription: "前不明後。",
+      transcription_segments: [ { "start" => 1, "end" => 1, "text" => "前" }, { "text" => "不明" },
+        { "start" => 3, "end" => 3.5, "text" => "後。" } ])
+    store_words!(analysis)
+    words = analysis.ai_audio_transcript_words.order(:position).to_a
+    assert_equal [ [ "timed", 1000, 1000 ], [ "untimed", nil, nil ], [ "timed", 3000, 3500 ] ], words.map { |word| [ word.timing, word.start_ms, word.end_ms ] }
+    assert_equal [ 0, 10_000 ], words.second.values_at(:bound_start_ms, :bound_end_ms)
+    sentence = job.ai_audio_transcript_sentences.sole
+    assert_equal [ "前不明後。", 0, 10_000, false ], sentence.values_at(:text, :start_ms, :end_ms, :precise)
   end
 
   test "元音声の文字起こしをページ単位で閲覧し他組織のジョブを拒否する" do
@@ -65,7 +87,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     segment.update!(drive_item: job.source)
     analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
       transcription: "文章", transcription_segments: [ { "start" => 0.2, "end" => 0.7, "text" => "文章" } ])
-    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    store_words!(analysis)
     path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts"
     get path
     assert_response :ok
@@ -90,7 +112,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
         transcription: "お客様はご注意ください。次は終点です。", summary: { "summary" => "注意と終点の案内" },
         transcription_segments: [ { "start" => 0.1, "end" => 0.3, "text" => "お客様" }, { "start" => 0.3, "end" => 0.4, "text" => "は" },
           { "start" => 0.5, "end" => 2.0, "text" => "ご注意ください。" }, { "start" => 3.5, "end" => 5.0, "text" => "次は終点です。" } ])
-      AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+      store_words!(analysis)
     end
     query = AiMaterials::TranscriptQuery.new(organization: @organization, source: job.source)
     data = query.materials_page(job, 1)
@@ -125,7 +147,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
         { "start" => 0.6, "end" => 1.4, "text" => "お知らせください。" },
         { "start" => 1.5, "end" => 2.5, "text" => "次の案内です。" }
       ])
-    [ first, second ].each { |analysis| AiMaterials::TranscriptSpans.replace!(analysis, complete: true) }
+    [ first, second ].each { |analysis| store_words!(analysis) }
     query = AiMaterials::TranscriptQuery.new(organization: @organization, source: job.source)
     page = query.materials_page(job, 1)
     sentence, next_sentence = page.fetch(:sentences)
@@ -155,7 +177,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       text = position == 100 ? "一文が" : "続きます。"
       analysis = item.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
         transcription: text, transcription_segments: [ { "start" => 0.01, "end" => 0.09, "text" => text } ])
-      AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+      store_words!(analysis)
     end
     query = AiMaterials::TranscriptQuery.new(organization: @organization, source: job.source)
     first, second = query.materials_page(job, 1), query.materials_page(job, 2)
@@ -174,9 +196,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     segment.update!(drive_item: job.source, end_ms: 5000)
     analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded", transcription: "一二",
       transcription_segments: [ { "start" => 0.2, "end" => 1.0, "text" => "一" }, { "start" => 2.0, "end" => 4.9, "text" => "二" } ])
-    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    store_words!(analysis)
     path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}"
-    ids = analysis.ai_audio_transcript_spans.order(:position).ids
+    ids = analysis.ai_audio_transcript_words.order(:position).ids
     post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: ids }, as: :json
     assert_response :created
     result = response.parsed_body.fetch("data")
@@ -273,7 +295,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
           second_mp3.write(mp3.read)
           [ mp3, second_mp3 ].each(&:rewind)
           splitter.complete(job_id: lease[:id], token: lease[:lease_token], intervals: [ [ 0, 1000 ], [ 1100, 1800 ] ],
-            files: [ { tempfile: mp3 }, { tempfile: second_mp3 } ])
+            files: [ { tempfile: mp3 }, { tempfile: second_mp3 } ],
+            transcription_batches: [ { "duration_ms" => 1700, "parts" => [
+              { "start_ms" => 0, "end_ms" => 1000, "source_start_ms" => 0, "source_end_ms" => 1000 },
+              { "start_ms" => 1000, "end_ms" => 1700, "source_start_ms" => 1100, "source_end_ms" => 1800 } ] } ])
         end
       end
       @saved_paths.concat(AiAudioJob.find(lease[:id]).ai_audio_segments.map { |segment| segment.drive_item.absolute_storage_path })
@@ -283,7 +308,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     scheduler = AiMaterials::BatchTranscription.new
     lease = scheduler.claim
     assert_equal 2, lease.fetch(:parts).size
-    assert_equal 1950, lease.fetch(:duration_ms)
+    # The ranges of one recording lie back to back: no padding between materials.
+    assert_equal 1700, lease.fetch(:duration_ms)
+    assert_equal AiAudioJob.find(lease.fetch(:job_id)).source.absolute_storage_path.to_s, lease.fetch(:source_path)
     assert_equal 1.5, lease.fetch(:audio_speed)
     scheduler.permit(lease.fetch(:id), lease.fetch(:lease_token))
     retry_at = 10.minutes.from_now
@@ -315,12 +342,9 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     AiAudioTranscriptionBatch.find(next_lease.fetch(:id)).update!(available_at: Time.current)
     next_lease = scheduler.claim
     scheduler.permit(next_lease.fetch(:id), next_lease.fetch(:lease_token))
-    parts = next_lease.fetch(:parts).each_with_index.map do |part, index|
-      part.slice("segment_id", "source_start_ms").merge("text" => index.zero? ? "東京" : "", "silence" => index.positive?,
-        "timestamps" => index.zero? ? [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ] : [])
-    end
-    scheduler.complete(next_lease.fetch(:id), next_lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1,
-      "audio_speed" => 1.5, "speed_input_ms" => 1950, "speed_output_ms" => 1300 })
+    result = go_result(next_lease, texts: [ "東京", nil ])
+    scheduler.complete(next_lease.fetch(:id), next_lease.fetch(:lease_token), result.merge("request_count" => 1,
+      "audio_speed" => 1.5, "speed_input_ms" => 1950, "speed_output_ms" => 1300))
     playback = AiAuditEvent.where(audio_job_id: next_lease.fetch(:job_id), event: "completed", operation: "transcription").last.details
     assert_equal [ 1.5, 1950, 1300, 33.3 ], playback.values_at("audio_speed", "speed_input_ms", "speed_output_ms", "speed_reduction_percent")
     assert_equal "completed", AiAudioTranscriptionBatch.find(next_lease.fetch(:id)).state
@@ -348,11 +372,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     source.update!(file_hash: Digest::SHA256.hexdigest(wav))
     job = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
       source: source, submission_id: SecureRandom.uuid, state: "completed", cloud_transcription_provider: "gemini_transcribe",
-      processing_options: { "transcription" => "cloud", "gemini" => false })
+      source_sha256: source.file_hash, processing_options: { "transcription" => "cloud", "gemini" => false })
     segments = [ [ 0, 2_000 ], [ 2_100, 4_700 ] ].map.with_index(1) do |(start_ms, end_ms), position|
       job.ai_audio_segments.create!(drive_item: source, position: position, start_ms: start_ms, end_ms: end_ms)
     end
-    scheduler.enqueue!(job, segments)
+    scheduler.enqueue!(job, segments, planned_batches(segments))
     [ job, segments ]
   end
 
@@ -362,11 +386,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     source.update!(file_hash: Digest::SHA256.hexdigest(wav))
     job = AiAudioJob.create!(organization: organization, organization_membership: membership,
       source: source, submission_id: SecureRandom.uuid, state: "completed", cloud_transcription_provider: "gemini_transcribe",
-      processing_options: { "transcription" => "cloud", "gemini" => false })
+      source_sha256: source.file_hash, processing_options: { "transcription" => "cloud", "gemini" => false })
     segments = ranges.map.with_index(1) do |(start_ms, end_ms), position|
       job.ai_audio_segments.create!(drive_item: source, position: position, start_ms: start_ms, end_ms: end_ms)
     end
-    scheduler.enqueue!(job, segments)
+    scheduler.enqueue!(job, segments, planned_batches(segments))
     job.ai_audio_transcription_batches.sole
   end
 
@@ -383,12 +407,57 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     JSON.parse(internal.last_response.body).fetch("data")
   end
 
-  def batch_result(lease)
-    parts = lease.fetch("parts").map do |part|
-      part.slice("segment_id", "source_start_ms").merge("text" => "東京", "silence" => false,
-        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ])
+  # The requests Go plans at the end of a split: the materials' recognition
+  # ranges on the recording, touching ones joined, laid back to back.
+  def planned_batches(segments, maximum: AiMaterials::BatchTranscription::MAXIMUM_MS)
+    ranges = segments.sort_by(&:start_ms).flat_map do |segment|
+      AiMaterials::RecognitionRanges.for(segment).map { |start_ms, end_ms| [ segment.start_ms + start_ms, segment.start_ms + end_ms ] }
     end
-    { "parts" => parts }
+    ranges = ranges.each_with_object([]) { |range, merged| merged.any? && merged.last[1] == range[0] ? merged.last[1] = range[1] : merged << range.dup }
+    # Go と同じく、元音声が PAUSE_MS 以上途切れる範囲どうしの間に PAUSE_MS の無音を入れる。
+    pause = AiMaterials::BatchTranscription::PAUSE_MS
+    batches = [ { "duration_ms" => 0, "parts" => [] } ]
+    ranges.each do |from, to|
+      batch = batches.last
+      gap = batch["parts"].any? && from - batch["parts"].last["source_end_ms"] >= pause ? pause : 0
+      if batch["parts"].any? && batch["duration_ms"] + gap + to - from > maximum
+        batches << (batch = { "duration_ms" => 0, "parts" => [] })
+        gap = 0
+      end
+      start = batch["duration_ms"] + gap
+      batch["parts"] << { "start_ms" => start, "end_ms" => start + to - from, "source_start_ms" => from, "source_end_ms" => to }
+      batch["duration_ms"] = start + to - from
+    end
+    batches.reject { |batch| batch["parts"].empty? }
+  end
+
+  # A Go result: one word timed 100..500 ms into each part (none where the
+  # text is nil), restored to the source.
+  def go_result(lease, texts: nil, model: nil)
+    parts = lease[:parts] || lease["parts"]
+    words = parts.each_with_index.filter_map do |part, index|
+      text = texts ? texts[index] : "東京"
+      next unless text
+
+      start_ms = part.fetch("source_start_ms") + 100
+      { "text" => text, "provider_start_ms" => part.fetch("start_ms") + 100, "provider_end_ms" => part.fetch("start_ms") + 500,
+        "timing" => "timed", "start_ms" => start_ms, "end_ms" => start_ms + 400, "bound_start_ms" => start_ms, "bound_end_ms" => start_ms + 400 }
+    end
+    timeline = parts.map do |part|
+      { "sent_start_ms" => part.fetch("start_ms"), "sent_end_ms" => part.fetch("end_ms"),
+        "source_start_ms" => part.fetch("source_start_ms"), "source_end_ms" => part.fetch("source_end_ms") }
+    end
+    { "words" => words.each_with_index.map { |word, index| word.merge("index" => index) }, "timeline" => timeline,
+      "request_ms" => parts.last.fetch("end_ms"), "provider_times" => "provider", "model" => model }.compact
+  end
+
+  def batch_result(lease)
+    go_result(lease)
+  end
+
+  def store_words!(analysis)
+    AiMaterials::TranscriptWords.store_material!(analysis)
+    AiMaterials::TranscriptSentences.rebuild!(analysis.ai_audio_segment.ai_audio_job)
   end
 
   test "一括取得は持ち主ごとの件数を抑え、前回の送信から最も時間が経った組織とメンバーから貸し出す" do
@@ -405,7 +474,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ other.id, colleague.id, own.first.id ], leases.pluck("id")
     assert_equal [ other_organization.id, @organization.id, @organization.id ], leases.pluck("organization_id")
     assert_equal [ other_membership.id, colleague.ai_audio_job.organization_membership_id, @membership.id ], leases.pluck("membership_id")
-    assert(leases.all? { |lease| lease.fetch("attempt") == 1 && lease.fetch("parts").all? { |part| part["source_path"].present? } })
+    assert(leases.all? { |lease| lease.fetch("attempt") == 1 && lease.fetch("source_path").present? && lease.fetch("exclusive") == false })
     assert_equal 3, AiAuditEvent.where(event: "claimed", audio_job_id: leases.pluck("job_id")).count
 
     # One owner never takes more than per_owner leases in one call.
@@ -485,6 +554,91 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "素材をまたぐ範囲の語は時刻か範囲で素材に帰属させ、決まらない語は帰属させずに文に残す" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batch = enqueue_dispatch_batch!(scheduler, ranges: [ [ 0, 2_000 ], [ 2_000, 4_000 ] ])
+    job = batch.ai_audio_job
+    first, second = job.ai_audio_segments.order(:position).to_a
+    # The touching materials are one range: the request is not cut at their boundary.
+    assert_equal [ [ 0, 4000, 0, 4000 ] ], batch.parts.map { |part| part.values_at("start_ms", "end_ms", "source_start_ms", "source_end_ms") }
+    assert_equal [ first.id, second.id ], batch.segment_ids
+    lease = scheduler.claim
+    scheduler.permit(lease.fetch(:id), lease.fetch(:lease_token))
+    words = [
+      { "index" => 0, "text" => "次は", "provider_start_ms" => 500, "provider_end_ms" => 500, "timing" => "timed",
+        "start_ms" => 500, "end_ms" => 500, "bound_start_ms" => 500, "bound_end_ms" => 500 },
+      { "index" => 1, "text" => "どちら", "timing" => "untimed", "bound_start_ms" => 1000, "bound_end_ms" => 3000 },
+      { "index" => 2, "text" => "品川です。", "provider_start_ms" => 1200, "provider_end_ms" => 900, "timing" => "unordered",
+        "bound_start_ms" => 3000, "bound_end_ms" => 4000 }
+    ]
+    scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), { "words" => words, "timeline" => [], "request_ms" => 4000, "request_count" => 1 })
+
+    stored = job_words(job.id)
+    assert_equal [ [ first.id, "time" ], [ nil, nil ], [ second.id, "bounds" ] ], stored.map { |word| [ word.ai_audio_segment_id, word.attribution ] }
+    # A point in time stays a point; a contradicted time is kept as received, not as the word's time.
+    assert_equal [ [ 500, 500 ], [ nil, nil ], [ nil, nil ] ], stored.map { |word| [ word.start_ms, word.end_ms ] }
+    assert_equal [ 1200, 900 ], stored.third.values_at(:provider_start_ms, :provider_end_ms)
+    assert_equal [ "次は", "どちら品川です。" ], [ first, second ].map { |segment| segment.ai_audio_analysis.reload.transcription }
+    sentence = job.ai_audio_transcript_sentences.sole
+    assert_equal [ "次はどちら品川です。", 500, 4000, false, 3 ], sentence.values_at(:text, :start_ms, :end_ms, :precise, :word_count)
+  end
+
+  test "文字起こしの終わっていない要求を挟む語は同じ文にしない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "cloud" })
+    source = create_audio!(organization: @organization)
+    job = AiAudioJob.create!(organization: @organization, organization_membership: @membership, source: source, submission_id: SecureRandom.uuid,
+      state: "completed", cloud_transcription_provider: "gemini_transcribe", source_sha256: source.file_hash,
+      processing_options: { "transcription" => "cloud", "gemini" => false })
+    segments = [ [ 0, 2_000 ], [ 3_000, 5_000 ], [ 6_000, 8_000 ] ].map.with_index(1) do |(start_ms, end_ms), position|
+      job.ai_audio_segments.create!(drive_item: source, position: position, start_ms: start_ms, end_ms: end_ms)
+    end
+    scheduler.enqueue!(job, segments, planned_batches(segments, maximum: 2_500))
+    leases = 3.times.map { scheduler.claim }
+    assert_equal [ 0, 3000, 6000 ], leases.map { |lease| lease.fetch(:parts).first.fetch("source_start_ms") }
+    scheduler.complete(leases[0].fetch(:id), leases[0].fetch(:lease_token), go_result(leases[0], texts: [ "次は" ]))
+    scheduler.complete(leases[2].fetch(:id), leases[2].fetch(:lease_token), go_result(leases[2], texts: [ "です。" ]))
+    assert_equal [ [ "次は", "first" ], [ "です。", "gap" ] ], job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_basis)
+    scheduler.complete(leases[1].fetch(:id), leases[1].fetch(:lease_token), go_result(leases[1], texts: [ "品川" ]))
+    assert_equal [ "次は品川です。" ], job.ai_audio_transcript_sentences.pluck(:text)
+  end
+
+  test "単独で送り直したバッチは二度と結合せず、共有した要求の答えも残す" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batch = enqueue_dispatch_batch!(scheduler)
+    lease = scheduler.claim
+    shared = { "gateway_request_id" => SecureRandom.uuid, "words" => [ { "text" => "一" } ], "unplaced" => [ { "text" => "どちら" } ] }
+    scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), { "reason" => "provider_error", "retryable" => true,
+      "retry_at" => 1.second.from_now.iso8601, "exclusive" => true, "superseded" => shared })
+    batch.reload.update!(available_at: Time.current)
+    assert batch.exclusive
+    lease = scheduler.claim
+    assert lease.fetch(:exclusive)
+    scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), go_result(lease).merge("exclusive" => true))
+    batch.reload
+    assert batch.exclusive
+    assert_equal [ shared ], batch.results.fetch("superseded")
+    assert_equal "東京", job_words(batch.ai_audio_job_id).sole.text
+  end
+
+  test "元音声の範囲から外れた時刻や欠けた値の結果は保存しない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    batch = enqueue_dispatch_batch!(scheduler)
+    lease = scheduler.claim
+    valid = go_result(lease)
+    [ valid.merge("words" => [ valid["words"].sole.merge("start_ms" => 5_000) ]),
+      valid.merge("words" => [ valid["words"].sole.merge("index" => 3) ]),
+      valid.merge("words" => [ valid["words"].sole.merge("timing" => "estimated") ]),
+      valid.merge("words" => [ valid["words"].sole.merge("bound_end_ms" => 50) ]),
+      valid.merge("no_speech" => true),
+      valid.except("request_ms") ].each do |payload|
+      answer = scheduler.report_all([ { "id" => lease.fetch(:id), "lease_token" => lease.fetch(:lease_token), "outcome" => "completed", "payload" => payload } ])
+      assert_equal "invalid", answer.sole.fetch(:status), payload.inspect
+    end
+    assert_equal "running", batch.reload.state
+    assert_empty job_words(batch.ai_audio_job_id)
+  end
+
   test "Geminiが応答した後の不完全な結果は同じ音声を分割も再送もせずに終了する" do
     scheduler = AiMaterials::BatchTranscription.new
     job, = enqueue_two_part_batch!(scheduler)
@@ -530,11 +684,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ batch.id ], job.ai_audio_transcription_batches.pluck(:id)
 
     lease = scheduler.claim
-    parts = lease.fetch(:parts).map do |part|
-      part.slice("segment_id", "source_start_ms").merge(
-        "text" => "東京", "silence" => false, "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "東京" } ])
-    end
-    scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), { "parts" => parts, "request_count" => 1, "model" => "gemini-transcribe-2" })
+    scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), go_result(lease, model: "gemini-transcribe-2").merge("request_count" => 1))
     assert_equal [ "東京", "東京" ], segments.map { |segment| segment.ai_audio_analysis.reload.transcription }
     # The model the Gateway used is recorded, not the one the batch was planned for.
     assert_equal [ "gemini-transcribe-2" ], segments.map { |segment| segment.ai_audio_analysis.transcription_model }.uniq
@@ -554,12 +704,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     scheduler = AiMaterials::BatchTranscription.new
     job, segments = enqueue_two_part_batch!(scheduler)
     lease = scheduler.claim
+    # A replacement that leaves part of the audio out is not accepted.
+    assert_raises(AiMaterials::BatchTranscription::InvalidResult) do
+      scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), { "reason" => "gateway_batch_above_quota", "retryable" => false,
+        "maximum_audio_ms" => 3_000, "replacement" => planned_batches(segments.first(1), maximum: 3_000) })
+    end
     scheduler.fail(lease.fetch(:id), lease.fetch(:lease_token), {
-      "reason" => "gateway_batch_above_quota", "retryable" => false, "maximum_audio_ms" => 3_000
+      "reason" => "gateway_batch_above_quota", "retryable" => false, "maximum_audio_ms" => 3_000,
+      "replacement" => planned_batches(segments, maximum: 3_000)
     })
     batches = job.ai_audio_transcription_batches.order(:position).to_a
     assert_equal [ 2_000, 2_600 ], batches.map(&:duration_ms)
-    assert_equal segments.map(&:id), batches.map { |item| item.parts.sole.fetch("segment_id") }
+    assert_equal [ 0, 2_100 ], batches.map { |item| item.parts.sole.fetch("source_start_ms") }
+    assert_equal segments.map { |segment| [ segment.id ] }, batches.map(&:segment_ids)
     assert_equal [ 0, 0 ], batches.map(&:attempts)
   end
 
@@ -1680,8 +1837,13 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     lease = AiMaterials::WorkerJobs.new.claim
     assert_equal [ 150, 250 ], lease.dig(:split_options).values_at("recognition_before_ms", "recognition_after_ms")
-    # 素材1は発話の間（1000〜2500ms）を除いた2つの範囲、素材2は範囲を送らない古い Go の形。
-    response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ], recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ])
+    assert lease.dig(:split_options, "plan_transcription")
+    # 素材1は発話の間（1000〜2500ms）を除いた2つの範囲。Go はそれを録音の上で1つの要求に計画する。
+    response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ], recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ],
+      transcription_batches: [ { "duration_ms" => 2800, "parts" => [
+        { "start_ms" => 0, "end_ms" => 800, "source_start_ms" => 200, "source_end_ms" => 1000 },
+        { "start_ms" => 800, "end_ms" => 1800, "source_start_ms" => 2500, "source_end_ms" => 3500 },
+        { "start_ms" => 1800, "end_ms" => 2800, "source_start_ms" => 5000, "source_end_ms" => 6000 } ] } ])
     assert_equal 200, response.status, response.body
     first, second = AiAudioJob.find(lease[:id]).ai_audio_segments.order(:position).to_a
     assert_equal [ [ 200, 1000 ], [ 2500, 3500 ] ], first.recognition_ranges
@@ -1689,23 +1851,23 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     scheduler = AiMaterials::BatchTranscription.new
     batch = scheduler.claim
-    assert_equal [ [ first.id, 0, 800, 200, 1000 ], [ first.id, 800, 1800, 2500, 3500 ], [ second.id, 2050, 3050, 0, 1000 ] ],
-      batch.fetch(:parts).map { |part| part.values_at("segment_id", "start_ms", "end_ms", "source_start_ms", "source_end_ms") }
-    assert_equal 3050, batch.fetch(:duration_ms)
+    assert_equal [ [ 0, 800, 200, 1000 ], [ 800, 1800, 2500, 3500 ], [ 1800, 2800, 5000, 6000 ] ],
+      batch.fetch(:parts).map { |part| part.values_at("start_ms", "end_ms", "source_start_ms", "source_end_ms") }
+    assert_equal 2800, batch.fetch(:duration_ms)
+    assert_equal [ first.id, second.id ], AiAudioTranscriptionBatch.find(batch.fetch(:id)).segment_ids
     scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
     assert_equal 1800, first.ai_audio_analysis.ai_audio_analysis_usages.sole.audio_ms
-    texts = [ "次は", "品川です", "" ]
-    parts = batch.fetch(:parts).each_with_index.map do |part, index|
-      part.slice("segment_id", "source_start_ms").merge("text" => texts[index], "silence" => texts[index].empty?,
-        "timestamps" => texts[index].empty? ? [] : [ { "start" => 0.123, "end" => 0.457, "text" => texts[index],
-          "source_ranges" => [ [ part.fetch("source_start_ms") + 123, part.fetch("source_start_ms") + 457 ] ] } ])
-    end
-    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
+    result = go_result(batch, texts: [ "次は", "品川です", nil ])
+    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), result.merge("request_count" => 1))
 
     analysis = first.ai_audio_analysis.reload
     assert_equal "次は品川です", analysis.transcription
-    assert_equal [ [ 0.323, 0.657 ], [ 2.623, 2.957 ] ], analysis.transcription_segments.map { |span| [ span["start"], span["end"] ] }
-    assert_equal [ [ 323, 657 ], [ 2623, 2957 ] ], analysis.ai_audio_transcript_spans.order(:position).pluck(:start_ms, :end_ms)
+    assert_nil analysis.transcription_segments
+    words = job_words(lease[:id])
+    assert_equal [ [ 300, 700, first.id, "time" ], [ 2600, 3000, first.id, "time" ] ],
+      words.map { |word| [ word.start_ms, word.end_ms, word.ai_audio_segment_id, word.attribution ] }
+    assert_equal [ 100, 900 ], words.map(&:provider_start_ms)
+    assert_equal [ "succeeded", "" ], [ second.ai_audio_analysis.reload.transcription_state, second.ai_audio_analysis.transcription ]
   end
 
   test "音声長と削減率・処理時間を、ファイル・送信バッチ・ジョブの単位で監査ログに残す" do
@@ -1715,6 +1877,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
     lease = AiMaterials::WorkerJobs.new.claim
     response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ], recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ],
+      transcription_batches: [ { "duration_ms" => 2800, "parts" => [
+        { "start_ms" => 0, "end_ms" => 800, "source_start_ms" => 200, "source_end_ms" => 1000 },
+        { "start_ms" => 800, "end_ms" => 1800, "source_start_ms" => 2500, "source_end_ms" => 3500 },
+        { "start_ms" => 1800, "end_ms" => 2800, "source_start_ms" => 5000, "source_end_ms" => 6000 } ] } ],
       metrics: { source_duration_ms: 10_000, detection: "silence", detect_ms: 40, encode_ms: 60,
         compression: { stages: %w[pauses stationary], input_ms: 4000, pauses_removed_ms: 800, stationary_removed_ms: 400, analysis_ms: 25 } })
     assert_equal 200, response.status, response.body
@@ -1731,6 +1897,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       "stationary_removed_ms" => 400, "stationary_reduction_percent" => 12.5, "analysis_ms" => 25 }, split.except("segment_count"))
 
     # 送信バッチ：1 回目は提供元の障害で再試行、2 回目で完了。複数バッチを結合した要求（全体 3.3 秒）。
+    # 同じ録音の範囲は詰めて並べるので、バッチの中に空白は無い。
     scheduler = AiMaterials::BatchTranscription.new
     batch = scheduler.claim
     scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
@@ -1740,22 +1907,18 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     AiAudioTranscriptionBatch.find(batch.fetch(:id)).update!(available_at: 1.second.ago)
     batch = scheduler.claim
     scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
-    parts = batch.fetch(:parts).map do |part|
-      part.slice("segment_id", "source_start_ms").merge("text" => "次は", "silence" => false,
-        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => "次は" } ])
-    end
-    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1,
-      "sent_audio_ms" => 3050, "request_audio_ms" => 3050, "render_ms" => 7, "transcribe_ms" => 800 })
+    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), go_result(batch, texts: %w[次は 次は 次は]).merge("request_count" => 1,
+      "sent_audio_ms" => 3050, "request_audio_ms" => 3050, "render_ms" => 7, "transcribe_ms" => 800))
 
     retried, completed = AiAuditEvent.where(audio_job_id: lease[:id], operation: "transcription", event: %w[retry_scheduled completed])
       .order(:id).map(&:details)
-    assert_equal [ 3050, 3, 5000, 2800, 250, 3050, 3300 ],
+    assert_equal [ 2800, 3, 5000, 2800, 0, 3050, 3300 ],
       retried.values_at("audio_ms", "part_count", "material_ms", "recognition_ms", "gap_ms", "sent_audio_ms", "request_audio_ms")
     assert_equal [ 3050, 3050, 800 ], completed.values_at("sent_audio_ms", "request_audio_ms", "transcribe_ms")
 
     # ジョブ単位：処理対象は 2.8 秒、実際に送ったのは再試行を含めて 6.1 秒。
     summary = AiAuditEvent.find_by!(audio_job_id: lease[:id], event: "audio_metrics").details
-    assert_equal [ "gemini_transcribe", "files", 10_000, 5000, 2800, 250, 6100, 2, 217.9, 12, 1700, 72.0, 2 ],
+    assert_equal [ "gemini_transcribe", "files", 10_000, 5000, 2800, 0, 6100, 2, 217.9, 12, 1700, 72.0, 2 ],
       summary.values_at("transcription_method", "material_kind", "source_duration_ms", "material_ms", "logical_input_ms", "gap_ms",
         "sent_audio_ms", "send_attempts", "sent_to_logical_ratio_percent", "transcription_prepare_ms", "transcribe_ms",
         "total_reduction_percent", "succeeded_count")
@@ -1769,11 +1932,31 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       provider: "gemini_transcribe")
     post @path, params: { source_ids: [ DriveItem.order(:id).last.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
     lease = AiMaterials::WorkerJobs.new.claim
-    [ [ [ [ 0, 1200 ] ] ], [ [ [ 500, 600 ], [ 550, 700 ] ] ], [ [] ], [] ].each do |recognition|
+    [ [ [ [ 0, 1200 ] ] ], [ [ [ 500, 600 ], [ 550, 700 ] ] ], [] ].each do |recognition|
       response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition)
       assert_equal 422, response.status, recognition.inspect
     end
+    # 範囲は合っていても、計画した要求が区間の外を指せば公開しない。
+    [ nil, [ { "duration_ms" => 600, "parts" => [ { "start_ms" => 0, "end_ms" => 600, "source_start_ms" => 900, "source_end_ms" => 1500 } ] } ] ].each do |batches|
+      response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: [ [ [ 0, 1000 ] ] ], transcription_batches: batches)
+      assert_equal 422, response.status, batches.inspect
+    end
+    # 範囲の間の無音は、元音声が PAUSE_MS 以上途切れるところに PAUSE_MS だけ。
+    recognition = [ [ [ 0, 300 ], [ 400, 500 ], [ 900, 1000 ] ] ]
+    plan = ->(second, third) {
+      [ { "duration_ms" => third + 100, "parts" => [ { "start_ms" => 0, "end_ms" => 300, "source_start_ms" => 0, "source_end_ms" => 300 },
+        { "start_ms" => second, "end_ms" => second + 100, "source_start_ms" => 400, "source_end_ms" => 500 },
+        { "start_ms" => third, "end_ms" => third + 100, "source_start_ms" => 900, "source_end_ms" => 1000 } ] } ]
+    }
+    [ plan.call(550, 650), plan.call(300, 500) ].each do |batches|
+      response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition, transcription_batches: batches)
+      assert_equal 422, response.status, batches.inspect
+    end
     assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
+    response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition, transcription_batches: plan.call(300, 650))
+    assert_equal 200, response.status, response.body
+    assert_equal [ [ 0, 300 ], [ 300, 400 ], [ 650, 750 ] ],
+      AiAudioJob.find(lease[:id]).ai_audio_transcription_batches.sole.parts.map { |part| part.values_at("start_ms", "end_ms") }
   end
 
   test "端末で文字起こしするジョブの分割には AI認識用の値を渡さない" do
@@ -2052,7 +2235,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal true, lease.dig(:split_options, "naming_only")
     assert_no_difference "DriveItem.count" do
       response = post_part(lease, "complete", [ [ 0, 4000 ], [ 5000, 6000 ] ],
-        recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ], files: false)
+        recognition: [ [ [ 200, 1000 ], [ 2500, 3500 ] ], [ [ 0, 1000 ] ] ], files: false,
+        transcription_batches: [ { "duration_ms" => 2800, "parts" => [
+        { "start_ms" => 0, "end_ms" => 800, "source_start_ms" => 200, "source_end_ms" => 1000 },
+        { "start_ms" => 800, "end_ms" => 1800, "source_start_ms" => 2500, "source_end_ms" => 3500 },
+        { "start_ms" => 1800, "end_ms" => 2800, "source_start_ms" => 5000, "source_end_ms" => 6000 } ] } ])
       assert_equal 200, response.status, response.body
     end
     first, second = job.ai_audio_segments.order(:position).to_a
@@ -2061,18 +2248,14 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
     scheduler = AiMaterials::BatchTranscription.new
     batch = scheduler.claim
-    assert_equal [ [ first.id, 200, 1000 ], [ first.id, 2500, 3500 ], [ second.id, 5000, 6000 ] ],
-      batch.fetch(:parts).map { |part| part.values_at("segment_id", "source_start_ms", "source_end_ms") }
-    assert_equal [ source.absolute_storage_path.to_s ], batch.fetch(:parts).pluck("source_path").uniq
+    assert_equal [ [ 200, 1000 ], [ 2500, 3500 ], [ 5000, 6000 ] ],
+      batch.fetch(:parts).map { |part| part.values_at("source_start_ms", "source_end_ms") }
+    assert_equal source.absolute_storage_path.to_s, batch.fetch(:source_path)
     scheduler.permit(batch.fetch(:id), batch.fetch(:lease_token))
-    texts = [ "まもなく", "新得です", "お忘れ物のないように" ]
-    parts = batch.fetch(:parts).each_with_index.map do |part, index|
-      part.slice("segment_id", "source_start_ms").merge("text" => texts[index], "silence" => false,
-        "timestamps" => [ { "start" => 0.1, "end" => 0.5, "text" => texts[index] } ])
-    end
-    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), { "parts" => parts, "request_count" => 1 })
-    assert_equal [ [ 0.3, 0.7 ], [ 2.6, 3.0 ] ], first.ai_audio_analysis.reload.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
-    assert_equal [ [ 0.1, 0.5 ] ], second.ai_audio_analysis.reload.transcription_segments.map { |span| [ span["start"].round(3), span["end"].round(3) ] }
+    result = go_result(batch, texts: %w[まもなく 新得です お忘れ物のないように])
+    scheduler.complete(batch.fetch(:id), batch.fetch(:lease_token), result.merge("request_count" => 1))
+    words = job_words(job.id).group_by(&:ai_audio_segment_id).transform_values { |list| list.map { |word| [ word.start_ms, word.end_ms ] } }
+    assert_equal({ first.id => [ [ 300, 700 ], [ 2600, 3000 ] ], second.id => [ [ 5100, 5500 ] ] }, words)
     [ first, second ].each do |segment|
       segment.ai_audio_analysis.update!(summary_state: "succeeded", summary: { "summary" => "案内", "corrected_transcription" => segment.ai_audio_analysis.transcription })
     end
@@ -2110,7 +2293,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_nil response.parsed_body.dig("data", "source")
   end
 
-  def post_part(lease, action, intervals, offset: nil, recognition: nil, files: true, metrics: nil)
+  def job_words(job_id)
+    AiAudioTranscriptWord.where(ai_audio_job_id: job_id).order(:origin_ms, :position).to_a
+  end
+
+  def post_part(lease, action, intervals, offset: nil, recognition: nil, files: true, metrics: nil, transcription_batches: nil)
     rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
     internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
     internal.header("X-AI-Lease", lease[:lease_token])
@@ -2126,6 +2313,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     body[:offset] = offset.to_s unless offset.nil?
     body[:recognition] = recognition.to_json unless recognition.nil?
     body[:metrics] = metrics.to_json unless metrics.nil?
+    body[:transcription_batches] = transcription_batches.to_json unless transcription_batches.nil?
     internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
     AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
     internal.last_response
@@ -2143,7 +2331,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   def create_audio!(organization:, content: wav)
     file = organization.drive_items.create!(name: SecureRandom.hex(8), owner_user: @actor, item_type: :file,
-                                          extension: "wav", storage_key: "#{SecureRandom.uuid}.wav", content_type: "audio/wav")
+                                          extension: "wav", storage_key: "#{SecureRandom.uuid}.wav", content_type: "audio/wav",
+                                          file_hash: Digest::SHA256.hexdigest(content))
     path = file.absolute_storage_path
     FileUtils.mkdir_p(path.dirname)
     path.binwrite(content)

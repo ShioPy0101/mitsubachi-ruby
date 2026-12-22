@@ -182,7 +182,7 @@ module AiMaterials
           edit = edits.fetch(segment.id) { raise InvalidOutput }
           analysis = data.fetch(:analyses).fetch(segment.id)
           save_organized_analysis!(analysis, edit) if job.two_stage_collection?
-          TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
+          TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
           title = job.keep_names? ? nil : clean_name(edit.fetch("title", nil))
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
@@ -191,6 +191,7 @@ module AiMaterials
           item.update!(name: available_folder_name(siblings, name))
           renamed_count += 1
         end
+        TranscriptSentences.rebuild!(job)
 
         source = data.fetch(:source)
         output = data.fetch(:folder)
@@ -307,8 +308,8 @@ module AiMaterials
         {
           id: segment.id, position: segment.position, start_ms: segment.start_ms, end_ms: segment.end_ms,
           filename: item.filename, raw: analysis.transcription.to_s,
-          # Timed rows the review may group into sentences (bounded like the Gateway input).
-          units: analysis.ai_audio_transcript_spans.order(:position).limit(1001).pluck(:raw_text).then { |units| units.size <= 1000 ? units : nil },
+          # The material's words, which the review may mark as sentence starts (bounded like the Gateway input).
+          units: TranscriptWords.display_words(segment).limit(1001).pluck(:text).then { |units| units.size <= 1000 ? units : nil },
           corrected: analysis.summary&.fetch("corrected_transcription", nil),
           formatted: analysis.summary&.fetch("summary", nil),
           proposed_filename: analysis.summary&.fetch("filename_title", nil),
@@ -330,8 +331,9 @@ module AiMaterials
         edit = edits.fetch(segment.id) { raise InvalidOutput }
         analysis = data.fetch(:analyses).fetch(segment.id)
         save_organized_analysis!(analysis, edit) if job.two_stage_collection?
-        TranscriptSpans.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
+        TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
       end
+      TranscriptSentences.rebuild!(job)
       source = data.fetch(:source)
       previous = source.name
       title = job.keep_names? ? nil : clean_name(plan.fetch("folder_title"))
