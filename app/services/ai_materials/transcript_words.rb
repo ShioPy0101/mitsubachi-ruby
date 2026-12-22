@@ -69,10 +69,10 @@ module AiMaterials
       join(words.map(&:text))
     end
 
-    # 語・単位をつなぐ。英数字どうしが空白なしで接するところにだけ空白を入れる。
+    # 語・単位をつなぐ。英数字（とその後の半角の句読点）と英数字が空白なしで接するところにだけ空白を入れる。
     def join(texts)
       texts.inject(+"") do |text, piece|
-        text.match?(/[A-Za-z0-9]\z/) && piece.match?(/\A[A-Za-z0-9]/) ? text << " " << piece : text << piece
+        text.match?(/[A-Za-z0-9][,.;:!?)]?\z/) && piece.match?(/\A[A-Za-z0-9(]/) && !text.match?(/[0-9][.,]\z/) ? text << " " << piece : text << piece
       end.strip
     end
 
