@@ -9,6 +9,8 @@ class AiAudioJob < ApplicationRecord
   # Destroy batches before the generated segments and their analysis records.
   has_many :ai_audio_transcription_batches, dependent: :destroy
   has_many :ai_audio_segments, dependent: :destroy
+  has_many :ai_audio_transcript_words, dependent: :delete_all
+  has_many :ai_audio_transcript_sentences, dependent: :delete_all
 
   # 命名のみ：元の素材を分割・再エンコードせず、ファイル全体の内容から元ファイルの名前だけを変える。
   # 区間は文字起こしの単位として元ファイルの範囲を指し、新しいファイルは作らない。

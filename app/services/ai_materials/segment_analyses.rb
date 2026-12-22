@@ -94,7 +94,8 @@ module AiMaterials
           summary_state: "idle", summary: nil, summary_model: nil, error_code: nil,
           correction_requested: payload["correct_transcription"] == true
         )
-        TranscriptSpans.replace!(analysis, complete: payload["timed_spans_complete"] == true)
+        TranscriptWords.store_material!(analysis)
+        TranscriptSentences.rebuild!(segment.ai_audio_job)
         AnalysisLog.record(analysis, "saved", "browser_transcription", model: model, audio_ms: duration_ms,
           **AudioMetrics.segment(segment))
         enqueue_requested_summary!(analysis)

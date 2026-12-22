@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_20_010400) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_000100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -36,7 +36,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010400) do
     t.datetime "transcribed_at"
     t.datetime "summarized_at"
     t.datetime "available_at"
-    t.boolean "timed_spans_complete", default: false, null: false
     t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
     t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
     t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
@@ -130,21 +129,56 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010400) do
     t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
   end
 
-  create_table "ai_audio_transcript_spans", force: :cascade do |t|
-    t.bigint "ai_audio_analysis_id", null: false
+  create_table "ai_audio_transcript_sentences", force: :cascade do |t|
+    t.bigint "ai_audio_job_id", null: false
     t.integer "position", null: false
-    t.integer "group_position"
+    t.text "text", null: false
     t.bigint "start_ms", null: false
     t.bigint "end_ms", null: false
-    t.text "raw_text", null: false
+    t.boolean "precise", null: false
+    t.string "start_basis", null: false
+    t.integer "word_count", null: false
+    t.index [ "ai_audio_job_id", "position" ], name: "idx_audio_transcript_sentence_position", unique: true
+    t.check_constraint "\"position\" > 0 AND start_ms >= 0 AND end_ms >= start_ms AND word_count > 0", name: "ai_audio_transcript_sentence_bounds"
+    t.check_constraint "start_basis::text = ANY (ARRAY['first'::character varying, 'review'::character varying, 'punctuation'::character varying, 'limit'::character varying, 'gap'::character varying]::text[])", name: "ai_audio_transcript_sentence_basis"
+  end
+
+  create_table "ai_audio_transcript_words", force: :cascade do |t|
+    t.bigint "ai_audio_job_id", null: false
+    t.bigint "ai_audio_transcription_batch_id"
+    t.bigint "ai_audio_analysis_id"
+    t.bigint "origin_ms", null: false
+    t.integer "position", null: false
+    t.text "text", null: false
+    t.string "language"
+    t.bigint "provider_start_ms"
+    t.bigint "provider_end_ms"
+    t.boolean "timing_unreadable", default: false, null: false
+    t.string "timing", null: false
+    t.string "time_basis", null: false
+    t.bigint "start_ms"
+    t.bigint "end_ms"
+    t.bigint "bound_start_ms", null: false
+    t.bigint "bound_end_ms", null: false
+    t.bigint "ai_audio_segment_id"
+    t.string "attribution"
+    t.bigint "group_leader_id"
     t.text "corrected_text"
-    t.jsonb "source_ranges", default: [], null: false
-    t.string "precision", default: "timed", null: false
+    t.boolean "review_start"
+    t.integer "sentence_position"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "ai_audio_analysis_id", "position" ], name: "idx_audio_transcript_span_position", unique: true
-    t.check_constraint "\"precision\"::text = ANY (ARRAY['timed'::character varying, 'estimated'::character varying, 'legacy'::character varying]::text[])", name: "ai_audio_transcript_span_precision"
-    t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" > 0", name: "ai_audio_transcript_span_bounds"
+    t.index [ "ai_audio_analysis_id" ], name: "idx_audio_transcript_word_analysis"
+    t.index [ "ai_audio_job_id", "origin_ms", "position" ], name: "idx_audio_transcript_word_order", unique: true
+    t.index [ "ai_audio_job_id", "sentence_position" ], name: "idx_audio_transcript_word_sentence"
+    t.index [ "ai_audio_segment_id" ], name: "idx_audio_transcript_word_segment"
+    t.index [ "ai_audio_transcription_batch_id" ], name: "idx_audio_transcript_word_batch"
+    t.check_constraint "(ai_audio_segment_id IS NULL) = (attribution IS NULL) AND (attribution IS NULL OR (attribution::text = ANY (ARRAY['producer'::character varying, 'time'::character varying, 'bounds'::character varying]::text[])))", name: "ai_audio_transcript_word_attribution"
+    t.check_constraint "(start_ms IS NULL OR start_ms >= 0) AND (end_ms IS NULL OR start_ms IS NOT NULL AND end_ms >= start_ms) AND bound_start_ms >= 0 AND bound_end_ms >= bound_start_ms AND (timing::text = 'timed'::text) = (start_ms IS NOT NULL)", name: "ai_audio_transcript_word_times"
+    t.check_constraint "\"position\" > 0 AND origin_ms >= 0", name: "ai_audio_transcript_word_order"
+    t.check_constraint "num_nonnulls(ai_audio_transcription_batch_id, ai_audio_analysis_id) = 1", name: "ai_audio_transcript_word_producer"
+    t.check_constraint "time_basis::text = ANY (ARRAY['provider'::character varying, 'reported'::character varying, 'legacy'::character varying]::text[])", name: "ai_audio_transcript_word_time_basis"
+    t.check_constraint "timing::text = ANY (ARRAY['timed'::character varying, 'unordered'::character varying, 'outside'::character varying, 'untimed'::character varying]::text[])", name: "ai_audio_transcript_word_timing"
   end
 
   create_table "ai_audio_transcription_batches", force: :cascade do |t|
@@ -165,6 +199,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010400) do
     t.boolean "retryable", default: true, null: false
     t.string "state", default: "queued", null: false
     t.datetime "updated_at", null: false
+    t.bigint "segment_ids", default: [], null: false, array: true
+    t.boolean "exclusive", default: false, null: false
     t.index [ "claimed_at" ], name: "idx_audio_transcription_batch_claimed_at"
     t.index [ "ai_audio_job_id", "position" ], name: "idx_audio_transcription_batch_position", unique: true
     t.index [ "state", "available_at" ], name: "idx_audio_transcription_batch_ready"
@@ -578,7 +614,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_20_010400) do
   add_foreign_key "ai_audio_jobs", "organizations"
   add_foreign_key "ai_audio_segments", "ai_audio_jobs"
   add_foreign_key "ai_audio_segments", "drive_items"
-  add_foreign_key "ai_audio_transcript_spans", "ai_audio_analyses", on_delete: :cascade
+  add_foreign_key "ai_audio_transcript_sentences", "ai_audio_jobs", on_delete: :cascade
+  add_foreign_key "ai_audio_transcript_words", "ai_audio_analyses", on_delete: :cascade
+  add_foreign_key "ai_audio_transcript_words", "ai_audio_jobs", on_delete: :cascade
+  add_foreign_key "ai_audio_transcript_words", "ai_audio_segments", on_delete: :nullify
+  add_foreign_key "ai_audio_transcript_words", "ai_audio_transcription_batches", on_delete: :cascade
   add_foreign_key "ai_audio_transcription_batches", "ai_audio_jobs"
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify

@@ -16,9 +16,12 @@ module AiMaterials
       @jobs.find(id)
     end
 
+    # A run needs another transcription only when its transcription did not
+    # finish or the recording changed. Words without a trusted time do not:
+    # where they lie is shown as uncertain, not treated as a failure.
     def run_json(job)
       analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id))
-      complete = analyses.exists? && !analyses.where.not(transcription_state: "succeeded", timed_spans_complete: true).exists?
+      complete = analyses.exists? && !analyses.where.not(transcription_state: "succeeded").exists?
       { id: job.id, created_at: job.created_at, duration_ms: job.source_duration_ms,
         source_verified: source_verified?(job), needs_retranscription: !complete || !source_verified?(job) }
     end
@@ -27,33 +30,42 @@ module AiMaterials
       job.source_sha256.present? && job.source_sha256 == @source.file_hash && job.source_duration_ms.to_i.positive?
     end
 
+    # Word units: a word, or the words one correction covers (by its first word).
     def leaders(job)
-      AiAudioTranscriptSpan.joins(ai_audio_analysis: :ai_audio_segment)
-        .where(ai_audio_segments: { ai_audio_job_id: job.id })
-        .where("ai_audio_transcript_spans.position = COALESCE(ai_audio_transcript_spans.group_position, ai_audio_transcript_spans.position)")
+      job.ai_audio_transcript_words.where("group_leader_id IS NULL OR group_leader_id = id")
     end
 
     def page(job, page)
-      rows = leaders(job).order("ai_audio_segments.position, ai_audio_transcript_spans.position").offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE + 1).to_a
+      rows = leaders(job).order(:origin_ms, :position).offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE + 1).to_a
       { spans: groups(job, rows.first(PAGE_SIZE)), next_page: rows.size > PAGE_SIZE ? page + 1 : nil }
     end
 
-    # The original timed rows remain the source of truth. The preview exposes
-    # source-material intervals, with sentence/utterance boundaries derived
-    # from punctuation and pauses, without replacing provider timestamps.
+    # Material intervals are the processing/storage boundaries. Sentences are
+    # built on the whole recording, across materials; each material lists the
+    # sentences that reach into it.
     def materials_page(job, page)
+      sentences = sentences(job)
       segments = job.ai_audio_segments.order(:position).includes(:ai_audio_analysis).offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE + 1).to_a
+      selected = segments.first(PAGE_SIZE)
+      ids = selected.map(&:id).to_set
+      by_material = selected.to_h { |segment| [ segment.id, [] ] }
+      first = []
+      every = job.ai_audio_segments.order(:start_ms).to_a
+      sentences.each do |sentence|
+        reached = every.select { |segment| overlaps?(sentence, segment) }
+        # A sentence is listed once, under the first material it reaches into.
+        first << sentence if reached.any? && ids.include?(reached.first.id)
+        reached.each { |segment| by_material[segment.id] << sentence if ids.include?(segment.id) }
+      end
       result = SourceAnalysis.result_json(job)
       {
-        materials: materials(job, segments.first(PAGE_SIZE)), next_page: segments.size > PAGE_SIZE ? page + 1 : nil,
+        materials: materials(job, selected, by_material), sentences: first, next_page: segments.size > PAGE_SIZE ? page + 1 : nil,
         transcription: result&.fetch(:collection_transcription, nil) || result&.fetch(:transcription, nil),
         summary: result&.dig(:summary, "summary").presence
       }
     end
 
-    def materials(job, segments)
-      analyses = segments.filter_map(&:ai_audio_analysis)
-      rows = leaders(job).where(ai_audio_analysis_id: analyses.map(&:id)).order(:position).to_a.group_by(&:ai_audio_analysis_id)
+    def materials(job, segments, sentences = {})
       texts = CollectionReview.final_texts(job.id)
       verified = source_verified?(job)
       segments.filter_map do |segment|
@@ -64,34 +76,30 @@ module AiMaterials
         text = SourceAnalysis.transcript(result)
         next if text.blank?
 
-        sentences = sentences_for(groups(job, rows.fetch(analysis.id, [])))
         {
           id: segment.id, start_ms: segment.start_ms, end_ms: segment.end_ms,
           source_ranges: [ [ segment.start_ms, segment.end_ms ] ], text: text,
           summary: result.dig(:summary, "summary"), title: result.dig(:summary, "filename_title"),
           downloadable: verified && segment.start_ms >= 0 && segment.end_ms <= job.source_duration_ms.to_i,
-          sentences: sentences
+          sentences: sentences.fetch(segment.id, [])
         }
       end
     end
 
-    # A corrected group may cover several raw words. Keep that group intact;
-    # punctuation and audible pauses, rather than a fixed duration, close an utterance.
-    def sentences_for(units)
-      sentences = []
-      units.each do |unit|
-        current = sentences.last
-        if current && !current[:text].match?(/[。！？!?．.][」』）”’"']*\z/) && unit[:start_ms] - current[:end_ms] < 900
-          separator = current[:text].match?(/[A-Za-z0-9]\z/) && unit[:text].match?(/\A[A-Za-z0-9]/) ? " " : ""
-          current[:text] += separator + unit[:text]
-          current[:end_ms] = [ current[:end_ms], unit[:end_ms] ].max
-          current[:source_ranges] = [ [ current[:start_ms], current[:end_ms] ] ]
-          current[:downloadable] &&= unit[:downloadable]
-        else
-          sentences << unit.merge(source_ranges: [ [ unit[:start_ms], unit[:end_ms] ] ])
-        end
+    # The recording's sentences, built from its words (TranscriptSentences).
+    def sentences(job)
+      TranscriptSentences.rebuild!(job) if !job.ai_audio_transcript_sentences.exists? && job.ai_audio_transcript_words.exists?
+      verified = source_verified?(job)
+      job.ai_audio_transcript_sentences.order(:position).map do |sentence|
+        { id: sentence.id, start_ms: sentence.start_ms, end_ms: sentence.end_ms, source_ranges: [ [ sentence.start_ms, sentence.end_ms ] ],
+          text: sentence.text, precise: sentence.precise, downloadable: verified && sentence.end_ms <= job.source_duration_ms.to_i }
       end
-      sentences
+    end
+
+    # A sentence of zero length (a point) reaches the material it lies in.
+    def overlaps?(sentence, segment)
+      from, to = sentence.values_at(:start_ms, :end_ms)
+      from == to ? from >= segment.start_ms && from < segment.end_ms : from < segment.end_ms && to > segment.start_ms
     end
 
     def selected_materials(job, ids)
@@ -99,21 +107,21 @@ module AiMaterials
     end
 
     def selected_sentences(job, ids)
-      selected = leaders(job).where(id: ids).pluck(:ai_audio_analysis_id)
-      segments = job.ai_audio_segments.joins(:ai_audio_analysis).where(ai_audio_analyses: { id: selected }).includes(:ai_audio_analysis)
-      materials(job, segments).flat_map { |material| material[:sentences] }.select { |sentence| ids.include?(sentence[:id]) }
+      selected = ids.to_set
+      sentences(job).select { |sentence| selected.include?(sentence[:id]) }
     end
 
     def groups(job, rows)
-      pairs = rows.filter_map { |row| [ row.ai_audio_analysis_id, row.position ] if row.group_position }
-      scope = pairs.empty? ? AiAudioTranscriptSpan.none : AiAudioTranscriptSpan.where([ :ai_audio_analysis_id, :group_position ] => pairs)
-      members = scope.order(:position).group_by { |row| [ row.ai_audio_analysis_id, row.group_position ] }
+      leaders = rows.filter_map { |row| row.id if row.group_leader_id }
+      members = leaders.empty? ? {} : job.ai_audio_transcript_words.where(group_leader_id: leaders).order(:origin_ms, :position).group_by(&:group_leader_id)
+      verified = source_verified?(job)
       rows.map do |row|
-        group = members.fetch([ row.ai_audio_analysis_id, row.position ], [ row ])
-        ranges = TranscriptSpans.merge_ranges(group.flat_map(&:source_ranges))
-        { id: row.id, start_ms: ranges.first.first, end_ms: ranges.last.last, source_ranges: ranges,
-          text: row.corrected_text || group.map(&:raw_text).join,
-          downloadable: source_verified?(job) && group.none? { |member| member.precision == "estimated" } }
+        group = members.fetch(row.id, [ row ])
+        start_ms = group.map { |word| [ word.start_ms, word.bound_start_ms ].compact.min }.min
+        end_ms = group.map { |word| [ word.end_ms, word.start_ms, word.bound_end_ms ].compact.max }.max
+        { id: row.id, start_ms: start_ms, end_ms: end_ms, source_ranges: [ [ start_ms, end_ms ] ],
+          text: row.corrected_text.presence || TranscriptWords.text(group), precise: group.all? { |word| word.timing == "timed" },
+          downloadable: verified && end_ms <= job.source_duration_ms.to_i }
       end
     end
   end
