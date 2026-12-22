@@ -38,7 +38,19 @@ module AiMaterials
       values[:detection] = data["detection"] if DETECTIONS.include?(data["detection"])
       compression = reported_compression(data["compression"])
       values[:compression] = compression if compression
+      volume = reported_volume(data["volume"])
+      values[:volume] = volume if volume
       values
+    end
+
+    # 音量を揃えたときの利得と、その試行が測った録音のラウドネス（16 kHz モノラル）。
+    def reported_volume(data)
+      return unless data.is_a?(Hash) && data["gain_db"].is_a?(Numeric) && BrowserVad::GAIN_RANGE.cover?(data["gain_db"]) &&
+        [ true, false ].include?(data["measured"])
+
+      measured = %w[integrated_lufs peak_dbfs].to_h { |key| [ key.to_sym, data[key] ] }
+        .select { |_key, value| value.is_a?(Numeric) && value.between?(-200, 20) }
+      { gain_db: data["gain_db"], measured: data["measured"], **measured }
     end
 
     def reported_compression(data)
@@ -69,6 +81,8 @@ module AiMaterials
         total_reduction_percent: reduction(recognition_ms, source_ms),
         detection: reported[:detection], detect_ms: reported[:detect_ms], encode_ms: reported[:encode_ms],
         preprocessing_ms: (preprocessing.sum if preprocessing.any?),
+        volume_gain_db: reported.dig(:volume, :gain_db), volume_measured: reported.dig(:volume, :measured),
+        loudness_lufs: reported.dig(:volume, :integrated_lufs), loudness_peak_dbfs: reported.dig(:volume, :peak_dbfs),
         **stages(material_ms, recognition_ms, compression)
       }.compact
     end

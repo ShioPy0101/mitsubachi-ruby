@@ -63,7 +63,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
     if (!vad.nil? && !browser_vad) || (vad.nil? && browser_vad && !organize)
       return render_api_error(:invalid_browser_vad, "組織の発話検出設定と処理結果が一致しません", status: :unprocessable_content)
     end
-    results = vad.nil? ? {} : validate_browser_vad!(vad, sources, split_limits)
+    results = vad.nil? ? {} : validate_browser_vad!(vad, sources, split_limits, normalize_volume: options["normalize_volume"] == true)
     jobs = current_membership.with_lock do
       scope = jobs_for_membership
       existing = scope.where(submission_id: submission).order(:source_id).to_a
@@ -99,7 +99,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
       sources.map do |source|
         job = scope.create!(source: source, destination_id: organize && !input ? source.parent_id : destination&.id,
           organization: current_organization, submission_id: submission, browser_vad: results[source.id], processing_options: run_options, split_limits: split_limits,
-          cloud_transcription_provider: provider)
+          cloud_transcription_provider: provider, volume_gain_db: results[source.id] && AiMaterials::BrowserVad.gain(results[source.id]))
         if lease
           AiMaterials::BrowserRun.register(job, lease)
           AiMaterials::BrowserRun.transition(job, "pause", lease) if request.request_parameters["start_paused"] == true
@@ -222,7 +222,8 @@ class Api::V1::AiAudioJobsController < ApplicationController
       if failed
         job.update!(state: "failed", error_code: "browser_vad_failed")
       else
-        job.update!(browser_vad: AiMaterials::BrowserVad.validate!(result, source, limits: job.effective_split_limits))
+        vad = AiMaterials::BrowserVad.validate!(result, source, limits: job.effective_split_limits, normalize_volume: job.normalize_volume?)
+        job.update!(browser_vad: vad, volume_gain_db: AiMaterials::BrowserVad.gain(vad))
         if job.processing_options["transcription"] != "browser" && AiMaterials::BrowserRun.lease(job)
           AiMaterials::BrowserRun.transition(job, "handoff", payload["browser_lease"])
         end
@@ -318,11 +319,11 @@ class Api::V1::AiAudioJobsController < ApplicationController
     jobs.where(id: (pending + recent).uniq.map(&:id)).order(id: :desc)
   end
 
-  def validate_browser_vad!(payload, sources, split_limits)
+  def validate_browser_vad!(payload, sources, split_limits, normalize_volume:)
     raise AiMaterials::BrowserVad::Invalid unless payload.is_a?(Hash) && payload.keys.sort == sources.map { |item| item.id.to_s }.sort
 
     sources.to_h do |source|
-      [ source.id, AiMaterials::BrowserVad.validate!(payload.fetch(source.id.to_s), source, limits: split_limits) ]
+      [ source.id, AiMaterials::BrowserVad.validate!(payload.fetch(source.id.to_s), source, limits: split_limits, normalize_volume: normalize_volume) ]
     end
   end
 

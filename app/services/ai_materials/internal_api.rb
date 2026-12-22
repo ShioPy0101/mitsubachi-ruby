@@ -78,6 +78,11 @@ module AiMaterials
         # 区間を何回かに分けて送る Go は、公開済みの区間の数を offset で送る。
         offset = Integer(form["offset"], exception: false) if form.key?("offset")
         raise WorkerJobs::InvalidOutput if form.key?("offset") && offset.nil?
+        # 音量を揃えた録音の利得（素材を作った値）。送らない Go・揃えない録音には無い。
+        if form.key?("volume_gain_db")
+          part[:volume_gain] = Float(form["volume_gain_db"], exception: false)
+          raise WorkerJobs::InvalidOutput if part[:volume_gain].nil?
+        end
 
         if path[2] == "segments"
           worker.append(**part, offset: offset)

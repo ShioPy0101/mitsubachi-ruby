@@ -2189,6 +2189,111 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert claims.none? { |claim| claim.key?(:recognition_ranges) }
   end
 
+  test "音量の自動調整を指定した録音は、Go が素材を作った利得を保存し、文字起こしに同じ利得を渡す" do
+    source = create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true,
+      settings: { scope: "transcription", mode: "server", model: "auto", normalize_volume: true } }, as: :json
+    assert_response :accepted
+    status = response.parsed_body.dig("data", 0)
+    assert_equal [ true, nil ], [ status.dig("processing_options", "normalize_volume"), status["volume_gain_db"] ]
+
+    worker = AiMaterials::WorkerJobs.new
+    lease = worker.claim
+    # 利得はまだ決まっていない：Go が録音全体を測る。
+    assert lease.dig(:split_options, "normalize_volume")
+    refute lease.fetch(:split_options).key?("volume_gain_db")
+    batches = [ { "duration_ms" => 1000, "parts" => [ { "start_ms" => 0, "end_ms" => 1000, "source_start_ms" => 0, "source_end_ms" => 1000 } ] } ]
+    assert_equal 200, post_part(lease, "segments", [ [ 0, 1000 ] ], offset: 0, recognition: [ [ [ 0, 1000 ] ] ], volume_gain_db: "12.5").status
+    job = AiAudioJob.find(lease[:id])
+    assert_equal 12.5, job.volume_gain_db
+
+    # 中断した分割の続きは、公開済みの素材と同じ利得を Go に渡す。
+    job.update!(state: "queued", lease_token: nil, lease_expires_at: nil)
+    lease = worker.claim
+    assert_equal 12.5, lease.dig(:split_options, "volume_gain_db")
+    # 一度決まった利得と違う値で作った素材は受け取らない。
+    assert_equal 422, post_part(lease, "complete", [ [ 2000, 3000 ] ], offset: 1, recognition: [ [ [ 0, 1000 ] ] ], volume_gain_db: "3.0").status
+    completed = post_part(lease, "complete", [ [ 2000, 3000 ] ], offset: 1, recognition: [ [ [ 0, 1000 ] ] ], volume_gain_db: "12.5",
+      transcription_batches: batches, metrics: { source_duration_ms: 4000, detection: "silence", detect_ms: 30, encode_ms: 20,
+        volume: { gain_db: 12.5, measured: false } })
+    assert_equal 200, completed.status, completed.body
+    split = AiAuditEvent.find_by!(audio_job_id: job.id, operation: "split", event: "completed").details
+    assert_equal [ 12.5, false ], split.values_at("volume_gain_db", "volume_measured")
+
+    batch = AiMaterials::BatchTranscription.new.claim
+    assert_equal 12.5, batch.fetch(:volume_gain_db)
+
+    get "#{@path}/#{job.id}"
+    assert_equal 12.5, response.parsed_body.dig("data", "volume_gain_db")
+  end
+
+  test "音量を揃えない録音は従来どおりで、利得の報告を受け付けない" do
+    source = create_audio!(organization: @organization)
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "transcription" => "cloud"),
+      provider: "gemini_transcribe")
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true,
+      settings: { scope: "transcription", mode: "server", model: "auto" } }, as: :json
+    assert_response :accepted
+    lease = AiMaterials::WorkerJobs.new.claim
+    refute lease.fetch(:split_options).key?("normalize_volume")
+    refute lease.fetch(:split_options).key?("volume_gain_db")
+    assert_equal 422, post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: [ [ [ 0, 1000 ] ] ], volume_gain_db: "6.0").status
+    batches = [ { "duration_ms" => 1000, "parts" => [ { "start_ms" => 0, "end_ms" => 1000, "source_start_ms" => 0, "source_end_ms" => 1000 } ] } ]
+    assert_equal 200, post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: [ [ [ 0, 1000 ] ] ], transcription_batches: batches).status
+    assert_nil AiAudioJob.find(lease[:id]).volume_gain_db
+    assert_equal 0.0, AiMaterials::BatchTranscription.new.claim.fetch(:volume_gain_db)
+
+    post @path, params: { source_ids: [ create_audio!(organization: @organization).id ], submission_id: SecureRandom.uuid, organize: true,
+      settings: { scope: "transcription", mode: "server", model: "auto", normalize_volume: "yes" } }, as: :json
+    assert_response :unprocessable_content
+  end
+
+  test "ブラウザで発話検出する録音は、ブラウザが測った利得を素材と文字起こしに使う" do
+    migration = Pathname.new(ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL", Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql"))).dirname.join("0002_browser_audio_runs.sql")
+    skip "Go のブラウザ処理スキーマが必要です" unless File.file?(migration)
+    ApplicationRecord.connection.execute(File.read(migration))
+    configure_ai!(@organization, AiMaterials::ProcessingOptions::DEFAULTS.merge("enabled" => true, "detection" => "browser_vad", "transcription" => "cloud"), provider: "whisper")
+    source = create_audio!(organization: @organization)
+    source.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    token = SecureRandom.uuid
+    post @path, params: { source_ids: [ source.id ], submission_id: SecureRandom.uuid, organize: true, browser_lease: token,
+      settings: { scope: "transcription", mode: "server", model: "auto", naming_only: true, normalize_volume: true } }, as: :json
+    assert_response :accepted
+    job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
+    vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy", duration_ms: 1000, speech_ms: 800,
+      segment_count: 1, segments: [ [ 100, 900 ] ], source_sha256: source.file_hash }
+    path = "#{@path}/#{job.id}/complete_browser_vad"
+    # 揃えた音声で検出した結果には利得が要る。範囲外の利得も受け付けない。
+    post path, params: { browser_lease: token, browser_vad: vad }, as: :json
+    assert_response :unprocessable_content
+    post path, params: { browser_lease: token, browser_vad: vad.merge(volume_gain_db: 21) }, as: :json
+    assert_response :unprocessable_content
+    post path, params: { browser_lease: token, browser_vad: vad.merge(volume_gain_db: -7.5) }, as: :json
+    assert_response :accepted
+    assert_equal -7.5, job.reload.volume_gain_db
+
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal [ true, -7.5 ], lease.fetch(:split_options).values_at("normalize_volume", "volume_gain_db")
+    assert_equal 200, post_part(lease, "complete", [ [ 100, 900 ] ], files: false, volume_gain_db: "-7.5").status
+    # 元ファイルの範囲の文字起こしは、同じ利得を掛けて読む。
+    assert_equal -7.5, AiMaterials::AnalysisWorker.new.claim.fetch(:volume_gain_db)
+  end
+
+  test "音量を揃えない録音のブラウザ発話検出に利得は付けられない" do
+    audio = create_audio!(organization: @organization)
+    audio.update!(file_hash: Digest::SHA256.hexdigest(wav))
+    configure_ai!(@organization, { "enabled" => true, "detection" => "browser_vad" })
+    post @path, params: { source_ids: [ audio.id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+    job = response.parsed_body.fetch("data").sole
+    vad = { schema_version: 1, method: "browser", model: "silero-vad-legacy",
+      duration_ms: 10, speech_ms: 0, segment_count: 0, segments: [], source_sha256: audio.file_hash, volume_gain_db: 3.0 }
+    post "#{@path}/#{job.fetch('id')}/complete_browser_vad", params: { browser_vad: vad }, as: :json
+    assert_response :unprocessable_content
+  end
+
   private
 
   def naming_only_review(keep_names:, folder_mode: nil)
@@ -2297,7 +2402,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     AiAudioTranscriptWord.where(ai_audio_job_id: job_id).order(:origin_ms, :position).to_a
   end
 
-  def post_part(lease, action, intervals, offset: nil, recognition: nil, files: true, metrics: nil, transcription_batches: nil)
+  def post_part(lease, action, intervals, offset: nil, recognition: nil, files: true, metrics: nil, transcription_batches: nil, volume_gain_db: nil)
     rack_app, = Rack::Builder.parse_file(Rails.root.join("config/ai_internal.ru").to_s)
     internal = Rack::Test::Session.new(Rack::MockSession.new(rack_app))
     internal.header("X-AI-Lease", lease[:lease_token])
@@ -2314,6 +2419,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     body[:recognition] = recognition.to_json unless recognition.nil?
     body[:metrics] = metrics.to_json unless metrics.nil?
     body[:transcription_batches] = transcription_batches.to_json unless transcription_batches.nil?
+    body[:volume_gain_db] = volume_gain_db unless volume_gain_db.nil?
     internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
     AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
     internal.last_response

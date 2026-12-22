@@ -5,11 +5,16 @@ module AiMaterials
     # voiced_frames（Base64）で加える。Go がここから AI認識用の範囲を作る。
     VERSIONS = { 1 => FIELDS, 2 => (FIELDS + %w[voiced_frames]).sort.freeze }.freeze
     FRAME_MS = 96
+    # 音量を揃えるジョブでは、ブラウザが録音全体を測って決めた利得（dB）を volume_gain_db で加える。
+    # 発話検出はこの利得を掛けた音声で行われており、素材と文字起こしも同じ利得で作る。
+    GAIN_RANGE = (-20.0..20.0)
 
     class Invalid < StandardError; end
 
-    def self.validate!(result, source, limits: Limits.current_split_limits)
-      unless result.is_a?(Hash) && VERSIONS[result["schema_version"]] == result.keys.sort &&
+    def self.validate!(result, source, limits: Limits.current_split_limits, normalize_volume: false)
+      fields = VERSIONS[result["schema_version"]] if result.is_a?(Hash)
+      fields = (fields + %w[volume_gain_db]).sort if fields && normalize_volume
+      unless result.is_a?(Hash) && fields == result.keys.sort &&
           result["schema_version"].is_a?(Integer) && result["method"] == "browser" && result["model"] == "silero-vad-legacy" &&
           result["duration_ms"].is_a?(Integer) && result["duration_ms"].between?(1, limits.fetch("max_source_duration_ms")) &&
           result["segments"].is_a?(Array) && result["segments"].length <= limits.fetch("max_segments") &&
@@ -33,7 +38,14 @@ module AiMaterials
       raise Invalid unless result["speech_ms"].eql?(speech_ms)
 
       verify_voiced_frames!(result) if result["schema_version"] == 2
+      raise Invalid if normalize_volume && gain(result).nil?
       result
+    end
+
+    # 結果に含まれる利得。範囲外・数でない値は nil。
+    def self.gain(result)
+      value = result["volume_gain_db"]
+      value.to_f if (value.is_a?(Integer) || value.is_a?(Float)) && value.to_f.finite? && GAIN_RANGE.cover?(value.to_f)
     end
 
     # 再標本化した音声から数えるので、丸めた長さより1フレーム多いことがある。

@@ -59,17 +59,17 @@ module AiMaterials
     # 長い音声の区間は、Go が何回かに分けて送る（計算資源とリクエストの大きさを抑えるための内部の分割）。
     # 区間の境界は元音声全体の発話検出で決まり、送る単位には左右されない。受け取るたびにリースを延ばす。
     # 公開した区間は、分割が失敗しても残り、再試行のときに続きから処理する。
-    def append(job_id:, token:, offset:, intervals:, files:, recognition: nil)
+    def append(job_id:, token:, offset:, intervals:, files:, recognition: nil, volume_gain: nil)
       raise InvalidOutput if intervals.empty?
 
-      publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
+      publish(job_id, token, offset, intervals, files, recognition, volume_gain) do |job, folder|
         job.update!(output_folder: folder, lease_expires_at: LEASE.from_now)
       end
     end
 
     # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
-    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {}, transcription_batches: nil)
-      publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
+    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {}, transcription_batches: nil, volume_gain: nil)
+      publish(job_id, token, offset, intervals, files, recognition, volume_gain) do |job, folder|
         segments = job.ai_audio_segments.order(:position).to_a
         if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
           segments.each { |segment| SegmentAnalyses.new.enqueue_organized_cloud!(segment, job) }
@@ -100,7 +100,7 @@ module AiMaterials
     private
 
     # 命名のみのジョブは区間のファイルを受け取らず、区間は元ファイルの範囲を指す（フォルダも作らない）。
-    def publish(job_id, token, offset, intervals, files, recognition)
+    def publish(job_id, token, offset, intervals, files, recognition, volume_gain = nil)
       job = AiAudioJob.find(job_id)
       naming_only = job.naming_only?
       validate_files!(intervals, naming_only ? nil : files)
@@ -110,6 +110,7 @@ module AiMaterials
       committed = false
       job.with_lock do
         verify_lease!(job, token)
+        record_volume_gain!(job, volume_gain)
         DriveItems::LockPlan.new(organization: job.organization).lock_audio_placement! if job.processing_options&.key?("folder_mode")
         source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.source_path!(source)
@@ -136,10 +137,25 @@ module AiMaterials
       split = options.slice("bitrate_kbps", "minimum_silence_ms", "noise_db", "padding_ms")
         .merge("browser_transcription" => browser).merge(Limits.for_worker(browser_transcription: browser, split_limits: job.effective_split_limits))
       split = split.merge("naming_only" => true) if job.naming_only?
+      # 音量を揃える録音。決まった利得（ブラウザが測ったもの、前の試行が報告したもの）があれば Go はそれを使い、
+      # 無ければ録音全体を測る。続きから分割しても、公開済みの素材と同じ利得になる。
+      if job.normalize_volume?
+        split = split.merge("normalize_volume" => true)
+        split = split.merge("volume_gain_db" => job.volume_gain_db) if job.volume_gain_db
+      end
       # クラウドの文字起こし（まとめて送る方式・Whisper）は AI認識用の範囲だけを送る。
       split = split.merge(RecognitionRanges.split_options) if options["transcription"] == "cloud"
       # まとめて送る方式では、Go が録音の範囲から文字起こしの要求を計画し、分割の完了と一緒に送る。
       job.batch_transcription? ? split.merge("plan_transcription" => true) : split
+    end
+
+    # Go が素材を作った利得を記録する。文字起こしは同じ利得で元音声を読む。一度決まった利得は変えない。
+    def record_volume_gain!(job, gain)
+      return if gain.nil?
+      raise InvalidOutput unless job.normalize_volume? && gain.is_a?(Float) && gain.finite? && BrowserVad::GAIN_RANGE.cover?(gain)
+      return job.update!(volume_gain_db: gain) if job.volume_gain_db.nil?
+
+      raise InvalidOutput if (job.volume_gain_db - gain).abs > 0.05
     end
 
     def create_output_folder!(job, source, destination)

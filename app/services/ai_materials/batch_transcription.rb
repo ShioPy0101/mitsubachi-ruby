@@ -392,7 +392,8 @@ module AiMaterials
         job = batch.ai_audio_job
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
-          audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts }
+          audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts,
+          volume_gain_db: job.volume_gain_db.to_f }
       end
     end
 
@@ -436,7 +437,7 @@ module AiMaterials
         claimed_at: now)
       { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
         lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, audio_speed: batch.ai_audio_job.audio_speed,
-        source_path: path, exclusive: batch.exclusive, parts: batch.parts }
+        source_path: path, exclusive: batch.exclusive, parts: batch.parts, volume_gain_db: batch.ai_audio_job.volume_gain_db.to_f }
     end
 
     # Go planned the batch again in smaller requests (the Gateway refused its
