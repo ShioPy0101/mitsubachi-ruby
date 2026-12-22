@@ -1,0 +1,109 @@
+module AiMaterials
+  # 補正（全体補正・素材ごとの補正）を語に重ねる。語の文と時刻はそのまま残し、置き換えが及ぶ語を
+  # まとまり（group_leader_id）にして、先頭の語に補正後の文を置く。語を途中で切って時刻を作ることはしない。
+  # 全体補正が示した文の始まり（breaks）は、語ごとの根拠（review_start）として残し、文の組み立てに使う。
+  module TranscriptCorrections
+    module_function
+
+    # corrected: 素材の文（analysis.transcription）を補正した文。changes: 置き換えの組（before/after）。
+    # breaks: 文の始まりになる単位の番号（1始まり、2以上）。単位は display_words の語。
+    def correct!(analysis, corrected, changes: nil, breaks: nil)
+      words = TranscriptWords.display_words(analysis.ai_audio_segment).to_a
+      return if words.empty?
+
+      base = analysis.transcription.to_s
+      starts = sentence_starts(breaks, words.size)
+      corrected = base if !(corrected.is_a?(String) && corrected.present?) && starts
+      return unless corrected.is_a?(String) && corrected.present?
+
+      offsets = text_offsets(base, words)
+      return unless offsets
+      edits = replacement_offsets(base, corrected, changes)
+      return unless edits
+
+      groups = words.each_index.map { |index| [ index, index ] }
+      edits.each do |start, finish, _text|
+        first = offsets.index { |_left, right| right > start } || offsets.size - 1
+        last = offsets.rindex { |left, _right| left < finish } || first
+        related = groups.select { |left, right| left <= [ first, last ].max && right >= first }
+        next if related.empty?
+        groups -= related
+        groups << [ related.map(&:first).min, related.map(&:last).max ]
+      end
+      ids = words.map(&:id)
+      AiAudioTranscriptWord.where(id: ids).update_all(group_leader_id: nil, corrected_text: nil)
+      groups.sort.each do |first, last|
+        next if first == last && edits.none? { |start, finish, _| start < offsets[first].last && finish > offsets[first].first }
+
+        left, right = offsets[first].first, offsets[last].last
+        text = base[left...right].dup
+        edits.reverse_each do |start, finish, replacement|
+          next unless start >= left && finish <= right && (start < right || last == words.size - 1)
+          text[start - left...finish - left] = replacement
+        end
+        AiAudioTranscriptWord.where(id: ids[first..last]).update_all(group_leader_id: ids[first])
+        AiAudioTranscriptWord.where(id: ids[first]).update_all(corrected_text: text.strip)
+      end
+      # 補正が見た語にだけ根拠を残す。素材の最初の語は、前の素材からの続きかどうかを補正が答えていない。
+      return unless starts
+
+      AiAudioTranscriptWord.where(id: ids.drop(1)).update_all(review_start: false)
+      AiAudioTranscriptWord.where(id: starts.map { |index| ids[index] }).update_all(review_start: true)
+    end
+
+    # 文の始まりになる語の位置（0始まり）。不正な値なら nil（根拠として使わない）。
+    def sentence_starts(breaks, size)
+      return unless breaks.is_a?(Array) && breaks.any?
+      return unless breaks.all? { |unit| unit.is_a?(Integer) && unit.between?(2, size) } && breaks.each_cons(2).all? { |a, b| a < b }
+
+      breaks.map { |unit| unit - 1 }
+    end
+
+    def text_offsets(base, words)
+      starts = []
+      cursor = 0
+      words.each do |word|
+        text = word.text.strip
+        if text.empty?
+          starts << cursor
+          next
+        end
+        found = base.index(text, cursor)
+        return unless found && base[cursor...found].strip.empty?
+        starts << found
+        cursor = found + text.length
+      end
+      return unless base[cursor..].strip.empty?
+      starts[0] = 0
+      starts.each_with_index.map { |start, index| [ start, starts[index + 1] || base.length ] }
+    end
+
+    def replacement_offsets(base, corrected, changes)
+      return [] if base == corrected
+      if changes.is_a?(Array) && changes.any?
+        result = +""
+        cursor = 0
+        edits = []
+        changes.each do |change|
+          break unless change.is_a?(Hash)
+          before, after = change.values_at("before", "after")
+          break unless before.is_a?(String) && before.present? && after.is_a?(String)
+          found = base.index(before, cursor)
+          break unless found && !base.index(before, found + before.length)
+          result << base[cursor...found] << after
+          cursor = found + before.length
+          edits << [ found, cursor, after ]
+        end
+        return edits if edits.size == changes.size && result + base[cursor..] == corrected
+      end
+      # A provider that returns corrected text without offsets may change a
+      # whole phrase. Keep its entire affected raw interval together.
+      left = 0
+      max = [ base.length, corrected.length ].min
+      left += 1 while left < max && base[left] == corrected[left]
+      suffix = 0
+      suffix += 1 while suffix < max - left && base[-suffix - 1] == corrected[-suffix - 1]
+      [ [ left, base.length - suffix, corrected[left...corrected.length - suffix] ] ]
+    end
+  end
+end
