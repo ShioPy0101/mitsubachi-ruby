@@ -33,6 +33,24 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 1000, 1500 ] ], second.source_ranges
   end
 
+  test "時刻が点や素材の外の語も文字起こしの行として残し、外れたものは推定とする" do
+    segment = create_analysis_segment!
+    segment.update!(end_ms: 2_000)
+    timestamps = [
+      { "start" => 0.1, "end" => 0.5, "text" => "今日は" },
+      { "start" => 0.7, "end" => 0.7, "text" => "、" },
+      { "start" => 1.9, "end" => 2.5, "text" => "晴れ" },
+      { "start" => 1.0, "end" => 1.2, "text" => "です。", "source_ranges" => [ [ 9_000, 9_100 ] ] }
+    ]
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription: "今日は、晴れです。", transcription_segments: timestamps)
+    AiMaterials::TranscriptSpans.replace!(analysis, complete: true)
+    spans = analysis.ai_audio_transcript_spans.order(:position).to_a
+    assert_equal %w[今日は 、 晴れ です。], spans.map(&:raw_text)
+    assert_equal [ [ [ 100, 500 ] ], [ [ 700, 701 ] ], [ [ 1_900, 2_000 ] ], [ [ 1_999, 2_000 ] ] ], spans.map(&:source_ranges)
+    assert_equal %w[timed timed estimated estimated], spans.map(&:precision)
+    assert_not analysis.reload.timed_spans_complete
+  end
+
   test "全体補正の文の区切りで元区間を結合し、時刻と原文を変えない" do
     segment = create_analysis_segment!
     segment.update!(end_ms: 10_000)

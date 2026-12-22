@@ -2,7 +2,11 @@ module AiMaterials
   module TranscriptSpans
     module_function
 
-    # All received, time-bearing spans are stored. The legacy JSON also keeps
+    # Every received span is stored, so that the text of the transcript is
+    # never lost from the rows the sentences are built from. A span whose
+    # time is a point (zero length) keeps that point as 1 ms; one whose time
+    # lies outside its material is kept at the nearest edge and marked
+    # estimated, since its time is then not known. The legacy JSON also keeps
     # its full data for the existing transcription/correction APIs.
     def replace!(analysis, complete:)
       segment = analysis.ai_audio_segment
@@ -12,15 +16,11 @@ module AiMaterials
       rows = Array(analysis.transcription_segments).each_with_index.filter_map do |span, index|
         ranges = span.fetch("source_ranges", nil)
         ranges = [ [ segment.item_start_ms + (span.fetch("start") * 1000).round,
-          segment.item_start_ms + (span.fetch("end") * 1000).round ] ] if ranges.nil?
+          segment.item_start_ms + (span.fetch("end") * 1000).round ] ] if ranges.blank?
         original = ranges.map { |start_ms, end_ms| [ start_ms + origin_delta, end_ms + origin_delta ] }
-        valid = original.any? && original.all? { |start_ms, end_ms| start_ms >= segment.start_ms && end_ms <= segment.end_ms && end_ms > start_ms }
-        unless valid
-          complete = false
-          next
-        end
-        original = merge_ranges(original)
-        estimated = span["estimated"] == true
+        inside = original.all? { |start_ms, end_ms| start_ms >= segment.start_ms && end_ms <= segment.end_ms && end_ms >= start_ms }
+        original = within(original, segment)
+        estimated = span["estimated"] == true || !inside
         complete = false if estimated
         { ai_audio_analysis_id: analysis.id, position: index + 1, group_position: nil,
           start_ms: original.first.first, end_ms: original.last.last, raw_text: span.fetch("text"),
@@ -30,6 +30,19 @@ module AiMaterials
       analysis.ai_audio_transcript_spans.delete_all
       AiAudioTranscriptSpan.insert_all!(rows) if rows.any?
       analysis.update!(timed_spans_complete: complete)
+    end
+
+    # Ranges clipped to the material, at least 1 ms long in all.
+    def within(ranges, segment)
+      clipped = ranges.filter_map do |start_ms, end_ms|
+        start_ms = start_ms.clamp(segment.start_ms, segment.end_ms)
+        end_ms = end_ms.clamp(start_ms, segment.end_ms)
+        [ start_ms, end_ms ] if end_ms > start_ms
+      end
+      return merge_ranges(clipped) if clipped.any?
+
+      point = ranges.first.first.clamp(segment.start_ms, segment.end_ms - 1)
+      [ [ point, point + 1 ] ]
     end
 
     def merge_ranges(ranges)
