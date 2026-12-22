@@ -30,7 +30,7 @@ module AiMaterials
     def self.for_run(policy, input)
       options = policy.options
       return options if input.nil?
-      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing naming_only keep_names folder_mode normalize_volume]).empty?
+      raise Invalid unless input.is_a?(Hash) && (input.keys - %w[scope mode model routing naming_only keep_names folder_mode]).empty?
 
       scope = input.fetch("scope", nil)
       mode = input.fetch("mode", nil)
@@ -40,11 +40,8 @@ module AiMaterials
       naming_only = input.fetch("naming_only", false)
       # 名前の維持：全体補正の結果でファイル・フォルダの名前を変えない。指定がなければ従来どおり変える。
       keep_names = input.fetch("keep_names", false)
-      # 音量の自動調整：録音全体を1つの利得で揃え、発話検出・素材・文字起こしに使う。元ファイルは変えない。
-      # 指定がなければ従来どおり揃えない。保存形式・AI処理の選択にかかわらず指定できる。
-      normalize_volume = input.fetch("normalize_volume", false)
       raise Invalid unless %w[split transcription full].include?(scope) && [ true, false ].include?(routing) &&
-        [ true, false ].include?(naming_only) && [ true, false ].include?(keep_names) && [ true, false ].include?(normalize_volume)
+        [ true, false ].include?(naming_only) && [ true, false ].include?(keep_names)
       raise Invalid if routing && scope != "full"
       raise Invalid if keep_names && scope != "full"
       folder_mode = input["folder_mode"]
@@ -52,7 +49,6 @@ module AiMaterials
       raise Invalid if folder_mode == "ai" && scope != "full"
       raise Invalid if naming_only && (routing || (scope == "split" && folder_mode.nil?))
       options = options.merge("folder_mode" => folder_mode) if folder_mode
-      options = options.merge("normalize_volume" => true) if normalize_volume
       if scope == "split"
         raise Invalid unless mode.nil? && model.nil?
         return options.merge("transcription" => "none", "gemini" => false).merge(naming_only ? { "naming_only" => true, "detection" => "silence" } : {})

@@ -73,9 +73,7 @@ module AiMaterials
               # AI認識用の範囲（区間の先頭から）があれば、Go はその部分だけを連結して送り、時刻は区間に戻す。
               { source_path: AudioSource.segment_audio_path!(segment, item), duration_ms: segment.end_ms - segment.start_ms,
                 source_start_ms: segment.item_start_ms, recognition_ranges: segment.recognition_ranges.presence,
-                audio_speed: segment.ai_audio_job.audio_speed, source_is_original: segment.ai_audio_job.naming_only?,
-                # 元ファイルの範囲は音量を揃える利得を掛けて読む。分割した素材はその利得で作ってある。
-                volume_gain_db: (segment.ai_audio_job.volume_gain_db if segment.ai_audio_job.naming_only?) }.compact
+                audio_speed: segment.ai_audio_job.audio_speed, source_is_original: segment.ai_audio_job.naming_only? }.compact
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
