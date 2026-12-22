@@ -121,3 +121,9 @@ Rails の API ルートと OpenAPI を照合する際、作業開始時の main 
 - 移行の確認に専用 DB で `bin/rails db:migrate` を実行すると、ローカルの PostgreSQL の版に合わせた `schema.rb` が全体に出力された。手で最小限に整えた差分も上書きされた。development 環境は起動に送信用の秘密情報を要するため、test 環境と `DATABASE_URL` で確認した。
 - 確認用に移行するときに `schema.rb` を書き換えない指定が一つのコマンドで行えると、確認と差分の整理を分けやすい。
 - 今回は出力された定義から新しい表の部分だけを取り出して、既存の `schema.rb` に追記した。
+
+## 2026-12-22 main の worktree でのテスト準備
+
+- 最新の main から作った worktree で `bin/rails` を起動すると、main に加わった rubyzip 3.9.0 が未導入で失敗した。`bundle install` で解消した。
+- 列を1つ足すマイグレーションでも、`db:migrate` が `schema.rb` 全体を出力し直した（前節と同じ）。今回は版と列の行だけを手で加えた。
+- ブラウザ処理の統合テストは、通常チェックアウトの mitsubachi-go に `0002_browser_audio_runs.sql` が無いと黙ってスキップされる。`MITSUBACHI_COLLECTION_SCHEMA_SQL` で最新の Go worktree の `0001_collection_reviews.sql` を指定すると、同じ場所の 0002 も読まれて実行された。スキップの理由が一覧に出ると、検証漏れに気づきやすい。
