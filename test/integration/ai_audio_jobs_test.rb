@@ -31,7 +31,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 0, 500, texts[0] ], [ 1000, 1500, texts[1] ] ], [ first, second ].map { |word| [ word.start_ms, word.end_ms, word.text ] }
   end
 
-  test "全体補正の文の区切りは文の根拠として残し、句読点より優先する" do
+  test "全体補正の文の区切りは文の根拠として残し、句読点の無いところを区切る" do
     segment = create_analysis_segment!
     segment.update!(end_ms: 10_000)
     texts = %w[今日は 晴れです。 明日は 雨です。]
@@ -47,16 +47,21 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     AiMaterials::TranscriptSentences.rebuild!(job)
     words = analysis.ai_audio_transcript_words.order(:position).to_a
     assert_equal before, words.map { |word| [ word.start_ms, word.end_ms, word.text ] }
+    # 素材の最初の語は、文の始まりと答えたときだけ根拠を持つ。
     assert_equal [ nil, false, true, false ], words.map(&:review_start)
-    assert_equal [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "review" ] ], sentences.call
+    assert_equal [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
 
-    # 範囲外・降順の区切りは使わない。
-    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 3, 2 ])
-    assert_equal [ nil, false, true, false ], analysis.ai_audio_transcript_words.order(:position).pluck(:review_start)
-    # 補正が続きと判断したところは、句読点があってもつなぐ。
+    # 区切りは集合として読む（順序・重複は問わない）。範囲外を含む答えは使わない。
+    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 3, 1, 3 ])
+    assert_equal [ true, false, true, false ], analysis.ai_audio_transcript_words.order(:position).pluck(:review_start)
+    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 2, 5 ])
+    assert_equal [ true, false, true, false ], analysis.ai_audio_transcript_words.order(:position).pluck(:review_start)
+
+    # 全体補正が文の始まりとした語は、句読点が無くても区切る。続きという判断（区切りに含めない）は、
+    # 句読点のある区切りを消さない。全体補正の番号はずれることがあるため。
     AiMaterials::TranscriptCorrections.correct!(analysis, texts.join.sub("晴れ", "快晴"), breaks: [ 2 ])
     AiMaterials::TranscriptSentences.rebuild!(job)
-    assert_equal [ [ "今日は", "first" ], [ "快晴です。明日は雨です。", "review" ] ], sentences.call
+    assert_equal [ [ "今日は", "first" ], [ "快晴です。", "review" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
   end
 
   test "時刻の無い語・ゼロ長の語も保存し、文の範囲にはありうる範囲を含める" do

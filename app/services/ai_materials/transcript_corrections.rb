@@ -6,7 +6,8 @@ module AiMaterials
     module_function
 
     # corrected: 素材の文（analysis.transcription）を補正した文。changes: 置き換えの組（before/after）。
-    # breaks: 文の始まりになる単位の番号（1始まり、2以上）。単位は display_words の語。
+    # breaks: 文の始まりになる単位の番号（1始まり）。単位は display_words の語。1 は素材の最初の語が
+    # 前の素材の続きでなく文の始まりであること。
     def correct!(analysis, corrected, changes: nil, breaks: nil)
       words = TranscriptWords.display_words(analysis.ai_audio_segment).to_a
       return if words.empty?
@@ -44,7 +45,8 @@ module AiMaterials
         AiAudioTranscriptWord.where(id: ids[first..last]).update_all(group_leader_id: ids[first])
         AiAudioTranscriptWord.where(id: ids[first]).update_all(corrected_text: text.strip)
       end
-      # 補正が見た語にだけ根拠を残す。素材の最初の語は、前の素材からの続きかどうかを補正が答えていない。
+      # 補正が見た語にだけ根拠を残す。素材の最初の語は、文の始まりと答えたときだけ根拠にする（答えないことは
+      # 前の素材の続きという根拠にしない）。
       return unless starts
 
       AiAudioTranscriptWord.where(id: ids.drop(1)).update_all(review_start: false)
@@ -54,9 +56,9 @@ module AiMaterials
     # 文の始まりになる語の位置（0始まり）。不正な値なら nil（根拠として使わない）。
     def sentence_starts(breaks, size)
       return unless breaks.is_a?(Array) && breaks.any?
-      return unless breaks.all? { |unit| unit.is_a?(Integer) && unit.between?(2, size) } && breaks.each_cons(2).all? { |a, b| a < b }
+      return unless breaks.all? { |unit| unit.is_a?(Integer) && unit.between?(1, size) }
 
-      breaks.map { |unit| unit - 1 }
+      breaks.uniq.sort.map { |unit| unit - 1 }
     end
 
     def text_offsets(base, words)

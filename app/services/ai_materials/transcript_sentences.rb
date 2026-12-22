@@ -2,8 +2,9 @@ module AiMaterials
   # 録音の語から文を作り直す。区切りは語の間ごとに、根拠の強いものから決める。
   #   1. 文字起こしの無い音声を挟む（gap）: 区切る。間の文は分からない。
   #   2. 同じ補正のまとまりの中: つなぐ（補正後の文を切らない）。
-  #   3. 全体補正の判断（review_start）: true なら区切り、false ならつなぐ。
-  #   4. 文末の句読点（小数点は除く）: 区切る。
+  #   3. 文末の句読点（小数点は除く）: 区切る。
+  #   4. 全体補正が文の始まりとした語（review_start）: 区切る。全体補正の判断は単位の番号で返るため位置が
+  #      ずれることがあり、句読点のある区切りを消す根拠にはしない（続きという判断ではつながない）。
   #   5. それ以外: つなぐ。根拠の弱い区切りは作らない。素材やバッチの境目・間の長さは文の終わりの根拠にしない。
   # MAX_CHARS を超える文だけは、確かな時刻の間で最も長いところで区切る（limit）。確かな間が無ければ切らない。
   # 文の範囲は、時刻の確かな語はその時刻、確かでない語はありうる範囲を含めるので、推定を含む語の音声も落とさない。
@@ -57,9 +58,8 @@ module AiMaterials
     def boundary(previous, unit, pending)
       left, right = previous.words.last, unit.words.first
       return "gap" if pending.any? { |origin| origin > left.origin_ms && origin <= right.origin_ms }
-      return "review" if right.review_start == true
-      return if right.review_start == false
-      "punctuation" if sentence_end?(previous.text, unit.text)
+      return "punctuation" if sentence_end?(previous.text, unit.text)
+      "review" if right.review_start == true
     end
 
     def sentence_end?(text, following)
