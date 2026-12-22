@@ -1,5 +1,6 @@
 class AiAudioTranscriptionBatch < ApplicationRecord
   belongs_to :ai_audio_job
+  has_many :ai_audio_transcript_words, dependent: :delete_all
 
   scope :available, ->(now) {
     where(state: %w[queued quota_waiting], available_at: ..now)
