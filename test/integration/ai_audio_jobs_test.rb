@@ -188,6 +188,73 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ sentence ], query.selected_sentences(job, [ sentence[:id] ])
   end
 
+  test "文章区間の本文を直すとAIの本文と元の時刻を残し、追記だけの履歴から差分の基と復元を返す" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 10_000)
+    segment.update!(drive_item: job.source, start_ms: 1000, end_ms: 9000)
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+      transcription: "次は新得です。お忘れ物のないように。", transcription_segments: [
+        { "start" => 0.5, "end" => 2.0, "text" => "次は新得です。" }, { "start" => 3.0, "end" => 5.0, "text" => "お忘れ物のないように。" } ])
+    store_words!(analysis)
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}"
+    get "#{path}/spans", params: { view: "materials" }
+    first, second = response.parsed_body.dig("data", "sentences")
+    assert_equal [ "次は新得です。", 0 ], first.values_at("text", "revision")
+    words = AiAudioTranscriptWord.where(ai_audio_job_id: job.id).order(:origin_ms, :position).pluck(:id, :text, :start_ms, :end_ms)
+
+    get "#{path}/sentences/#{first["id"]}/revisions"
+    assert_response :ok
+    assert_equal({ "text" => "次は新得です。", "start_ms" => first["start_ms"], "end_ms" => first["end_ms"] }, response.parsed_body.dig("data", "original"))
+    assert_empty response.parsed_body.dig("data", "revisions")
+
+    post "#{path}/sentences/#{first["id"]}/revisions", params: { text: "次は新得です、新得です。", base_revision: 0 }, as: :json
+    assert_response :created
+    assert_equal 1, response.parsed_body.dig("data", "head")
+    post "#{path}/sentences/#{first["id"]}/revisions", params: { text: "次は新得に停まります。", base_revision: 1 }, as: :json
+    assert_response :created
+    # 古いリビジョンを基にした修正は受け付けず、最新を返す。
+    post "#{path}/sentences/#{first["id"]}/revisions", params: { text: "上書き", base_revision: 1 }, as: :json
+    assert_response :conflict
+    assert_equal 2, response.parsed_body.dig("error", "details", "current", "head")
+
+    # AI の出力（語・文章区間）は変わらない。表示は直した本文。
+    assert_equal words, AiAudioTranscriptWord.where(ai_audio_job_id: job.id).order(:origin_ms, :position).pluck(:id, :text, :start_ms, :end_ms)
+    assert_equal "次は新得です。", AiAudioTranscriptSentence.find(first["id"]).text
+    get "#{path}/spans", params: { view: "materials" }
+    assert_equal [ "次は新得に停まります。", 2 ], response.parsed_body.dig("data", "sentences", 0).values_at("text", "revision")
+    assert_equal [ "お忘れ物のないように。", 0 ], response.parsed_body.dig("data", "sentences", 1).values_at("text", "revision")
+
+    # 文章区間が作り直されて ID が変わっても、同じ語の範囲の修正は残る。
+    AiMaterials::TranscriptSentences.rebuild!(job)
+    rebuilt = job.ai_audio_transcript_sentences.order(:position).first
+    refute_equal first["id"], rebuilt.id
+    get "#{path}/spans", params: { view: "materials" }
+    assert_equal "次は新得に停まります。", response.parsed_body.dig("data", "sentences", 0, "text")
+
+    # AI の本文（0）へ戻すのも新しいリビジョン。履歴は消えない。
+    post "#{path}/sentences/#{rebuilt.id}/revisions", params: { restore_revision: 0, base_revision: 2 }, as: :json
+    assert_response :created
+    data = response.parsed_body.fetch("data")
+    assert_equal 3, data["head"]
+    assert_equal [ [ 1, 0, "次は新得です、新得です。", nil ], [ 2, 1, "次は新得に停まります。", nil ], [ 3, 2, "次は新得です。", 0 ] ],
+      data["revisions"].map { |revision| revision.values_at("number", "parent", "text", "restored_from") }
+    assert_equal [ @actor.id ], data["revisions"].map { |revision| revision.dig("user", "id") }.uniq
+    assert(data["revisions"].all? { |revision| revision["created_at"].present? })
+    post "#{path}/sentences/#{rebuilt.id}/revisions", params: { restore_revision: 1, base_revision: 3 }, as: :json
+    assert_equal [ "次は新得です、新得です。", 1 ], response.parsed_body.dig("data", "revisions").last.values_at("text", "restored_from")
+    assert_raises(ActiveRecord::ReadOnlyRecord) { AiAudioTranscriptRevision.first.update!(text: "改ざん") }
+
+    [ { text: "", base_revision: 4 }, { text: "a" * 10_001, base_revision: 4 }, { restore_revision: 9, base_revision: 4 }, { text: "x" } ].each do |body|
+      post "#{path}/sentences/#{rebuilt.id}/revisions", params: body, as: :json
+      assert_response :unprocessable_entity, body.inspect
+    end
+    get "#{path}/sentences/0/revisions"
+    assert_response :not_found
+    assert_equal 4, AiAudioTranscriptRevision.count
+  end
+
   test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -215,6 +282,65 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_raises(ActiveRecord::RecordNotFound) { AiMaterials::TranscriptExport.claim!(token) }
     post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: [ -1 ] }, as: :json
     assert_response :unprocessable_entity
+  end
+
+  test "ページを越えるすべての素材区間を一度に返し、選んだ全区間を余白の重複なしに結合して音量の倍率とともに渡す" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 300_000)
+    segment.update!(drive_item: job.source, start_ms: 0, end_ms: 1000)
+    # 1.5 秒おきの 1 秒の素材 150 件（2 ページ）と、文字起こしのない素材 1 件。
+    segments = [ segment ] + 2.upto(150).map do |position|
+      start_ms = (position - 1) * 1500
+      job.ai_audio_segments.create!(drive_item: job.source, position: position, start_ms: start_ms, end_ms: start_ms + 1000)
+    end
+    job.ai_audio_segments.create!(drive_item: job.source, position: 151, start_ms: 290_000, end_ms: 291_000)
+    segments.each do |item|
+      analysis = item.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+        transcription: "案内", transcription_segments: [ { "start" => 0.1, "end" => 0.9, "text" => "案内" } ])
+      store_words!(analysis)
+    end
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}"
+    get "#{path}/audio_transcripts/#{job.id}/spans", params: { view: "material_ranges" }
+    assert_response :ok
+    materials = response.parsed_body.dig("data", "materials")
+    assert_equal segments.map(&:id), materials.pluck("id")
+    assert_equal({ "id" => segments.last.id, "start_ms" => 223_500, "end_ms" => 224_500, "downloadable" => true }, materials.last)
+
+    # 1 秒の余白で隣どうしが重なる：全体が一続きの 1 区間になる。音量の倍率はそのまま渡す。
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: materials.pluck("id"), selection: "materials",
+      before_ms: 1000, after_ms: 1000, gain_db: 12.5 }, as: :json
+    assert_response :created
+    token = response.parsed_body.dig("data", "token")
+    assert_equal 225_500, response.parsed_body.dig("data", "duration_ms")
+    get "#{path}/audio_exports/#{token}/download"
+    assert_response :ok
+    manifest = AiMaterials::TranscriptExport.claim!(token)
+    assert_equal [ [ [ 0, 225_500 ] ], 150, 12.5 ], manifest.values_at(:ranges, :selected_count, :gain_db)
+
+    # 余白なしでは区間ごと。選択を外した区間は含まない。倍率を省くと元の音量（0 dB）。
+    chosen = materials.pluck("id") - [ segments[1].id ]
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0 }, as: :json
+    token = response.parsed_body.dig("data", "token")
+    get "#{path}/audio_exports/#{token}/download"
+    manifest = AiMaterials::TranscriptExport.claim!(token)
+    assert_equal 149, manifest[:ranges].size
+    assert_equal [ [ 0, 1000 ], [ 3000, 4000 ] ], manifest[:ranges].first(2)
+    assert_equal 0, manifest[:gain_db]
+
+    # 最大振幅が目標より大きい録音では小さくする（負の倍率）。
+    post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0,
+      gain_db: -0.97 }, as: :json
+    token = response.parsed_body.dig("data", "token")
+    get "#{path}/audio_exports/#{token}/download"
+    assert_equal(-0.97, AiMaterials::TranscriptExport.claim!(token)[:gain_db])
+
+    [ -30.5, 30.5, "12", nil ].each do |gain|
+      post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0,
+        gain_db: gain }, as: :json
+      assert_response :unprocessable_entity, gain.inspect
+    end
   end
 
   test "複数の既存素材を保存し直さず一括登録し、同じ送信IDでは重複させない" do

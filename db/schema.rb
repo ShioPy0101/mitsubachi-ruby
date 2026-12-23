@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_000100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_23_000300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -77,10 +77,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000100) do
     t.datetime "authorized_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.float "gain_db", default: 0.0, null: false
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_export_requests_on_ai_audio_job_id"
     t.index [ "expires_at" ], name: "index_ai_audio_export_requests_on_expires_at"
     t.index [ "token_digest" ], name: "index_ai_audio_export_requests_on_token_digest", unique: true
     t.index [ "user_id" ], name: "index_ai_audio_export_requests_on_user_id"
+    t.check_constraint "gain_db >= '-30'::integer::double precision AND gain_db <= 30::double precision", name: "ai_audio_export_request_gain"
   end
 
 
@@ -128,6 +130,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000100) do
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
     t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
     t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
+  end
+
+  create_table "ai_audio_transcript_edits", force: :cascade do |t|
+    t.bigint "ai_audio_job_id", null: false
+    t.bigint "first_word_id", null: false
+    t.bigint "last_word_id", null: false
+    t.text "original_text", null: false
+    t.bigint "original_start_ms", null: false
+    t.bigint "original_end_ms", null: false
+    t.integer "original_word_count", null: false
+    t.integer "head_number", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_job_id", "first_word_id", "last_word_id" ], name: "idx_audio_transcript_edit_words", unique: true
+    t.check_constraint "original_start_ms >= 0 AND original_end_ms >= original_start_ms AND original_word_count > 0 AND head_number >= 0", name: "ai_audio_transcript_edit_bounds"
+  end
+
+  create_table "ai_audio_transcript_revisions", force: :cascade do |t|
+    t.bigint "ai_audio_transcript_edit_id", null: false
+    t.integer "number", null: false
+    t.integer "parent_number", null: false
+    t.text "text", null: false
+    t.bigint "user_id"
+    t.integer "restored_from_number"
+    t.datetime "created_at", null: false
+    t.index [ "ai_audio_transcript_edit_id", "number" ], name: "idx_audio_transcript_revision_number", unique: true
+    t.index [ "user_id" ], name: "index_ai_audio_transcript_revisions_on_user_id"
+    t.check_constraint "number > 0 AND parent_number = (number - 1) AND (restored_from_number IS NULL OR restored_from_number >= 0 AND restored_from_number <= (number - 1))", name: "ai_audio_transcript_revision_order"
   end
 
   create_table "ai_audio_transcript_sentences", force: :cascade do |t|
@@ -637,6 +667,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000100) do
   add_foreign_key "ai_audio_jobs", "organizations"
   add_foreign_key "ai_audio_segments", "ai_audio_jobs"
   add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audio_transcript_edits", "ai_audio_jobs", on_delete: :cascade
+  add_foreign_key "ai_audio_transcript_revisions", "ai_audio_transcript_edits", on_delete: :cascade
+  add_foreign_key "ai_audio_transcript_revisions", "users", on_delete: :nullify
   add_foreign_key "ai_audio_transcript_sentences", "ai_audio_jobs", on_delete: :cascade
   add_foreign_key "ai_audio_transcript_words", "ai_audio_analyses", on_delete: :cascade
   add_foreign_key "ai_audio_transcript_words", "ai_audio_jobs", on_delete: :cascade

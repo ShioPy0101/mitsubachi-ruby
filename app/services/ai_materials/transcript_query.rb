@@ -65,6 +65,12 @@ module AiMaterials
       }
     end
 
+    # ダウンロード対象を選ぶための、録音のすべての素材区間（materials_page に並ぶものと同じ）。本文は含めない。
+    def material_ranges(job)
+      segments = job.ai_audio_segments.order(:start_ms, :position).includes(:ai_audio_analysis).limit(TranscriptExport::MAX_SELECTION).to_a
+      { materials: materials(job, segments).map { |material| material.slice(:id, :start_ms, :end_ms, :downloadable) } }
+    end
+
     def materials(job, segments, sentences = {})
       texts = CollectionReview.final_texts(job.id)
       verified = source_verified?(job)
@@ -90,9 +96,14 @@ module AiMaterials
     def sentences(job)
       TranscriptSentences.rebuild!(job) if !job.ai_audio_transcript_sentences.exists? && job.ai_audio_transcript_words.exists?
       verified = source_verified?(job)
+      # 人が直した本文があれば、それを表示する（AI の本文は TranscriptRevisions に残っている）。
+      edits = TranscriptRevisions.for_sentences(job)
       job.ai_audio_transcript_sentences.order(:position).map do |sentence|
+        edit = edits[sentence.id]
+        text = edit&.head_number&.positive? ? edit.text_at(edit.head_number) : sentence.text
         { id: sentence.id, start_ms: sentence.start_ms, end_ms: sentence.end_ms, source_ranges: [ [ sentence.start_ms, sentence.end_ms ] ],
-          text: sentence.text, precise: sentence.precise, downloadable: verified && sentence.end_ms <= job.source_duration_ms.to_i }
+          text: text, revision: edit&.head_number || 0, precise: sentence.precise,
+          downloadable: verified && sentence.end_ms <= job.source_duration_ms.to_i }
       end
     end
 

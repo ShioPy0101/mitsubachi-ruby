@@ -10,7 +10,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
   before_action :require_drive_organization!
-  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans create_audio_export download_audio_export update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans audio_transcript_revisions create_audio_transcript_revision create_audio_export download_audio_export update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -309,7 +309,12 @@ class Api::V1::DriveItemsController < ApplicationController
     query = transcript_query
     job = query.find_job(params[:job_id])
     page = (Integer(params[:page], exception: false) || 1).clamp(1, 100_000)
-    render json: { data: params[:view] == "materials" ? query.materials_page(job, page) : query.page(job, page) }
+    data = case params[:view]
+    when "materials" then query.materials_page(job, page)
+    when "material_ranges" then query.material_ranges(job)
+    else query.page(job, page)
+    end
+    render json: { data: data }
   end
 
   def create_audio_export
@@ -318,10 +323,35 @@ class Api::V1::DriveItemsController < ApplicationController
     query = transcript_query
     job = query.find_job(params[:job_id])
     result = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: current_user,
-      ids: params[:span_ids], selection: params.fetch(:selection, "spans"), before_ms: params.fetch(:before_ms, 1000), after_ms: params.fetch(:after_ms, 1000))
+      ids: params[:span_ids], selection: params.fetch(:selection, "spans"), before_ms: params.fetch(:before_ms, 1000), after_ms: params.fetch(:after_ms, 1000),
+      gain_db: params.fetch(:gain_db, 0))
     render json: { data: result }, status: :created
   rescue AiMaterials::TranscriptExport::Invalid
     render_api_error(:unprocessable_entity, "ダウンロードする音声区間を確認してください", status: :unprocessable_entity)
+  end
+
+  # 文章区間の本文の修正履歴（AiMaterials::TranscriptRevisions）。
+  def audio_transcript_revisions
+    return unless authorize_audio_transcript!
+
+    job, sentence = transcript_sentence
+    render json: { data: AiMaterials::TranscriptRevisions.show(job, sentence) }
+  rescue AiMaterials::TranscriptRevisions::Invalid
+    render_not_found
+  end
+
+  def create_audio_transcript_revision
+    return unless authorize_audio_transcript!
+
+    job, sentence = transcript_sentence
+    restore = params[:restore_revision]
+    data = AiMaterials::TranscriptRevisions.revise!(job: job, sentence: sentence, user: current_user, base: params[:base_revision],
+      text: restore.nil? ? params[:text] : nil, restore: restore)
+    render json: { data: data }, status: :created
+  rescue AiMaterials::TranscriptRevisions::Conflict => conflict
+    render_api_error(:conflict, "ほかの人が先に修正しました。最新の本文を確認してください", status: :conflict, details: { current: conflict.state })
+  rescue AiMaterials::TranscriptRevisions::Invalid
+    render_api_error(:unprocessable_entity, "修正した本文を確認してください", status: :unprocessable_entity)
   end
 
   def download_audio_export
@@ -630,6 +660,11 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def transcript_query
     AiMaterials::TranscriptQuery.new(organization: current_organization, source: @drive_item)
+  end
+
+  def transcript_sentence
+    job = transcript_query.find_job(params[:job_id])
+    [ job, job.ai_audio_transcript_sentences.find(params[:sentence_id]) ]
   end
 
   def set_active_drive_item

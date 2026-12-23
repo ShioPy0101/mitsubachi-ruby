@@ -124,6 +124,8 @@ Rails.application.routes.draw do
             get :audio_transcripts
             get "audio_transcripts/:job_id/spans", action: :audio_transcript_spans
             post "audio_transcripts/:job_id/exports", action: :create_audio_export
+            get "audio_transcripts/:job_id/sentences/:sentence_id/revisions", action: :audio_transcript_revisions
+            post "audio_transcripts/:job_id/sentences/:sentence_id/revisions", action: :create_audio_transcript_revision
             get "audio_exports/:token/download", action: :download_audio_export
             patch :move
             post :restore_preview
@@ -233,6 +235,8 @@ Rails.application.routes.draw do
             get :audio_transcripts
             get "audio_transcripts/:job_id/spans", action: :audio_transcript_spans
             post "audio_transcripts/:job_id/exports", action: :create_audio_export
+            get "audio_transcripts/:job_id/sentences/:sentence_id/revisions", action: :audio_transcript_revisions
+            post "audio_transcripts/:job_id/sentences/:sentence_id/revisions", action: :create_audio_transcript_revision
             get "audio_exports/:token/download", action: :download_audio_export
             patch :move
             post :restore_preview
