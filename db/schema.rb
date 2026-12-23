@@ -36,6 +36,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000300) do
     t.datetime "transcribed_at"
     t.datetime "summarized_at"
     t.datetime "available_at"
+    t.jsonb "retained_response"
     t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
     t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
     t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
@@ -231,11 +232,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000300) do
     t.datetime "updated_at", null: false
     t.bigint "segment_ids", default: [], null: false, array: true
     t.boolean "exclusive", default: false, null: false
+    t.bigint "ai_audio_transcription_request_id"
+    t.datetime "permitted_at"
+    t.index [ "ai_audio_transcription_request_id" ], name: "idx_audio_transcription_batch_request"
     t.index [ "claimed_at" ], name: "idx_audio_transcription_batch_claimed_at"
     t.index [ "ai_audio_job_id", "position" ], name: "idx_audio_transcription_batch_position", unique: true
     t.index [ "state", "available_at" ], name: "idx_audio_transcription_batch_ready"
     t.check_constraint '"position" > 0 AND duration_ms > 0 AND duration_ms < 3600000 AND attempts >= 0 AND quota_wait_ms >= 0', name: "ai_audio_transcription_batch_bounds"
     t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'quota_waiting'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_transcription_batch_state"
+  end
+
+  create_table "ai_audio_transcription_requests", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "dispatch_id"
+    t.string "gateway_request_id"
+    t.string "model"
+    t.bigint "batch_ids", null: false, array: true
+    t.bigint "request_ms", null: false
+    t.jsonb "parts", null: false
+    t.string "outcome", null: false
+    t.jsonb "response"
+    t.jsonb "unplaced", default: [], null: false
+    t.jsonb "unusable"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "batch_ids" ], name: "idx_audio_transcription_request_batches", using: :gin
+    t.index [ "organization_id" ], name: "idx_audio_transcription_request_organization"
+    t.check_constraint "outcome::text = 'answered'::text AND response IS NOT NULL OR outcome::text = 'unusable'::text AND unusable IS NOT NULL", name: "ai_audio_transcription_request_outcome"
   end
 
   create_table "ai_audit_events", force: :cascade do |t|
@@ -653,6 +676,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000300) do
   add_foreign_key "ai_audio_transcript_words", "ai_audio_segments", on_delete: :nullify
   add_foreign_key "ai_audio_transcript_words", "ai_audio_transcription_batches", on_delete: :cascade
   add_foreign_key "ai_audio_transcription_batches", "ai_audio_jobs"
+  add_foreign_key "ai_audio_transcription_batches", "ai_audio_transcription_requests", on_delete: :nullify
+  add_foreign_key "ai_audio_transcription_requests", "organizations", on_delete: :cascade
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify

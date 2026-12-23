@@ -95,12 +95,13 @@ module AiMaterials
       worker = BatchTranscription.new
       return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/transcription_batches/claim"
 
-      bulk = %r{\A/internal/ai/v1/transcription_batches/(lease|permit|report)\z}.match(request.path_info)
+      bulk = %r{\A/internal/ai/v1/transcription_batches/(lease|permit|report|requests)\z}.match(request.path_info)
       if bulk
         body = bulk_body(request)
         data = case bulk[1]
         when "lease" then worker.lease(limit: body["limit"], per_owner: body["per_owner"], order: body.fetch("order", "fair"))
         when "permit" then worker.permit_all(body["batches"])
+        when "requests" then worker.record_request(body)
         else worker.report_all(body["reports"])
         end
         return respond(200, data: data)

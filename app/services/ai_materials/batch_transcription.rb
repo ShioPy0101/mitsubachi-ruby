@@ -108,7 +108,7 @@ module AiMaterials
         next [] if ids.empty?
 
         locked = ready_batches(now).where(id: ids).lock("FOR UPDATE OF ai_audio_transcription_batches SKIP LOCKED")
-          .includes(ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
+          .includes(:ai_audio_transcription_request, ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
         lease_all!(ids.filter_map { |id| locked[id] }, now)
       end
     end
@@ -157,6 +157,12 @@ module AiMaterials
             answers[batch.id] = { id: batch.id, status: "permitted" }
           end
         end
+        permitted = answers.values.select { |answer| answer[:status] == "permitted" }.map { |answer| answer[:id] }
+        if permitted.any?
+          # Permitted: from now on the provider may have been asked. Whether it
+          # answered is known by the saved request the batch points to.
+          AiAudioTranscriptionBatch.where(id: permitted).update_all(permitted_at: Time.current, updated_at: Time.current)
+        end
         requested.keys.map { |id| answers.fetch(id) }
       end
     end
@@ -185,13 +191,21 @@ module AiMaterials
       rescue Unavailable, ActiveRecord::RecordNotFound
         { id: id, status: "unavailable" }
       rescue InvalidResult
+        reject!(id, token, payload) if outcome == "completed"
         { id: id, status: "invalid" }
       end
+    end
+
+    # Saves the requests Go sent to the provider and their HTTP 2xx answers,
+    # before Go uses them (see TranscriptionRequests).
+    def record_request(payload)
+      TranscriptionRequests.record!(payload)
     end
 
     def permit(id, token)
       with_lease(id, token) do |batch|
         raise Unavailable unless source_path(batch.ai_audio_job)
+        batch.update!(permitted_at: Time.current)
         analyses_for(batch).sort_by(&:id).each do |analysis|
           analysis.with_lock do
             usages = analysis.ai_audio_analysis_usages.where(operation: "transcription").where.not(model: UsageBudget::TRANSCRIPTION_MODEL)
@@ -208,10 +222,13 @@ module AiMaterials
       with_lease(id, token, lock_job: true, allow_completed: true) do |batch|
         verify_sources!(batch)
         results = validate_results!(batch, payload)
+        request = TranscriptionRequests.link(batch, payload) || batch.ai_audio_transcription_request_id
         TranscriptWords.store_batch!(batch, payload["words"], time_basis: results["provider_times"] == "gateway" ? "reported" : "provider")
+        # superseded and exclusive come only from workers before every answer was kept as it is.
         superseded = Array(batch.results&.fetch("superseded", nil))
         batch.update!(state: "completed", results: results.merge("superseded" => superseded + Array(results["superseded"])),
-          exclusive: batch.exclusive || payload["exclusive"] == true, lease_token: nil, lease_expires_at: nil)
+          exclusive: batch.exclusive || payload["exclusive"] == true, lease_token: nil, lease_expires_at: nil,
+          ai_audio_transcription_request_id: request)
         related = batch.ai_audio_job.ai_audio_transcription_batches.order(:position).to_a
         analyses_for(batch).sort_by(&:id).each do |analysis|
           analysis.with_lock { save_segment!(analysis, related) }
@@ -240,6 +257,9 @@ module AiMaterials
         details = metrics(payload).merge(failure_details(payload, code))
         maximum = payload["maximum_audio_ms"]
         keep_superseded!(batch, payload)
+        if (request = TranscriptionRequests.link(batch, payload))
+          batch.update!(ai_audio_transcription_request_id: request)
+        end
         if code == "gateway_batch_above_quota" && maximum.is_a?(Integer) && maximum.between?(1_000, batch.duration_ms - 1) &&
             payload["replacement"].is_a?(Array)
           # The Gateway rejected the size before inference and named the size
@@ -284,6 +304,24 @@ module AiMaterials
     end
 
     private
+
+    # A result Ruby could not accept after the provider answered: kept as Go
+    # sent it, and the batch fails without being sent again automatically. A
+    # person may run it again: it then takes the saved answer, if any.
+    def reject!(id, token, payload)
+      with_lease(id, token, lock_job: true) do |batch|
+        request = begin
+          TranscriptionRequests.link(batch, payload)
+        rescue InvalidResult
+          nil
+        end
+        batch.update!(results: (batch.results || {}).merge("rejected_result" => payload),
+          ai_audio_transcription_request_id: request || batch.ai_audio_transcription_request_id)
+        finish_failure!(batch, "invalid_result", retryable: true, **metrics(payload))
+      end
+    rescue Unavailable, ActiveRecord::RecordNotFound
+      nil
+    end
 
     def release(id, token)
       with_lease(id, token) do |batch|
@@ -370,7 +408,7 @@ module AiMaterials
       rows = connection.select_rows(<<~SQL, "AI transcription lease", binds).to_h { |id, attempts, waited| [ id.to_i, [ attempts.to_i, waited.to_i ] ] }
         UPDATE ai_audio_transcription_batches AS batch
         SET state = 'running', lease_token = lease.token, lease_expires_at = $2,
-            attempts = batch.attempts + 1, claimed_at = $1, updated_at = $1,
+            attempts = batch.attempts + 1, claimed_at = $1, updated_at = $1, permitted_at = NULL,
             quota_wait_ms = batch.quota_wait_ms + COALESCE(GREATEST(0, ROUND(EXTRACT(EPOCH FROM
               ($1::timestamp - batch.quota_wait_started_at)) * 1000))::bigint, 0),
             quota_wait_started_at = NULL
@@ -382,7 +420,7 @@ module AiMaterials
         attempts, waited = rows.fetch(batch.id)
         job = batch.ai_audio_job
         details = { provider: job.cloud_transcription_provider, batch_id: batch.id, segment_count: segment_ids(batch).size,
-          audio_ms: batch.duration_ms, retry_count: [ attempts - 1, 0 ].max, quota_wait_ms: waited }
+          audio_ms: batch.duration_ms, retry_count: [ attempts - 1, 0 ].max, quota_wait_ms: waited, expired_lease: expired_lease(batch) }.compact
         Rails.logger.info({ event: "audio_batch.claimed", organization_id: job.organization_id, audio_job_id: job.id, **details }.to_json)
         { organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id, audio_job_id: job.id,
           event: "claimed", operation: "transcription", details: details, created_at: now }
@@ -392,8 +430,20 @@ module AiMaterials
         job = batch.ai_audio_job
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
-          audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts }
+          audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts,
+          saved_response: TranscriptionRequests.saved_response(batch) }.compact
       end
+    end
+
+    # How far the lease that expired had gone: the provider had answered (the
+    # batch is leased again with that answer and nothing is sent), Ruby had
+    # permitted the request (no answer was saved), or neither.
+    def expired_lease(batch)
+      return unless batch.state == "running"
+      return "answered" if batch.ai_audio_transcription_request_id
+      return "permitted" if batch.permitted_at
+
+      "leased"
     end
 
     # The source file of each batch, or nil for a batch that may not run.
@@ -433,10 +483,10 @@ module AiMaterials
       waited = batch.quota_wait_started_at ? ((now - batch.quota_wait_started_at) * 1000).round : 0
       batch.update!(state: "running", lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now,
         attempts: batch.attempts + 1, quota_wait_ms: batch.quota_wait_ms + waited, quota_wait_started_at: nil,
-        claimed_at: now)
+        claimed_at: now, permitted_at: nil)
       { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
         lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, audio_speed: batch.ai_audio_job.audio_speed,
-        source_path: path, exclusive: batch.exclusive, parts: batch.parts }
+        source_path: path, exclusive: batch.exclusive, parts: batch.parts, saved_response: TranscriptionRequests.saved_response(batch) }.compact
     end
 
     # Go planned the batch again in smaller requests (the Gateway refused its
