@@ -10,7 +10,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
   before_action :require_drive_organization!
-  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans create_audio_export download_audio_export update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans audio_transcript_revisions create_audio_transcript_revision create_audio_export download_audio_export update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -330,6 +330,30 @@ class Api::V1::DriveItemsController < ApplicationController
     render_api_error(:unprocessable_entity, "ダウンロードする音声区間を確認してください", status: :unprocessable_entity)
   end
 
+  # 文章区間の本文の修正履歴（AiMaterials::TranscriptRevisions）。
+  def audio_transcript_revisions
+    return unless authorize_audio_transcript!
+
+    job, sentence = transcript_sentence
+    render json: { data: AiMaterials::TranscriptRevisions.show(job, sentence) }
+  rescue AiMaterials::TranscriptRevisions::Invalid
+    render_not_found
+  end
+
+  def create_audio_transcript_revision
+    return unless authorize_audio_transcript!
+
+    job, sentence = transcript_sentence
+    restore = params[:restore_revision]
+    data = AiMaterials::TranscriptRevisions.revise!(job: job, sentence: sentence, user: current_user, base: params[:base_revision],
+      text: restore.nil? ? params[:text] : nil, restore: restore)
+    render json: { data: data }, status: :created
+  rescue AiMaterials::TranscriptRevisions::Conflict => conflict
+    render_api_error(:conflict, "ほかの人が先に修正しました。最新の本文を確認してください", status: :conflict, details: { current: conflict.state })
+  rescue AiMaterials::TranscriptRevisions::Invalid
+    render_api_error(:unprocessable_entity, "修正した本文を確認してください", status: :unprocessable_entity)
+  end
+
   def download_audio_export
     return unless authorize_audio_transcript!
 
@@ -636,6 +660,11 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def transcript_query
     AiMaterials::TranscriptQuery.new(organization: current_organization, source: @drive_item)
+  end
+
+  def transcript_sentence
+    job = transcript_query.find_job(params[:job_id])
+    [ job, job.ai_audio_transcript_sentences.find(params[:sentence_id]) ]
   end
 
   def set_active_drive_item
