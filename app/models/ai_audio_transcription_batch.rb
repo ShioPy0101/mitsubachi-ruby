@@ -1,5 +1,6 @@
 class AiAudioTranscriptionBatch < ApplicationRecord
   belongs_to :ai_audio_job
+  belongs_to :ai_audio_transcription_request, optional: true
   has_many :ai_audio_transcript_words, dependent: :delete_all
 
   scope :available, ->(now) {

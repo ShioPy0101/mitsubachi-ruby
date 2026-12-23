@@ -71,9 +71,11 @@ module AiMaterials
               segment = analysis.ai_audio_segment
               # 命名のみの区間は元ファイルの範囲。Go はその範囲だけを読む（分割した素材は 0 から全体）。
               # AI認識用の範囲（区間の先頭から）があれば、Go はその部分だけを連結して送り、時刻は区間に戻す。
+              # 利用枠待ちの前に答えを得た要求の分は、送り直さずに続きから（partial_result）。
               { source_path: AudioSource.segment_audio_path!(segment, item), duration_ms: segment.end_ms - segment.start_ms,
                 source_start_ms: segment.item_start_ms, recognition_ranges: segment.recognition_ranges.presence,
-                audio_speed: segment.ai_audio_job.audio_speed, source_is_original: segment.ai_audio_job.naming_only? }.compact
+                audio_speed: segment.ai_audio_job.audio_speed, source_is_original: segment.ai_audio_job.naming_only?,
+                partial_result: partial_result(analysis) }.compact
             else
               { transcription: analysis.transcription, segments: analysis.transcription_segments }
             end
@@ -120,7 +122,7 @@ module AiMaterials
           validate_summary!(result, usage)
         end
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
-        analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil,
+        analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil, retained_response: nil,
           lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))
         if operation == "transcription"
           TranscriptWords.store_material!(analysis)
@@ -146,6 +148,7 @@ module AiMaterials
 
     def fail(id:, token:, dispatched:, failure: nil)
       with_lease(id, token) do |analysis, operation|
+        retain!(analysis, operation, failure)
         if (retry_at = quota_retry_at(failure))
           defer_for_quota!(analysis, operation, retry_at, allocation: failure["failure_source"] == "mitsubachi",
             **failure_metadata(failure), **PlaybackMetrics.from(failure), **provider_post_metadata(failure))
@@ -159,6 +162,31 @@ module AiMaterials
     end
 
     private
+
+    # What the provider answered before the work failed is kept, never asked
+    # for again: an answer that could not be used (provider_response), a
+    # result Ruby refused to save, or the requests answered before a quota
+    # wait (a partial transcription, resumed from there).
+    def retain!(analysis, operation, failure)
+      return unless failure.is_a?(Hash)
+
+      answer, result = failure.values_at("provider_response", "result")
+      answer = nil unless answer.is_a?(String)
+      result = nil unless result.is_a?(Hash)
+      return unless answer || result
+
+      partial = operation == "transcription" && failure["quota_wait"] == true && result &&
+        result["chunks"].is_a?(Integer) && result["chunks_done"].is_a?(Integer) && result["chunks_done"].between?(1, result["chunks"] - 1)
+      analysis.update!(retained_response: { "operation" => operation, "failure_code" => failure["failure_code"].to_s.first(64),
+        "provider_response" => answer, "result" => result, "partial" => partial || nil, "recorded_at" => Time.current.iso8601 }.compact)
+    end
+
+    def partial_result(analysis)
+      retained = analysis.retained_response
+      return unless retained.is_a?(Hash) && retained["operation"] == "transcription" && retained["partial"] == true
+
+      retained["result"]
+    end
 
     # The worker marks a quota wait and names the recovery time. The analysis
     # is not failed: it stays queued with its reservation until then.
