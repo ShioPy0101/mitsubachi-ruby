@@ -54,6 +54,9 @@ class AiCollectionBoardApiTest < ActionDispatch::IntegrationTest
       "submission_id" => first_upload)
     audit!(sent, "stage_saved", "decision_id" => "d1", "request_count" => 1, "input_tokens" => 900, "output_tokens" => 400,
       "gateway_request_id" => "g1", "submission_id" => first_upload)
+    # 駅名の意思決定は別の枠を使う別のリクエストなので、文章生成の実績に足さない。
+    audit!(sent, "stage_saved", "decision_id" => "d1", "stage" => "station_names", "request_count" => 1, "input_tokens" => 7000,
+      "output_tokens" => 0, "gateway_request_id" => "g9", "submission_id" => first_upload)
     audit!(done, "stage_saved", "decision_id" => "d1", "request_count" => 0, "gateway_request_id" => "g1", "submission_id" => first_upload)
 
     get PATH

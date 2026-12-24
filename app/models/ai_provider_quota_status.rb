@@ -10,8 +10,8 @@ class AiProviderQuotaStatus < ApplicationRecord
   USAGE_KEYS = %w[minute_requests minute_tokens day_requests day_tokens active].freeze
   # unavailable: the Gateway rests a model for a while after a provider 503.
   WAITING_REASONS = %w[provider unavailable rpd tpd neurons_per_day rpm tpm concurrency].freeze
-  # Purposes whose models the Gateway picks in turn (text: correction and naming).
-  MODEL_POOLS = %w[text transcription].freeze
+  # Purposes whose models the Gateway picks in turn (text: correction and naming, decision: choosing station names).
+  MODEL_POOLS = %w[text transcription decision].freeze
 
   def self.available?
     connection.data_source_exists?(table_name)
