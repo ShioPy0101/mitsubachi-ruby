@@ -55,6 +55,15 @@ module AiMaterials
       }
     end
 
+    # 補正前の文字起こし。文章区間の語の text（補正で書き換えない）だけをつなぎ、corrected_text は使わない。
+    # 編集・復元の基にはならないので state には含めない。閲覧できる利用者の判断は呼び出し側で行う。
+    #
+    # @return [String, nil] 語が残っていない、または空のときは nil
+    def raw_text(job, sentence)
+      texts = job.ai_audio_transcript_words.where(sentence_position: sentence.position).order(:origin_ms, :position).pluck(:text)
+      TranscriptWords.join(texts).presence
+    end
+
     def show(job, sentence)
       state(sentence, find(job, sentence))
     end

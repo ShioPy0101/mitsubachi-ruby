@@ -335,7 +335,7 @@ class Api::V1::DriveItemsController < ApplicationController
     return unless authorize_audio_transcript!
 
     job, sentence = transcript_sentence
-    render json: { data: AiMaterials::TranscriptRevisions.show(job, sentence) }
+    render json: { data: transcript_revision_json(AiMaterials::TranscriptRevisions.show(job, sentence), job, sentence) }
   rescue AiMaterials::TranscriptRevisions::Invalid
     render_not_found
   end
@@ -347,9 +347,9 @@ class Api::V1::DriveItemsController < ApplicationController
     restore = params[:restore_revision]
     data = AiMaterials::TranscriptRevisions.revise!(job: job, sentence: sentence, user: current_user, base: params[:base_revision],
       text: restore.nil? ? params[:text] : nil, restore: restore)
-    render json: { data: data }, status: :created
+    render json: { data: transcript_revision_json(data, job, sentence) }, status: :created
   rescue AiMaterials::TranscriptRevisions::Conflict => conflict
-    render_api_error(:conflict, "ほかの人が先に修正しました。最新の本文を確認してください", status: :conflict, details: { current: conflict.state })
+    render_api_error(:conflict, "ほかの人が先に修正しました。最新の本文を確認してください", status: :conflict, details: { current: transcript_revision_json(conflict.state, job, sentence) })
   rescue AiMaterials::TranscriptRevisions::Invalid
     render_api_error(:unprocessable_entity, "修正した本文を確認してください", status: :unprocessable_entity)
   end
@@ -665,6 +665,15 @@ class Api::V1::DriveItemsController < ApplicationController
   def transcript_sentence
     job = transcript_query.find_job(params[:job_id])
     [ job, job.ai_audio_transcript_sentences.find(params[:sentence_id]) ]
+  end
+
+  # 補正前の文字起こしは system_admin にだけ返す。組織の管理者を含む他の利用者には、項目があることも示さない。
+  # 画面は保存・競合の応答で編集履歴を置き換えるので、取得だけでなくどの応答にも同じ形で含める。
+  def transcript_revision_json(state, job, sentence)
+    return state unless current_user.system_admin?
+
+    raw_text = AiMaterials::TranscriptRevisions.raw_text(job, sentence)
+    raw_text ? state.merge(raw_text: raw_text) : state
   end
 
   def set_active_drive_item
