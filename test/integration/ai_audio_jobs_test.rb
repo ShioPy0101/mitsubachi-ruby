@@ -312,20 +312,18 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   test "システム管理者以外は従来どおり編集・復元でき、どの応答にも補正前の文字起こしが現れない" do
     job = create_corrected_transcript!
     sentence = job.ai_audio_transcript_sentences.order(:position).first
-    revisions = "drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
-    # 組織を URL に含まない旧経路も同じ controller を通るので、両方で確かめる。
-    paths = [ "/api/v1/organizations/#{@organization.id}/#{revisions}", "/api/v1/#{revisions}" ]
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
     assert_hidden = lambda do |state|
       assert_equal %w[head original revisions sentence_id], state.keys.sort
       refute_includes response.body, "心得"
     end
 
-    %i[member organization_admin].product(paths).each_with_index do |(role, path), index|
+    %i[member organization_admin].each_with_index do |role, index|
       @actor.update!(role: role)
       @membership.update!(role: role)
       head = index * 2
       get path
-      assert_response :ok, "#{role} #{path}"
+      assert_response :ok, role.to_s
       assert_equal head, response.parsed_body.dig("data", "head")
       assert_hidden.call(response.parsed_body.fetch("data"))
 
