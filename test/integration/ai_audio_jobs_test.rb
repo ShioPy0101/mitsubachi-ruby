@@ -255,6 +255,60 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal 4, AiAudioTranscriptRevision.count
   end
 
+  test "補正前の文字起こしは対象の文章区間の語だけを順につなぎ、語が無ければ返さない" do
+    job = create_corrected_transcript!
+    first, second = job.ai_audio_transcript_sentences.order(:position).to_a
+    assert_equal [ "次は新得です。", "Next stopです。" ], [ first.text, second.text ]
+    assert_equal "次は心得です。", AiMaterials::TranscriptRevisions.raw_text(job, first)
+    assert_equal "Next stopです。", AiMaterials::TranscriptRevisions.raw_text(job, second)
+
+    AiAudioTranscriptWord.where(ai_audio_job_id: job.id, sentence_position: first.position).update_all(text: " ")
+    assert_nil AiMaterials::TranscriptRevisions.raw_text(job, first)
+    AiAudioTranscriptWord.where(ai_audio_job_id: job.id).update_all(sentence_position: nil)
+    assert_nil AiMaterials::TranscriptRevisions.raw_text(job, second)
+  end
+
+  test "補正前の文字起こしはシステム管理者の編集履歴にだけ含め、編集・復元の対象にしない" do
+    job = create_corrected_transcript!
+    sentence = job.ai_audio_transcript_sentences.order(:position).first
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
+
+    # 組織の管理者にも、取得・保存・競合のどの応答でも返さない。
+    @membership.update!(role: :organization_admin)
+    get path
+    assert_response :ok
+    refute response.parsed_body.fetch("data").key?("raw_text")
+    post path, params: { text: "次は新得に停まります。", base_revision: 0 }, as: :json
+    assert_response :created
+    refute response.parsed_body.fetch("data").key?("raw_text")
+    post path, params: { text: "上書き", base_revision: 0 }, as: :json
+    assert_response :conflict
+    refute response.parsed_body.dig("error", "details", "current").key?("raw_text")
+
+    @actor.update!(role: :system_admin)
+    get path
+    assert_response :ok
+    data = response.parsed_body.fetch("data")
+    assert_equal "次は心得です。", data["raw_text"]
+    assert_equal "次は新得です。", data.dig("original", "text")
+    assert_equal [ 1 ], data["revisions"].pluck("number")
+    post path, params: { text: "上書き", base_revision: 0 }, as: :json
+    assert_response :conflict
+    assert_equal "次は心得です。", response.parsed_body.dig("error", "details", "current", "raw_text")
+
+    # リビジョン 0 は AI の初期出力（補正後）のままで、生出力には戻らない。
+    post path, params: { restore_revision: 0, base_revision: 1 }, as: :json
+    assert_response :created
+    data = response.parsed_body.fetch("data")
+    assert_equal [ "次は新得です。", 0 ], data["revisions"].last.values_at("text", "restored_from")
+    assert_equal "次は心得です。", data["raw_text"]
+
+    AiAudioTranscriptWord.where(ai_audio_job_id: job.id, sentence_position: sentence.position).update_all(text: "")
+    get path
+    assert_response :ok
+    refute response.parsed_body.fetch("data").key?("raw_text")
+  end
+
   test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
     segment = create_analysis_segment!
     job = segment.ai_audio_job
@@ -2622,6 +2676,23 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     internal.post("/internal/ai/v1/audio_jobs/#{lease[:id]}/#{action}", body)
     AiAudioSegment.joins(:ai_audio_job).where(ai_audio_job_id: lease[:id]).find_each { |segment| @saved_paths << segment.drive_item.absolute_storage_path }
     internal.last_response
+  end
+
+  # 「心得」を「新得」に補正した文と、補正の無い文を持つ文字起こし。
+  def create_corrected_transcript!
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    job.source.update!(file_hash: "a" * 64)
+    job.update!(processing_options: { "naming_only" => true }, source_sha256: "a" * 64, source_duration_ms: 10_000)
+    segment.update!(drive_item: job.source, start_ms: 0, end_ms: 10_000)
+    texts = [ "次は", "心得", "です。", "Next", " stop", "です。" ]
+    analysis = segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "succeeded",
+      transcription: "次は心得です。Next stopです。",
+      transcription_segments: texts.each_with_index.map { |text, index| { "start" => index, "end" => index + 0.5, "text" => text } })
+    store_words!(analysis)
+    AiMaterials::TranscriptCorrections.correct!(analysis, "次は新得です。Next stopです。")
+    AiMaterials::TranscriptSentences.rebuild!(job)
+    job
   end
 
   def create_analysis_segment!
