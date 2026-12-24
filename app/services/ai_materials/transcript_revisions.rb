@@ -76,7 +76,8 @@ module AiMaterials
         indexes = words.each_index.select { |index| words[index].sentence_position == sentence.position }
         next if indexes.empty?
 
-        base, revised = segment.ai_audio_analysis&.values_at(:transcription, :text_model_transcription)
+        analysis = segment.ai_audio_analysis
+        base, revised = analysis&.transcription, analysis&.text_model_transcription
         offsets = TranscriptCorrections.text_offsets(base, words) if base.present? && revised.present?
         return unless offsets
 
