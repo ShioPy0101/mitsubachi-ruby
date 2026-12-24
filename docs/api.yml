@@ -2633,55 +2633,6 @@ paths:
             Without view=materials, returns the existing timed span page.
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-  /api/v1/drive_items/{id}/audio_transcripts/{job_id}/sentences/{sentence_id}/revisions:
-    parameters:
-      - { name: id, in: path, required: true, schema: { type: integer } }
-      - { name: job_id, in: path, required: true, schema: { type: integer } }
-      - { name: sentence_id, in: path, required: true, schema: { type: integer } }
-    get:
-      operationId: readAudioTranscriptRevisions
-      summary: Read a transcript sentence's edit history.
-      responses:
-        "200":
-          description: The AI's initial output (revision 0) and the append-only revisions.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data: { $ref: "#/components/schemas/AudioTranscriptRevisionState" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-    post:
-      operationId: createAudioTranscriptRevision
-      summary: Edit a transcript sentence, or restore an earlier revision, as a new revision.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [base_revision]
-              description: Send either text or restore_revision. The raw model output cannot be restored.
-              properties:
-                base_revision: { type: integer, minimum: 0 }
-                text: { type: string, maxLength: 10000 }
-                restore_revision: { type: integer, minimum: 0, description: 0 is the AI's initial output. }
-      responses:
-        "201":
-          description: The updated edit history.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data: { $ref: "#/components/schemas/AudioTranscriptRevisionState" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: base_revision is not the latest. error.details.current holds the current AudioTranscriptRevisionState. }
-        "422": { description: Invalid input. }
   /api/v1/organizations/{organization_id}/drive_items/{id}/audio_transcripts/{job_id}/sentences/{sentence_id}/revisions:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
