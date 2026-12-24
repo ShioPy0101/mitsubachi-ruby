@@ -620,7 +620,8 @@ module AiMaterials
       words = TranscriptWords.display_words(analysis.ai_audio_segment).to_a
       model = required.filter_map { |batch| batch.results&.fetch("model", nil) }.uniq.join(",").presence
       analysis.update!(transcription_state: "succeeded", transcription: TranscriptWords.text(words), transcription_model: model,
-        language: words.filter_map(&:language).first, transcription_segments: nil, transcribed_at: Time.current, error_code: nil)
+        language: words.filter_map(&:language).first, transcription_segments: nil,
+        text_model_transcription: nil, transcribed_at: Time.current, error_code: nil)
       analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
         .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all({ state: "consumed", model: model }.compact)
       SegmentAnalyses.new.enqueue_requested_summary!(analysis)

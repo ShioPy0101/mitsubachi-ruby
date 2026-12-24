@@ -121,6 +121,8 @@ module AiMaterials
         else
           validate_summary!(result, usage)
         end
+        # 個別の補正は1回の推論で終わり、文章生成モデルだけの結果を別に持たない。文字起こしのやり直しでも古い結果を残さない。
+        fields[:text_model_transcription] = nil
         renamed = operation == "summary" && SegmentFilename.apply(item, analysis.ai_audio_segment, fields[:summary][:filename_title])
         analysis.update!(fields.merge(analysis.state_column(operation) => "succeeded", error_code: nil, retained_response: nil,
           lease_token: nil, lease_expires_at: nil, (operation == "summary" ? :summarized_at : :transcribed_at) => Time.current))

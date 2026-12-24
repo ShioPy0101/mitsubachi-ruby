@@ -667,13 +667,15 @@ class Api::V1::DriveItemsController < ApplicationController
     [ job, job.ai_audio_transcript_sentences.find(params[:sentence_id]) ]
   end
 
-  # 補正前の文字起こしは system_admin にだけ返す。組織の管理者を含む他の利用者には、項目があることも示さない。
+  # 補正前の文字起こしと、文章生成モデルの補正結果は system_admin にだけ返す。組織の管理者を含む他の利用者には、項目があることも示さない。
   # 画面は保存・競合の応答で編集履歴を置き換えるので、取得だけでなくどの応答にも同じ形で含める。
   def transcript_revision_json(state, job, sentence)
     return state unless current_user.system_admin?
 
-    raw_text = AiMaterials::TranscriptRevisions.raw_text(job, sentence)
-    raw_text ? state.merge(raw_text: raw_text) : state
+    state.merge({
+      text_model_text: AiMaterials::TranscriptRevisions.text_model_text(job, sentence),
+      raw_text: AiMaterials::TranscriptRevisions.raw_text(job, sentence)
+    }.compact)
   end
 
   def set_active_drive_item
