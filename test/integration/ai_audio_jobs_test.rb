@@ -309,6 +309,73 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     refute response.parsed_body.fetch("data").key?("raw_text")
   end
 
+  test "システム管理者以外は従来どおり編集・復元でき、どの応答にも補正前の文字起こしが現れない" do
+    job = create_corrected_transcript!
+    sentence = job.ai_audio_transcript_sentences.order(:position).first
+    revisions = "drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
+    # 組織を URL に含まない旧経路も同じ controller を通るので、両方で確かめる。
+    paths = [ "/api/v1/organizations/#{@organization.id}/#{revisions}", "/api/v1/#{revisions}" ]
+    assert_hidden = lambda do |state|
+      assert_equal %w[head original revisions sentence_id], state.keys.sort
+      refute_includes response.body, "心得"
+    end
+
+    %i[member organization_admin].product(paths).each_with_index do |(role, path), index|
+      @actor.update!(role: role)
+      @membership.update!(role: role)
+      head = index * 2
+      get path
+      assert_response :ok, "#{role} #{path}"
+      assert_equal head, response.parsed_body.dig("data", "head")
+      assert_hidden.call(response.parsed_body.fetch("data"))
+
+      post path, params: { text: "修正#{index}", base_revision: head }, as: :json
+      assert_response :created
+      assert_equal "修正#{index}", response.parsed_body.dig("data", "revisions").last["text"]
+      assert_hidden.call(response.parsed_body.fetch("data"))
+
+      post path, params: { text: "上書き", base_revision: head }, as: :json
+      assert_response :conflict
+      assert_hidden.call(response.parsed_body.dig("error", "details", "current"))
+
+      post path, params: { restore_revision: 0, base_revision: head + 1 }, as: :json
+      assert_response :created
+      assert_equal [ "次は新得です。", 0 ], response.parsed_body.dig("data", "revisions").last.values_at("text", "restored_from")
+      assert_hidden.call(response.parsed_body.fetch("data"))
+    end
+  end
+
+  test "システム管理者でなくなった利用者・所属を停止した利用者・他組織の利用者・未ログインには補正前の文字起こしを返さない" do
+    job = create_corrected_transcript!
+    sentence = job.ai_audio_transcript_sentences.order(:position).first
+    path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
+
+    @actor.update!(role: :system_admin)
+    get path
+    assert_equal "次は心得です。", response.parsed_body.dig("data", "raw_text")
+    # 同じセッションのまま権限を外しても、次の応答から消える。
+    @actor.update!(role: :member)
+    get path
+    assert_response :ok
+    refute response.parsed_body.fetch("data").key?("raw_text")
+
+    refused = lambda do |status|
+      get path
+      assert_response status
+      refute_includes response.body, "心得"
+      post path, params: { text: "修正", base_revision: 0 }, as: :json
+      assert_response status
+      refute_includes response.body, "心得"
+    end
+    @membership.update!(status: :suspended)
+    refused.call(:not_found)
+    reset!
+    refused.call(:unauthorized)
+    sign_in_with_magic_link(users(:two))
+    refused.call(:not_found)
+    assert_equal 0, AiAudioTranscriptRevision.count
+  end
+
   test "区間のダウンロードを認可し余白と重複を統合して一回だけ取得する" do
     segment = create_analysis_segment!
     job = segment.ai_audio_job
