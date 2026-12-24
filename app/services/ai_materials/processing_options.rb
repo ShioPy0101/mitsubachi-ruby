@@ -49,6 +49,8 @@ module AiMaterials
       raise Invalid if folder_mode == "ai" && scope != "full"
       raise Invalid if naming_only && (routing || (scope == "split" && folder_mode.nil?))
       options = options.merge("folder_mode" => folder_mode) if folder_mode
+      # 固有名詞補正は、クラウド補正まで行う実行の後段としてだけ動く。
+      options = options.except("proper_noun_correction") unless scope == "full"
       if scope == "split"
         raise Invalid unless mode.nil? && model.nil?
         return options.merge("transcription" => "none", "gemini" => false).merge(naming_only ? { "naming_only" => true, "detection" => "silence" } : {})

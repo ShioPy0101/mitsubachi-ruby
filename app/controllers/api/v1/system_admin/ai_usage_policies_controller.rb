@@ -1,7 +1,9 @@
 # AI利用ポリシーの一覧・作成・編集・削除・標準の指定と、組織の所属の変更。
 # 変更はすべて ai_audit_events に残す（ポリシー自体の変更は組織を持たない行）。
 class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::BaseController
-  BOOLEAN_FIELDS = %w[ai_enabled cloud_correction usage_limits_enabled].freeze
+  BOOLEAN_FIELDS = %w[ai_enabled cloud_correction proper_noun_correction usage_limits_enabled].freeze
+  # 作成時に省略できる項目。省略すると無効。
+  OPTIONAL_FIELDS = %w[proper_noun_correction usage_limits_enabled].freeze
   AUDIT_OPERATION = "ai_usage_policy"
 
   class InvalidInput < StandardError; end
@@ -117,7 +119,7 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
       attributes[:name] = body["name"].strip
     end
     BOOLEAN_FIELDS.each do |field|
-      next unless body.key?(field) || (required && field != "usage_limits_enabled")
+      next unless body.key?(field) || (required && OPTIONAL_FIELDS.exclude?(field))
       raise InvalidInput unless [ true, false ].include?(body[field])
 
       attributes[field.to_sym] = body[field]

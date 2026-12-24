@@ -41,6 +41,32 @@ class AiUsagePolicyTest < ActiveSupport::TestCase
     assert_not policy.valid?
   end
 
+  test "proper noun correction is off by default and needs cloud correction" do
+    policy = ai_usage_policies(:browser)
+    assert_not policy.proper_noun_correction
+    assert_not policy.processing_options.key?("proper_noun_correction")
+
+    policy.update!(proper_noun_correction: true)
+    assert_equal true, policy.processing_options["proper_noun_correction"]
+    policy.ai_enabled = false
+    assert_not policy.processing_options.key?("proper_noun_correction")
+    policy.cloud_correction = false
+    assert_not policy.valid?
+    assert_includes policy.error_messages, "固有名詞補正は、クラウド補正・自動命名を使わないときは使えません"
+  end
+
+  test "a run keeps proper noun correction only when it corrects in the cloud" do
+    ai_usage_policies(:browser).update!(proper_noun_correction: true)
+    options = Struct.new(:options).new(ai_usage_policies(:browser).processing_options)
+    run = ->(input) { AiMaterials::ProcessingOptions.for_run(options, input)["proper_noun_correction"] }
+    browser = { "mode" => "standard", "model" => "auto" }
+
+    assert_equal true, run.call(nil)
+    assert_equal true, run.call(browser.merge("scope" => "full"))
+    assert_nil run.call(browser.merge("scope" => "transcription"))
+    assert_nil run.call("scope" => "split")
+  end
+
   test "rejects negative limits" do
     policy = ai_usage_policies(:whisper)
     policy.cloud_audio_daily_ms = -1
