@@ -14,6 +14,9 @@ module AiMaterials
     BYTES_PER_TOKEN = 3
     LANES = %w[queued quota_wait retry_wait processing applying succeeded failed].freeze
     REASONS = %w[capacity window alone].freeze
+    # 駅名の意思決定の保存。録音ごとの別のリクエストで、枠も文章生成モデルと別なので、
+    # まとめて送った文章生成のトークンとリクエスト数には足さない。
+    STATION_STAGE = "station_names".freeze
 
     def initialize(organization_id: nil, submission_id: nil, now: Time.current)
       @organization_id = organization_id.presence&.then { Integer(it) }
@@ -144,6 +147,7 @@ module AiMaterials
       return {} if job_ids.empty?
 
       AiAuditEvent.where(operation: "collection_review", event: "stage_saved", audio_job_id: job_ids)
+        .where("details->>'stage' IS DISTINCT FROM ?", STATION_STAGE)
         .group(:audio_job_id)
         .pluck(:audio_job_id, Arel.sql("sum((details->>'input_tokens')::bigint)::bigint"),
           Arel.sql("sum((details->>'output_tokens')::bigint)::bigint"), Arel.sql("sum((details->>'request_count')::int)::int"))
@@ -160,7 +164,7 @@ module AiMaterials
 
     def request_card(id, events, states)
       dispatched = events.select { it.event == "dispatched" }
-      saved = events.select { it.event == "stage_saved" }
+      saved = events.select { it.event == "stage_saved" && it.details["stage"] != STATION_STAGE }
       first = dispatched.first
       job_ids = dispatched.map(&:audio_job_id).uniq
       primary = saved.find { it.details["request_count"].to_i.positive? }

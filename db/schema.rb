@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_23_000300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_25_000200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -37,6 +37,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000300) do
     t.datetime "summarized_at"
     t.datetime "available_at"
     t.jsonb "retained_response"
+    t.text "text_model_transcription"
     t.index [ "ai_audio_segment_id" ], name: "index_ai_audio_analyses_on_ai_audio_segment_id", unique: true
     t.index [ "summary_state", "id" ], name: "index_ai_audio_analyses_on_summary_state_and_id"
     t.index [ "transcription_state", "id" ], name: "index_ai_audio_analyses_on_transcription_state_and_id"
@@ -312,10 +313,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_23_000300) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.jsonb "audio_split_settings", default: { "noise_db" => -35, "detection" => "silence", "padding_ms" => 150, "bitrate_kbps" => 96, "minimum_silence_ms" => 500 }, null: false
+    t.boolean "proper_noun_correction", default: false, null: false
     t.index [ "default_policy" ], name: "index_ai_usage_policies_single_default", unique: true, where: "default_policy"
     t.index [ "name" ], name: "index_ai_usage_policies_on_name", unique: true
     t.check_constraint "cloud_audio_daily_ms IS NULL OR cloud_audio_daily_ms >= 0", name: "ai_usage_policies_cloud_audio_daily_ms_non_negative"
     t.check_constraint "cloud_audio_monthly_ms IS NULL OR cloud_audio_monthly_ms >= 0", name: "ai_usage_policies_cloud_audio_monthly_ms_non_negative"
+    t.check_constraint "cloud_correction OR NOT proper_noun_correction", name: "ai_usage_policies_proper_nouns_need_correction"
     t.check_constraint "summary_daily_requests IS NULL OR summary_daily_requests >= 0", name: "ai_usage_policies_summary_daily_requests_non_negative"
     t.check_constraint "summary_monthly_requests IS NULL OR summary_monthly_requests >= 0", name: "ai_usage_policies_summary_monthly_requests_non_negative"
     t.check_constraint "transcription_method::text <> 'none'::text OR NOT cloud_correction", name: "ai_usage_policies_correction_needs_transcription"

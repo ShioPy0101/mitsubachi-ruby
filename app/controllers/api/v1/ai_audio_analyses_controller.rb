@@ -17,7 +17,6 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
     end
     records = available_segments.order(:position).includes(:drive_item, :ai_audio_analysis)
     final_texts = AiMaterials::CollectionReview.final_texts(@job.id)
-    final_texts = AiMaterials::CollectionReview.syntax_texts(@job.id) if @job.two_stage_collection? && final_texts.empty?
     render json: { data: records.map { |segment| segment_json(segment, final_texts[segment.id]) }, available: options }
   end
 

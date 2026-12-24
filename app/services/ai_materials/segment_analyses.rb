@@ -91,7 +91,7 @@ module AiMaterials
         analysis.update!(
           transcription_state: "succeeded", transcription_method: "browser",
           transcription: text, transcription_model: model, language: language, transcription_segments: segments, transcribed_at: Time.current,
-          summary_state: "idle", summary: nil, summary_model: nil, error_code: nil,
+          summary_state: "idle", summary: nil, summary_model: nil, text_model_transcription: nil, error_code: nil,
           correction_requested: payload["correct_transcription"] == true
         )
         TranscriptWords.store_material!(analysis)

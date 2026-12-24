@@ -82,6 +82,27 @@ class AiUsagePoliciesApiTest < ActionDispatch::IntegrationTest
     assert_equal settings, policy.reload.audio_split_settings
   end
 
+  test "固有名詞補正は既定で無効で、変更すると所属組織に反映され、監査ログに残る" do
+    sign_in_with_magic_link(@admin)
+    base = { name: "x", ai_enabled: true, transcription_method: "browser", cloud_correction: true }
+    post @path, params: base, as: :json
+    assert_response :created
+    created = response.parsed_body.fetch("data")
+    assert_equal false, created.fetch("proper_noun_correction")
+    organizations(:one).update!(ai_usage_policy_id: created.fetch("id"))
+
+    patch "#{@path}/#{created.fetch("id")}", params: { proper_noun_correction: true, lock_version: created.fetch("lock_version") }, as: :json
+    assert_response :ok
+    assert_equal true, response.parsed_body.dig("data", "proper_noun_correction")
+    assert_equal true, AiMaterials::ProcessingOptions.for(organizations(:one).reload)["proper_noun_correction"]
+    assert_equal [ false, true ], AiAuditEvent.where(event: "policy_updated").last.details.dig("changes", "proper_noun_correction")
+
+    [ base.merge(name: "y", proper_noun_correction: "yes"), base.merge(name: "y", cloud_correction: false, proper_noun_correction: true) ].each do |body|
+      post @path, params: body, as: :json
+      assert_response :unprocessable_content
+    end
+  end
+
   test "所属組織があるポリシーは削除できない" do
     sign_in_with_magic_link(@admin)
     delete "#{@path}/#{ai_usage_policies(:disabled).id}"

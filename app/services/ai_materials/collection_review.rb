@@ -7,13 +7,21 @@ module AiMaterials
 
     TABLE = "ai_audio_collection_reviews"
 
+    # 進捗の表示に使う状態。stage_progress は Go の再開用のチェックポイントで、段階が終わったかだけを読む。
+    # 途中の本文や名前は、確定（succeeded）するまでどこにも返さない。
+    #   text_completed: 文章補正・内容整理が終わった。
+    #   station_names: 駅名などの固有名詞補正の結果。終わるまで nil、行わなければ（対象の駅名がない、ポリシーで無効）skipped。
     def self.status(job_id)
       return unless available?
 
       connection.select_one(<<~SQL, "AI collection status", [ job_id_bind(job_id) ])
         SELECT state, error_code,
           CASE WHEN state = 'waiting' AND error_code = 'quota_waiting' THEN to_jsonb(review)->>'next_attempt_at' END AS resumes_at,
-          jsonb_array_length(COALESCE(NULLIF(to_jsonb(review)->'stage_progress'->'syntax', 'null'::jsonb), '[]'::jsonb)) AS syntax_count
+          COALESCE((to_jsonb(review)->'stage_progress'->'text'->>'complete')::boolean, false) AS text_completed,
+          CASE WHEN jsonb_typeof(to_jsonb(review)->'stage_progress'->'stations') = 'object' THEN
+            CASE WHEN to_jsonb(review)->'stage_progress'->'stations'->>'skipped' IN ('disabled', 'no_station_names', 'no_candidates')
+              THEN 'skipped' ELSE 'completed' END
+          END AS station_names
         FROM ai_audio_collection_reviews AS review WHERE audio_job_id = $1
       SQL
     end
@@ -38,6 +46,16 @@ module AiMaterials
       return {} unless result
 
       JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
+    end
+
+    # 確定した結果が、意思決定モデルの判断を経たものか。経ていなければ、文章生成モデルの結果がそのまま最終結果である。
+    def self.proper_nouns_decided?(job_id)
+      return false unless available?
+
+      connection.select_value(<<~SQL, "AI proper noun decision", [ job_id_bind(job_id) ]) == true
+        SELECT COALESCE((result->>'proper_nouns_decided')::boolean, false) FROM ai_audio_collection_reviews
+        WHERE audio_job_id = $1 AND state = 'succeeded'
+      SQL
     end
 
     def self.document_summary(job_id)
@@ -116,18 +134,6 @@ module AiMaterials
 
     def self.two_stage_available?
       available? && connection.column_exists?(TABLE, :stage_progress)
-    end
-
-    def self.syntax_texts(job_id)
-      return {} unless available?
-
-      raw = connection.select_value(<<~SQL, "AI collection syntax", [ job_id_bind(job_id) ])
-        SELECT (to_jsonb(review)->'stage_progress'->'syntax')::text
-        FROM ai_audio_collection_reviews AS review WHERE audio_job_id = $1
-      SQL
-      return {} if raw.blank?
-
-      (JSON.parse(raw) || []).to_h { |item| [ item.fetch("id"), item["text"] ] }
     end
 
     def self.job_id_bind(job_id)
@@ -390,7 +396,9 @@ module AiMaterials
         summarized_at: Time.current, summary: { summary: summary, formatted_transcription: formatted,
           corrected_transcription: corrected, correction_status: model ? "applied" : "not_applied", filename_title: clean_name(edit["title"]),
           category: edit["category"].is_a?(String) ? edit["category"] : "", keywords: review_terms(edit["keywords"]),
-          entities: review_terms(edit["entities"]) })
+          entities: review_terms(edit["entities"]) },
+        # 駅名の意思決定より前の本文。履歴でだけ使い、確定した本文（summary・語の補正）とは別に残す。
+        text_model_transcription: edit["text_model_text"].is_a?(String) ? edit["text_model_text"].presence : nil)
       usage&.update!({ state: "consumed", model: model }.compact)
       AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: model,
         request_count: usage&.request_count, collection_pipeline: "two_stage")

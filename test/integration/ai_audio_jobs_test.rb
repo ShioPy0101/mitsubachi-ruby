@@ -268,8 +268,35 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_nil AiMaterials::TranscriptRevisions.raw_text(job, second)
   end
 
+  test "文章生成モデルの補正結果は文章区間に当たる部分を返し、残っていない解析では返さない" do
+    job = create_corrected_transcript!
+    first, second = job.ai_audio_transcript_sentences.order(:position).to_a
+    text = ->(sentence) { AiMaterials::TranscriptRevisions.text_model_text(job, sentence) }
+    decide_proper_nouns!(job)
+    assert_nil text.call(first)
+
+    analysis = job.ai_audio_segments.sole.ai_audio_analysis
+    analysis.update!(text_model_transcription: "次は信徳です。Next stationです。")
+    assert_equal "次は信徳です。", text.call(first)
+    assert_equal "Next stationです。", text.call(second)
+    # 変更がなかった場合も、結果として残っていれば返す。
+    analysis.update!(text_model_transcription: analysis.transcription)
+    assert_equal "次は心得です。", text.call(first)
+    # 意思決定モデルを使わなかった録音では、AI の初期出力と同じなので返さない。
+    decide_proper_nouns!(job, decided: false)
+    assert_nil text.call(first)
+    decide_proper_nouns!(job)
+
+    AiAudioTranscriptWord.where(ai_audio_job_id: job.id, position: 1).update_all(sentence_position: nil)
+    assert_nil text.call(first)
+    analysis.update!(text_model_transcription: "")
+    assert_nil text.call(second)
+  end
+
   test "補正前の文字起こしはシステム管理者の編集履歴にだけ含め、編集・復元の対象にしない" do
     job = create_corrected_transcript!
+    job.ai_audio_segments.sole.ai_audio_analysis.update!(text_model_transcription: "次は信徳です。Next stopです。")
+    decide_proper_nouns!(job)
     sentence = job.ai_audio_transcript_sentences.order(:position).first
     path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
 
@@ -278,6 +305,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     get path
     assert_response :ok
     refute response.parsed_body.fetch("data").key?("raw_text")
+    refute response.parsed_body.fetch("data").key?("text_model_text")
     post path, params: { text: "次は新得に停まります。", base_revision: 0 }, as: :json
     assert_response :created
     refute response.parsed_body.fetch("data").key?("raw_text")
@@ -290,11 +318,13 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :ok
     data = response.parsed_body.fetch("data")
     assert_equal "次は心得です。", data["raw_text"]
+    assert_equal "次は信徳です。", data["text_model_text"]
     assert_equal "次は新得です。", data.dig("original", "text")
     assert_equal [ 1 ], data["revisions"].pluck("number")
     post path, params: { text: "上書き", base_revision: 0 }, as: :json
     assert_response :conflict
     assert_equal "次は心得です。", response.parsed_body.dig("error", "details", "current", "raw_text")
+    assert_equal "次は信徳です。", response.parsed_body.dig("error", "details", "current", "text_model_text")
 
     # リビジョン 0 は AI の初期出力（補正後）のままで、生出力には戻らない。
     post path, params: { restore_revision: 0, base_revision: 1 }, as: :json
@@ -311,11 +341,13 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
   test "システム管理者以外は従来どおり編集・復元でき、どの応答にも補正前の文字起こしが現れない" do
     job = create_corrected_transcript!
+    job.ai_audio_segments.sole.ai_audio_analysis.update!(text_model_transcription: "次は信徳です。Next stopです。")
     sentence = job.ai_audio_transcript_sentences.order(:position).first
     path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
     assert_hidden = lambda do |state|
       assert_equal %w[head original revisions sentence_id], state.keys.sort
       refute_includes response.body, "心得"
+      refute_includes response.body, "信徳"
     end
 
     %i[member organization_admin].each_with_index do |role, index|
@@ -1900,7 +1932,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "新得駅から発車します。", response.parsed_body.dig("data", 1, "analysis", "corrected_transcription")
   end
 
-  test "二段階の素材整理は個別補正を呼ばず、保存した構文補正を経て命名を反映する" do
+  test "二段階の素材整理は個別補正を呼ばず、文章生成と固有名詞補正が終わって確定した結果だけを反映する" do
     schema = ENV.fetch("MITSUBACHI_COLLECTION_SCHEMA_SQL") do
       Rails.root.join("../mitsubachi-go/internal/adapters/collectiondb/migrations/0001_collection_reviews.sql")
     end
@@ -1930,12 +1962,31 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     review = AiMaterials::CollectionReview.new
     snapshot = review.input(job.id, token)
     assert_equal "新徳です。", snapshot.fetch(:items).sole.fetch(:raw)
-    revised = { id: segment.id, text: "新得です。" }
-    progress = { syntax: [ revised ] }
-    connection.execute("UPDATE ai_audio_collection_reviews SET stage_progress=#{connection.quote(progress.to_json)}")
-    assert_equal({ segment.id => "新得です。" }, AiMaterials::CollectionReview.syntax_texts(job.id))
-    assert_equal 1, job.status_json.dig(:collection_review, "syntax_count")
+    # 文章生成が終わり、駅名の意思決定を待っている間の途中結果は、段階の状態にだけ使う。
+    names = -> { [ job.output_folder.reload.name, segment.drive_item.reload.filename, analysis.reload.summary, analysis.text_model_transcription ] }
+    before = names.call
+    text = { folder_title: "新徳放送", items: [ { id: segment.id, text: "途中の本文です。", title: "途中" } ], complete: true }
+    save = ->(progress) { connection.execute("UPDATE ai_audio_collection_reviews SET stage_progress=#{connection.quote(progress.to_json)}") }
+    stages = -> { job.status_json.fetch(:collection_review).values_at("text_completed", "station_names") }
+    assert_equal [ false, nil ], stages.call
+    save.call({ text: text.except(:complete) })
+    assert_equal [ false, nil ], stages.call
+    save.call({ text: text })
+    assert_equal [ true, nil ], stages.call
+    get "#{@path}/#{job.id}/analyses"
+    assert_response :ok
+    assert_nil response.parsed_body.dig("data", 0, "analysis", "collection_transcription")
+    refute_includes response.body, "途中"
+    assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
+    assert_equal before, names.call
+    %w[no_station_names disabled].each do |reason|
+      save.call({ text: text, stations: { skipped: reason } })
+      assert_equal [ true, "skipped" ], stages.call
+    end
+    save.call({ text: text, stations: { decisions: [], patches: [] } })
+    assert_equal [ true, "completed" ], stages.call
 
+    revised = { id: segment.id, text: "新得です。", text_model_text: "新徳でございます。" }
     plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内",
       model: "gemini-3.5-flash-lite") ] }
     # A plan made for materials that changed since is stale: refused with 410.
@@ -1957,6 +2008,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "001-到着.mp3", segment.drive_item.reload.filename
     assert_equal "新徳です。", analysis.reload.transcription
     assert_equal "新得です。", analysis.summary.fetch("corrected_transcription")
+    assert_equal "新徳でございます。", analysis.text_model_transcription
     assert_equal "新得です。", analysis.summary.fetch("formatted_transcription")
     assert_equal "到着案内", analysis.summary.fetch("summary")
     assert_equal "consumed", analysis.ai_audio_analysis_usages.sole.state
@@ -2758,6 +2810,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     AiMaterials::TranscriptCorrections.correct!(analysis, "次は新得です。Next stopです。")
     AiMaterials::TranscriptSentences.rebuild!(job)
     job
+  end
+
+  # 確定した全体補正が、意思決定モデルの判断を経たかどうか。
+  def decide_proper_nouns!(job, decided: true)
+    connection = ApplicationRecord.connection
+    unless connection.data_source_exists?("ai_audio_collection_reviews")
+      connection.execute("CREATE TABLE ai_audio_collection_reviews (audio_job_id bigint PRIMARY KEY, state text, error_code text, result jsonb)")
+    end
+    result = { items: [], **(decided ? { proper_nouns_decided: true } : {}) }
+    connection.execute(<<~SQL)
+      INSERT INTO ai_audio_collection_reviews (audio_job_id, state, result) VALUES (#{job.id}, 'succeeded', #{connection.quote(result.to_json)})
+      ON CONFLICT (audio_job_id) DO UPDATE SET result = EXCLUDED.result
+    SQL
   end
 
   def create_analysis_segment!
