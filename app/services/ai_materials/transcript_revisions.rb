@@ -67,8 +67,12 @@ module AiMaterials
     # 文章生成モデルの補正結果（駅名の意思決定より前）のうち、この文章区間に当たる部分。結果は素材の区間ごとに
     # 残っているので、元の文字起こしと対応づけて切り出す。raw_text と同じく閲覧だけに使い、判断は呼び出し側で行う。
     #
+    # 意思決定モデルを使わなかった録音では、これがそのまま AI の初期出力なので、同じ本文を二重に見せない。
+    #
     # @return [String, nil] 残っていない区間（この列ができる前の解析など）を含むとき、または空のときは nil
     def text_model_text(job, sentence)
+      return unless CollectionReview.proper_nouns_decided?(job.id)
+
       found = 0
       texts = job.ai_audio_segments.where(start_ms: ..sentence.end_ms, end_ms: sentence.start_ms..).order(:position)
         .includes(:ai_audio_analysis).filter_map do |segment|

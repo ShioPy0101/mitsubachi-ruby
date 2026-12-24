@@ -10,7 +10,7 @@ module AiMaterials
     # 進捗の表示に使う状態。stage_progress は Go の再開用のチェックポイントで、段階が終わったかだけを読む。
     # 途中の本文や名前は、確定（succeeded）するまでどこにも返さない。
     #   text_completed: 文章補正・内容整理が終わった。
-    #   station_names: 駅名などの固有名詞補正の結果。終わるまで nil、対象の駅名がなければ skipped。
+    #   station_names: 駅名などの固有名詞補正の結果。終わるまで nil、行わなければ（対象の駅名がない、ポリシーで無効）skipped。
     def self.status(job_id)
       return unless available?
 
@@ -19,7 +19,7 @@ module AiMaterials
           CASE WHEN state = 'waiting' AND error_code = 'quota_waiting' THEN to_jsonb(review)->>'next_attempt_at' END AS resumes_at,
           COALESCE((to_jsonb(review)->'stage_progress'->'text'->>'complete')::boolean, false) AS text_completed,
           CASE WHEN jsonb_typeof(to_jsonb(review)->'stage_progress'->'stations') = 'object' THEN
-            CASE WHEN to_jsonb(review)->'stage_progress'->'stations'->>'skipped' IN ('no_station_names', 'no_candidates')
+            CASE WHEN to_jsonb(review)->'stage_progress'->'stations'->>'skipped' IN ('disabled', 'no_station_names', 'no_candidates')
               THEN 'skipped' ELSE 'completed' END
           END AS station_names
         FROM ai_audio_collection_reviews AS review WHERE audio_job_id = $1
@@ -46,6 +46,16 @@ module AiMaterials
       return {} unless result
 
       JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
+    end
+
+    # 確定した結果が、意思決定モデルの判断を経たものか。経ていなければ、文章生成モデルの結果がそのまま最終結果である。
+    def self.proper_nouns_decided?(job_id)
+      return false unless available?
+
+      connection.select_value(<<~SQL, "AI proper noun decision", [ job_id_bind(job_id) ]) == true
+        SELECT COALESCE((result->>'proper_nouns_decided')::boolean, false) FROM ai_audio_collection_reviews
+        WHERE audio_job_id = $1 AND state = 'succeeded'
+      SQL
     end
 
     def self.document_summary(job_id)

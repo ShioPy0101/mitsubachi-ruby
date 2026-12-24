@@ -272,6 +272,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     job = create_corrected_transcript!
     first, second = job.ai_audio_transcript_sentences.order(:position).to_a
     text = ->(sentence) { AiMaterials::TranscriptRevisions.text_model_text(job, sentence) }
+    decide_proper_nouns!(job)
     assert_nil text.call(first)
 
     analysis = job.ai_audio_segments.sole.ai_audio_analysis
@@ -281,6 +282,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     # 変更がなかった場合も、結果として残っていれば返す。
     analysis.update!(text_model_transcription: analysis.transcription)
     assert_equal "次は心得です。", text.call(first)
+    # 意思決定モデルを使わなかった録音では、AI の初期出力と同じなので返さない。
+    decide_proper_nouns!(job, decided: false)
+    assert_nil text.call(first)
+    decide_proper_nouns!(job)
 
     AiAudioTranscriptWord.where(ai_audio_job_id: job.id, position: 1).update_all(sentence_position: nil)
     assert_nil text.call(first)
@@ -291,6 +296,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   test "補正前の文字起こしはシステム管理者の編集履歴にだけ含め、編集・復元の対象にしない" do
     job = create_corrected_transcript!
     job.ai_audio_segments.sole.ai_audio_analysis.update!(text_model_transcription: "次は信徳です。Next stopです。")
+    decide_proper_nouns!(job)
     sentence = job.ai_audio_transcript_sentences.order(:position).first
     path = "/api/v1/organizations/#{@organization.id}/drive_items/#{job.source_id}/audio_transcripts/#{job.id}/sentences/#{sentence.id}/revisions"
 
@@ -1973,8 +1979,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     refute_includes response.body, "途中"
     assert_raises(AiMaterials::CollectionReview::Unavailable) { review.apply(job.id, token) }
     assert_equal before, names.call
-    save.call({ text: text, stations: { skipped: "no_station_names" } })
-    assert_equal [ true, "skipped" ], stages.call
+    %w[no_station_names disabled].each do |reason|
+      save.call({ text: text, stations: { skipped: reason } })
+      assert_equal [ true, "skipped" ], stages.call
+    end
     save.call({ text: text, stations: { decisions: [], patches: [] } })
     assert_equal [ true, "completed" ], stages.call
 
@@ -2802,6 +2810,19 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     AiMaterials::TranscriptCorrections.correct!(analysis, "次は新得です。Next stopです。")
     AiMaterials::TranscriptSentences.rebuild!(job)
     job
+  end
+
+  # 確定した全体補正が、意思決定モデルの判断を経たかどうか。
+  def decide_proper_nouns!(job, decided: true)
+    connection = ApplicationRecord.connection
+    unless connection.data_source_exists?("ai_audio_collection_reviews")
+      connection.execute("CREATE TABLE ai_audio_collection_reviews (audio_job_id bigint PRIMARY KEY, state text, error_code text, result jsonb)")
+    end
+    result = { items: [], **(decided ? { proper_nouns_decided: true } : {}) }
+    connection.execute(<<~SQL)
+      INSERT INTO ai_audio_collection_reviews (audio_job_id, state, result) VALUES (#{job.id}, 'succeeded', #{connection.quote(result.to_json)})
+      ON CONFLICT (audio_job_id) DO UPDATE SET result = EXCLUDED.result
+    SQL
   end
 
   def create_analysis_segment!
