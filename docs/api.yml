@@ -2903,7 +2903,12 @@ paths:
       summary: Read an audio job owned by the current membership.
       responses:
         "200":
-          description: Job state and output directory.
+          description: >-
+            Job state and output directory. collection_review reports the finished
+            stages only: text_completed (correction, summary and naming by the text
+            model) and station_names (null until decided, completed, or skipped when
+            the recording has no station names to check). Unfinished text and names
+            are never returned; files and folders change when its state is succeeded.
         "404":
           $ref: "#/components/responses/NotFound"
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{ai_audio_job_id}/analyses:
@@ -2915,7 +2920,10 @@ paths:
       summary: Read owned split audio results, available methods, and usage.
       responses:
         "200":
-          description: Segments with persisted analysis and available operations.
+          description: >-
+            Segments with persisted analysis and available operations.
+            collection_transcription is the confirmed result of the collection
+            review, and null until the review has succeeded.
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -4097,6 +4105,12 @@ components:
       properties:
         sentence_id: { type: integer }
         head: { type: integer, minimum: 0 }
+        text_model_text:
+          type: string
+          description: >-
+            The transcript as the text model corrected it, before station names
+            were decided, for viewing only. Present only for a system_admin, and
+            omitted when it was not kept (analyses from before it was stored).
         raw_text:
           type: string
           description: >-
