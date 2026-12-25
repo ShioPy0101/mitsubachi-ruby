@@ -15,7 +15,12 @@ module Auth
     end
 
     VerificationResult = Data.define(:user, :organization_invite, :purpose)
-    RequestResult = Data.define(:email, :token, :user, :organization, :organizations, :organization_invite, :authentication)
+    RequestResult = Data.define(:email, :token, :user, :organization, :organizations, :organization_invite, :authentication) do
+      # 登録の案内に載せる参加先。テナントを作る招待では、まだ組織が無い。
+      def destination_name
+        organization_invite&.destination_name
+      end
+    end
 
     def self.normalize_email(email)
       email.to_s.strip.downcase
@@ -96,7 +101,7 @@ module Auth
         token: raw_token,
         user: stand_by_user,
         organization: invite.organization,
-        organizations: [ invite.organization ],
+        organizations: [ invite.organization ].compact,
         organization_invite: invite,
         authentication:
       )
@@ -180,7 +185,11 @@ module Auth
         invite.lock!
         invite.reload
         validate_invite_for_verification!(invite, user, now)
-        create_membership_from_invite!(invite, user, now)
+        if invite.tenant_creation?
+          create_tenant_from_invite!(invite, user, now)
+        else
+          create_membership_from_invite!(invite, user, now)
+        end
         invite.update!(used_at: now, used_by_user: user, stand_by_at: nil, stand_by_user: nil)
         mark_authentication_used!(authentication, now)
         verified_user = user
@@ -212,7 +221,7 @@ module Auth
     def validate_user_for_registration!(user, invite)
       return if user.nil?
       raise Failure.new("このユーザーは停止されています", :unauthorized) if user.suspended?
-      raise Failure.new("このメールアドレスはすでにこのorganizationへ参加しています", :conflict) if user.organization_memberships.active.exists?(organization: invite.organization)
+      raise Failure.new("このメールアドレスはすでにこのorganizationへ参加しています", :conflict) if !invite.tenant_creation? && user.organization_memberships.active.exists?(organization: invite.organization)
       raise Failure.new("このメールアドレスは現在検証中です", :conflict) if active_stand_by_invite_for(user).present?
     end
 
@@ -224,7 +233,8 @@ module Auth
     end
 
     def validate_display_name_for_registration!(display_name, invite, existing_user)
-      return if display_name.blank?
+      # 新しいテナントには、名前が重なる利用者がまだいない。
+      return if display_name.blank? || invite.tenant_creation?
 
       scope = invite.organization.users.where(display_name: display_name)
       scope = scope.where.not(id: existing_user.id) if existing_user.present?
@@ -284,6 +294,12 @@ module Auth
       )
     rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
       raise Failure.new("このメールアドレスはすでにこのorganizationへ参加しています", :conflict)
+    end
+
+    def create_tenant_from_invite!(invite, user, now)
+      OrganizationReservations::Fulfillment.call(invite: invite, user: user, now: now)
+    rescue OrganizationReservations::Fulfillment::Unavailable
+      raise Failure.new("この招待コードではテナントを作成できません", :conflict, code: :reservation_closed)
     end
 
     def expire_active_login_authentications!(email, now)

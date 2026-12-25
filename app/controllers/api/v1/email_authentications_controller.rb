@@ -87,16 +87,18 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
       email: result.email,
       organization: result.organization,
       organizations: result.organizations,
-      authentication: result.authentication
+      authentication: result.authentication,
+      organization_name: result.destination_name
     )
   end
 
   def render_verified_user(result)
     create_authenticated_session!(result.user)
+    record_tenant_created!(result.organization_invite, result.user) if result.organization_invite&.tenant_creation?
     record_operation!(
       operation_type: result.purpose == "login" ? "auth.login_succeeded" : "auth.registration_verified",
       actor_user: result.user,
-      organization: result.organization_invite&.organization || login_organization_for(result.user),
+      organization: result.organization_invite&.destination_organization || login_organization_for(result.user),
       target: result.user
     )
 
@@ -108,6 +110,12 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
         display_name: result.user.display_name
       }
     }, status: :ok
+  end
+
+  def record_tenant_created!(invite, user)
+    organization = invite.destination_organization
+    record_operation!(operation_type: "organization.created", actor_user: user, organization: organization, target: organization,
+      changes: { name: [ nil, organization.name ] }, metadata: { organization_reservation_id: invite.organization_reservation_id })
   end
 
   def render_error(error)
