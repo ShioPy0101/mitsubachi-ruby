@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_000500) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -509,7 +509,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000500) do
     t.string "email"
     t.datetime "expires_at", null: false
     t.bigint "invited_by_user_id"
-    t.bigint "organization_id", null: false
+    t.bigint "organization_id"
+    t.bigint "organization_reservation_id"
     t.datetime "revoked_at"
     t.integer "role", default: 0, null: false
     t.datetime "stand_by_at"
@@ -521,9 +522,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000500) do
     t.index [ "code" ], name: "index_organization_invites_on_code", unique: true
     t.index [ "invited_by_user_id" ], name: "index_organization_invites_on_invited_by_user_id"
     t.index [ "organization_id" ], name: "index_organization_invites_on_organization_id"
+    t.index [ "organization_reservation_id" ], name: "index_active_organization_invites_on_reservation", unique: true, where: "((used_at IS NULL) AND (revoked_at IS NULL))"
+    t.index [ "organization_reservation_id" ], name: "index_organization_invites_on_reservation"
     t.index [ "revoked_at" ], name: "index_organization_invites_on_revoked_at"
     t.index [ "stand_by_user_id" ], name: "index_organization_invites_on_stand_by_user_id"
     t.index [ "used_by_user_id" ], name: "index_organization_invites_on_used_by_user_id"
+    t.check_constraint "num_nonnulls(organization_id, organization_reservation_id) = 1", name: "organization_invites_single_destination"
   end
 
   create_table "organization_memberships", force: :cascade do |t|
@@ -537,6 +541,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000500) do
     t.index [ "organization_id", "user_id" ], name: "index_organization_memberships_on_organization_id_and_user_id", unique: true
     t.index [ "organization_id" ], name: "index_organization_memberships_on_organization_id"
     t.index [ "user_id" ], name: "index_organization_memberships_on_user_id"
+  end
+
+  create_table "organization_reservations", force: :cascade do |t|
+    t.string "admin_name", null: false
+    t.string "organization_name"
+    t.boolean "audio_only_uploads", default: false, null: false
+    t.bigint "ai_usage_policy_id", null: false
+    t.bigint "created_by_user_id", null: false
+    t.bigint "organization_id"
+    t.datetime "completed_at"
+    t.datetime "cancelled_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_usage_policy_id" ], name: "index_organization_reservations_on_ai_usage_policy_id"
+    t.index [ "created_by_user_id" ], name: "index_organization_reservations_on_created_by_user_id"
+    t.index [ "organization_id" ], name: "index_organization_reservations_on_organization_id", unique: true
+    t.check_constraint "(organization_id IS NULL) = (completed_at IS NULL)", name: "organization_reservations_completion"
+    t.check_constraint "completed_at IS NULL OR cancelled_at IS NULL", name: "organization_reservations_single_outcome"
   end
 
   create_table "organizations", force: :cascade do |t|
@@ -738,12 +760,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000500) do
   add_foreign_key "operation_logs", "external_shares", column: "actor_external_share_id", on_delete: :nullify
   add_foreign_key "operation_logs", "organizations"
   add_foreign_key "operation_logs", "users", column: "actor_user_id"
+  add_foreign_key "organization_invites", "organization_reservations"
   add_foreign_key "organization_invites", "organizations"
   add_foreign_key "organization_invites", "users", column: "invited_by_user_id"
   add_foreign_key "organization_invites", "users", column: "stand_by_user_id"
   add_foreign_key "organization_invites", "users", column: "used_by_user_id"
   add_foreign_key "organization_memberships", "organizations"
   add_foreign_key "organization_memberships", "users"
+  add_foreign_key "organization_reservations", "ai_usage_policies", on_delete: :restrict
+  add_foreign_key "organization_reservations", "organizations"
+  add_foreign_key "organization_reservations", "users", column: "created_by_user_id"
   add_foreign_key "organizations", "ai_usage_policies", on_delete: :restrict
   add_foreign_key "system_events", "organizations"
   add_foreign_key "system_events", "users", column: "related_user_id"

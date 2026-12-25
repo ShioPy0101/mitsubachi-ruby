@@ -87,16 +87,19 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
       email: result.email,
       organization: result.organization,
       organizations: result.organizations,
-      authentication: result.authentication
+      authentication: result.authentication,
+      organization_name: result.destination_name,
+      creates_organization: result.creates_organization?
     )
   end
 
   def render_verified_user(result)
     create_authenticated_session!(result.user)
+    record_tenant_created!(result.organization_invite, result.user) if result.organization_invite&.tenant_creation?
     record_operation!(
       operation_type: result.purpose == "login" ? "auth.login_succeeded" : "auth.registration_verified",
       actor_user: result.user,
-      organization: result.organization_invite&.organization || login_organization_for(result.user),
+      organization: result.organization_invite&.destination_organization || login_organization_for(result.user),
       target: result.user
     )
 
@@ -106,8 +109,20 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
         id: result.user.id,
         email: result.user.email,
         display_name: result.user.display_name
-      }
+      },
+      # 複数の組織に所属する利用者でも、作成した組織を選んだ状態で始められるようにする。
+      created_organization: created_organization_json(result.organization_invite)
     }, status: :ok
+  end
+
+  def created_organization_json(invite)
+    invite.destination_organization.slice(:id, :name) if invite&.tenant_creation?
+  end
+
+  def record_tenant_created!(invite, user)
+    organization = invite.destination_organization
+    record_operation!(operation_type: "organization.created", actor_user: user, organization: organization, target: organization,
+      changes: { name: [ nil, organization.name ] }, metadata: { organization_reservation_id: invite.organization_reservation_id })
   end
 
   def render_error(error)

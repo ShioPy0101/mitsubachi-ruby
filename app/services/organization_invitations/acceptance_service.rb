@@ -31,18 +31,27 @@ module OrganizationInvitations
       membership = nil
 
       ActiveRecord::Base.transaction do
-        invite = OrganizationInvite.lock.includes(:organization).find_by(code: token)
+        invite = OrganizationInvite.find_by(code: token)
+        invite&.lock_for_use!
         validate_invite!(invite)
 
-        membership = OrganizationMembership.create!(
-          user: user,
-          organization: invite.organization,
-          role: invite.role,
-          status: :active,
-          joined_at: now
-        )
+        membership = if invite.tenant_creation?
+          OrganizationReservations::Fulfillment.call(invite: invite, user: user, now: now)
+        else
+          OrganizationMembership.create!(
+            user: user,
+            organization: invite.organization,
+            role: invite.role,
+            status: :active,
+            joined_at: now
+          )
+        end
         invite.update!(used_at: now, used_by_user: user, stand_by_at: nil, stand_by_user: nil)
+      rescue OrganizationReservations::Fulfillment::Unavailable
+        raise_failure(:reservation_closed, "この招待コードでは組織を作成できません", :conflict)
       rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+        raise if invite&.tenant_creation?
+
         raise_failure(:already_member, "既にこの組織に所属しています", :conflict)
       end
 
@@ -58,8 +67,10 @@ module OrganizationInvitations
       raise_failure(:invitation_revoked, "招待は取り消されています", :gone) if invite.revoked?
       raise_failure(:invitation_already_accepted, "招待は既に承諾されています", :conflict) if invite.accepted?
       raise_failure(:invitation_expired, "招待リンクの有効期限が切れています", :unauthorized) if invite.expires_at <= now
-      raise_failure(:organization_unavailable, "組織を利用できません", :gone) if invite.organization.nil?
       validate_email!(invite)
+      return if invite.tenant_creation?
+
+      raise_failure(:organization_unavailable, "組織を利用できません", :gone) if invite.organization.nil?
       raise_failure(:already_member, "既にこの組織に所属しています", :conflict) if user.organization_memberships.active.exists?(organization: invite.organization)
     end
 

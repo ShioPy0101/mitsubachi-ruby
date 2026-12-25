@@ -164,6 +164,10 @@ Rails.application.routes.draw do
           post :default, on: :member, action: :make_default
         end
         patch "ai_usage_policies/:id", to: "ai_usage_policies#update"
+        resources :organization_reservations, only: %i[index show create] do
+          post :cancel, on: :member
+          post :invites, on: :member, action: :reissue_invite
+        end
         get "ai_system_settings", to: "ai_system_settings#show"
         patch "ai_system_settings", to: "ai_system_settings#update"
         resources :system_events, only: %i[index show]

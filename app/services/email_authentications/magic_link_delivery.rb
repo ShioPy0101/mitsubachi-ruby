@@ -1,14 +1,16 @@
 module EmailAuthentications
   class MagicLinkDelivery
-    def self.call(email:, organization:, organizations:, authentication:)
-      new(email:, organization:, organizations:, authentication:).call
+    def self.call(email:, organization:, organizations:, authentication:, organization_name: nil, creates_organization: false)
+      new(email:, organization:, organizations:, authentication:, organization_name:, creates_organization:).call
     end
 
-    def initialize(email:, organization:, organizations:, authentication:)
+    def initialize(email:, organization:, organizations:, authentication:, organization_name: nil, creates_organization: false)
       @email = email
       @organization = organization
       @organizations = organizations
       @authentication = authentication
+      @organization_name = organization_name || organization&.name
+      @creates_organization = creates_organization
     end
 
     def call
@@ -22,7 +24,8 @@ module EmailAuthentications
       when "registration"
         EmailAuthenticationMailer.with(
           email: email,
-          organization: organization,
+          organization_name: organization_name,
+          creates_organization: creates_organization,
           authentication: authentication
         ).registration_link.deliver_later
       else
@@ -32,6 +35,6 @@ module EmailAuthentications
 
     private
 
-    attr_reader :email, :organization, :organizations, :authentication
+    attr_reader :email, :organization, :organizations, :authentication, :organization_name, :creates_organization
   end
 end

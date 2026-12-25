@@ -1,5 +1,6 @@
 class Organization < ApplicationRecord
   belongs_to :ai_usage_policy
+  has_one :organization_reservation, dependent: :restrict_with_error
   has_many :ai_audio_submissions, dependent: :restrict_with_error
   has_many :upload_metrics, dependent: :restrict_with_error
     has_many :organization_memberships,

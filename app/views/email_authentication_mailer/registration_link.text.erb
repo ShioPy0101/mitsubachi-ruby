@@ -1,6 +1,6 @@
 Mitsubachiへのアカウント登録のご案内です。
 
-「<%= @organization.name %>」への招待が届いています。
+<%= @creates_organization ? "登録を完了すると、組織「#{@organization_name}」が作成されます。" : "「#{@organization_name}」への招待が届いています。" %>
 以下のリンクを開いて、アカウント登録を完了してください。
 
 <%= @auth_url %>
