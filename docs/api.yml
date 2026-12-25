@@ -3299,8 +3299,9 @@ paths:
         "200":
           description: >-
             data: [{id, drive_item_id, name, position, start_ms, end_ms, state}], meta: {next_after}.
-            start_ms and end_ms are the range in the recording. state is available, trashed (in the trash),
-            or unavailable (permanently deleted or moved to another organization; drive_item_id and name are null).
+            start_ms and end_ms are the range in the recording. state is available (also after a rename or
+            a move within the organization), trashed (in the trash), deleted (permanently), or unavailable (moved to
+            another organization). drive_item_id and name are null for deleted and unavailable.
         "400": { description: Invalid position. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }

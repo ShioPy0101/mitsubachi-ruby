@@ -179,11 +179,15 @@ class AiAudioSubmissionsTest < ActionDispatch::IntegrationTest
     get materials_path(submission, first)
     assert_response :ok
     rows = response.parsed_body.fetch("data")
-    assert_equal %w[available trashed unavailable unavailable], rows.pluck("state")
+    assert_equal %w[available trashed deleted unavailable], rows.pluck("state")
     assert_equal [ kept.id, trashed.id, nil, nil ], rows.pluck("drive_item_id")
     assert_equal [ "発車メロディ.wav", trashed.filename, nil, nil ], rows.pluck("name")
     assert_equal [ 1000, 2000 ], rows.second.values_at("start_ms", "end_ms")
     assert_nil response.parsed_body.dig("meta", "next_after")
+    # 復元すれば、同じ ID のまま再び開ける。
+    trashed.update!(deleted_at: nil)
+    get materials_path(submission, first)
+    assert_equal [ "available", trashed.id ], response.parsed_body.fetch("data").second.values_at("state", "drive_item_id")
     get materials_path(submission, second)
     assert_equal [ other.id ], response.parsed_body.fetch("data").pluck("drive_item_id")
   end

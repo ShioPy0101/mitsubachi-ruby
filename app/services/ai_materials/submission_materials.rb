@@ -36,7 +36,7 @@ module AiMaterials
       rows = self.class.generated.where(ai_audio_job_id: @job.id, position: (after + 1)..).order(:position).limit(PAGE_SIZE + 1).to_a
       segments = rows.first(PAGE_SIZE)
       # 別の組織へ移した素材の名前や所在を返さないよう、区間の drive_item を直接たどらず、組織の中から引き直す。
-      items = @organization.drive_items.file.not_purged.where(id: segments.map(&:drive_item_id)).index_by(&:id)
+      items = @organization.drive_items.file.where(id: segments.map(&:drive_item_id)).index_by(&:id)
       {
         data: segments.map { |segment| material_json(segment, items[segment.drive_item_id]) },
         meta: { next_after: (segments.last.position if rows.size > PAGE_SIZE) }
@@ -45,15 +45,21 @@ module AiMaterials
 
     private
 
-    # state: available（開ける）、trashed（ゴミ箱。復元すると開ける）、unavailable（完全削除、または別の組織へ移動）。
+    # state: available（開ける。改名と組織内の移動を含む）、trashed（ゴミ箱。復元すると開ける）、deleted（完全削除）、
+    # unavailable（この組織に無い。別の組織へ移した）。どの状態も drive_item の ID で判定し、名前や保存先は使わない。
+    # 移動先の組織に閲覧者が所属していても、この組織の API からは移動先を知らせない。
     # 使えない素材も行は返す。黙って省くと、生成した件数と一覧が合わない理由が分からないため。
     def material_json(segment, item)
+      state = material_state(item)
+      # 完全削除した行にも名前は残っているが、消したファイルの情報なので返さない。
+      item = nil if state == "deleted"
       { id: segment.id, drive_item_id: item&.id, name: item&.filename, position: segment.position,
-        start_ms: segment.start_ms, end_ms: segment.end_ms, state: material_state(item) }
+        start_ms: segment.start_ms, end_ms: segment.end_ms, state: state }
     end
 
     def material_state(item)
       return "unavailable" unless item
+      return "deleted" if item.purged_at
 
       item.deleted_at ? "trashed" : "available"
     end

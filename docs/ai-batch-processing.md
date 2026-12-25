@@ -46,7 +46,7 @@ preparing ──> processing ──> completed / completed_with_errors / failed
 履歴から、その処理で生成した素材を元音声ごとに読める（`SubmissionMaterials`、`GET ai_audio_submissions/:submission_id/materials?job_id=`）。
 
 - 正本はジョブと素材を結ぶ `ai_audio_segments`。保存先フォルダの中身やファイル名からは推測しない。改名と移動は、今の名前で追える。
-- 完全削除しても `ai_audio_segments` と `drive_items` の行は残るので、件数は生成した数のまま変わらない。一覧では `available` / `trashed` / `unavailable` を区別する。完全削除した素材と別の組織へ移した素材は、名前とIDを返さず `unavailable` にまとめる。
+- 完全削除しても `ai_audio_segments` と `drive_items` の行は残るので、件数は生成した数のまま変わらない。一覧では `available` / `trashed` / `deleted`（完全削除）/ `unavailable`（別の組織へ移動）を、`drive_items` のIDで区別する。後の2つは名前とIDを返さない。
 - 命名のみの処理は新しいファイルを作らないので0件。
 - 件数と一覧は既存の表から求めるので、移行は無く、過去の履歴にも効く。
 
