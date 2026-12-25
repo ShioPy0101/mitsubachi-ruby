@@ -10,7 +10,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization, if: :organization_path_scope?
   before_action :require_drive_organization!
-  before_action :set_active_drive_item, only: %i[show ai_analysis audio_split_relations audio_transcripts audio_transcript_spans audio_transcript_revisions create_audio_transcript_revision create_audio_export download_audio_export update move destroy]
+  before_action :set_active_drive_item, only: %i[show ai_analysis transcript_matches audio_split_relations audio_transcripts audio_transcript_spans audio_transcript_revisions create_audio_transcript_revision create_audio_export download_audio_export update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
   before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
   around_action :observe_upload_request, only: :create
@@ -44,6 +44,34 @@ class Api::V1::DriveItemsController < ApplicationController
         total_count: total_count
       }
     }
+  end
+
+  # 文字起こしの検索。ファイル名の検索（search）とは権限も返す形も違うので、別のエンドポイントにする。
+  def transcript_search
+    return unless authorize_audio_transcript!
+
+    per_page = params[:per_page].present? ? params[:per_page].to_i.clamp(1, 50) : 20
+    items = drive_item_query.active.file
+    items = items.where(parent_id: params[:parent_id].presence) if (params[:scope].presence || "current") == "current"
+    result = transcript_search_in(items).files(page: transcript_page, per_page: per_page)
+    files = drive_item_query.active.includes(:owner_user, :parent).where(id: result.rows.pluck(:drive_item_id)).index_by(&:id)
+
+    render json: {
+      # 検索の直後にゴミ箱へ移されたファイルは返さない。
+      data: result.rows.filter_map do |row|
+        file = files[row[:drive_item_id]]
+        { file: drive_item_json(file), **row.slice(:match_count, :matches) } if file
+      end,
+      meta: transcript_page_meta(result, per_page)
+    }
+  end
+
+  # 1 つのファイルの一致箇所の続き。transcript_search が返すのは各ファイルの 1 ページ目だけ。
+  def transcript_matches
+    return unless authorize_audio_transcript!
+
+    result = transcript_search_in(drive_item_query.active.file.where(id: @drive_item.id)).matches(page: transcript_page)
+    render json: { data: result.rows, meta: transcript_page_meta(result, AiMaterials::TranscriptSearch::MATCHES_PER_PAGE) }
   end
 
   def check_name
@@ -290,11 +318,17 @@ class Api::V1::DriveItemsController < ApplicationController
       .where(drive_item: @drive_item).order(id: :desc).first
     # 命名のみで改名した元ファイルは、範囲ごとの結果をまとめてファイル全体の結果にする。
     if segment&.ai_audio_job&.naming_only?
-      return render json: { data: AiMaterials::SourceAnalysis.result_json(segment.ai_audio_job) }
+      data = AiMaterials::SourceAnalysis.result_json(segment.ai_audio_job)
+      data&.merge!(sentences: AiMaterials::TranscriptQuery.file_sentences(segment))
+      return render json: { data: data }
     end
 
     text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
-    render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
+    data = segment&.ai_audio_analysis&.result_json(collection_transcription: text)
+    # 補正後の本文（collection_transcription など）は人の編集を含まないので、画面の本文には文章区間を使う。
+    readable = data && data[:transcription_state] == "succeeded" && !data[:transcription_invalid]
+    data[:sentences] = AiMaterials::TranscriptQuery.file_sentences(segment) if readable
+    render json: { data: data }
   end
 
   def audio_transcripts
@@ -656,6 +690,18 @@ class Api::V1::DriveItemsController < ApplicationController
 
     render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
     false
+  end
+
+  def transcript_search_in(items)
+    AiMaterials::TranscriptSearch.new(organization: current_organization, items: items, query: params[:q])
+  end
+
+  def transcript_page
+    params[:page].to_i.clamp(1, 100_000)
+  end
+
+  def transcript_page_meta(result, per_page)
+    { current_page: transcript_page, per_page: per_page, total_pages: result.total_count.fdiv(per_page).ceil, total_count: result.total_count }
   end
 
   def transcript_query

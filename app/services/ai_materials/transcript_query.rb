@@ -2,10 +2,15 @@ module AiMaterials
   class TranscriptQuery
     PAGE_SIZE = 100
 
+    # 文字起こしを表示できる録音。検索（TranscriptSearch）も同じ録音を対象にする。
+    def self.completed_jobs(organization)
+      AiAudioJob.where(organization: organization, state: "completed")
+        .where("processing_options->>'transcription' IS DISTINCT FROM 'none'")
+    end
+
     def initialize(organization:, source:)
       @source = source
-      @jobs = AiAudioJob.where(organization: organization, source_id: source.id, state: "completed")
-        .where("processing_options->>'transcription' IS DISTINCT FROM 'none'")
+      @jobs = self.class.completed_jobs(organization).where(source_id: source.id)
     end
 
     def runs
@@ -96,14 +101,25 @@ module AiMaterials
     def sentences(job)
       TranscriptSentences.rebuild!(job) if !job.ai_audio_transcript_sentences.exists? && job.ai_audio_transcript_words.exists?
       verified = source_verified?(job)
-      # 人が直した本文があれば、それを表示する（AI の本文は TranscriptRevisions に残っている）。
-      edits = TranscriptRevisions.for_sentences(job)
-      job.ai_audio_transcript_sentences.order(:position).map do |sentence|
-        edit = edits[sentence.id]
-        text = edit&.head_number&.positive? ? edit.text_at(edit.head_number) : sentence.text
+      CurrentSentences.for(job).map do |sentence|
         { id: sentence.id, start_ms: sentence.start_ms, end_ms: sentence.end_ms, source_ranges: [ [ sentence.start_ms, sentence.end_ms ] ],
-          text: text, revision: edit&.head_number || 0, precise: sentence.precise,
+          text: sentence.current_text, revision: sentence.current_revision, precise: sentence.precise,
           downloadable: verified && sentence.end_ms <= job.source_duration_ms.to_i }
+      end
+    end
+
+    # ファイルのプレビューに出す文章区間。時刻はファイルの先頭から。分割した素材は元音声の start_ms から
+    # 切り出したファイルなので、その素材に重なる文章だけを start_ms を引いて返す。境目をまたぐ文章は、
+    # 重なるどの素材にも全文を返す（素材ごとに独立して読めるように）。人の編集は元音声と同じものが見える。
+    def self.file_sentences(segment)
+      job = segment.ai_audio_job
+      query = new(organization: job.organization, source: job.source)
+      sentences = query.sentences(job).map { |sentence| sentence.slice(:start_ms, :end_ms, :text, :revision, :precise) }
+      return sentences if job.naming_only?
+
+      sentences.select { |sentence| query.overlaps?(sentence, segment) }.map do |sentence|
+        sentence.merge(start_ms: [ sentence[:start_ms], segment.start_ms ].max - segment.start_ms,
+          end_ms: [ sentence[:end_ms], segment.end_ms ].min - segment.start_ms)
       end
     end
 

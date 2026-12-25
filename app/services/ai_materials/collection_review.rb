@@ -36,6 +36,15 @@ module AiMaterials
         .pluck(:drive_item_id).to_set
     end
 
+    # 全体補正がまだ終わっていない（結果が本文に入っていない）録音を除く。失敗した補正は、
+    # やり直すまで本文が変わらないので除かない。
+    def self.without_unfinished(jobs)
+      return jobs unless available?
+
+      jobs.where("NOT EXISTS (SELECT 1 FROM #{TABLE} AS review WHERE review.audio_job_id = ai_audio_jobs.id " \
+        "AND review.state IN ('waiting', 'running', 'applying'))")
+    end
+
     def self.final_texts(job_id)
       return {} unless job_id && available?
 

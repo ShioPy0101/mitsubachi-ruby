@@ -2683,6 +2683,76 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: base_revision is not the latest. error.details.current holds the current AudioTranscriptRevisionState. }
         "422": { description: Invalid input. }
+  /api/v1/organizations/{organization_id}/drive_items/transcript_search:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: searchOrganizationDriveItemTranscripts
+      tags: [DriveItems]
+      summary: Search the transcripts shown in audio previews, grouped by file.
+      description: >-
+        Case-insensitive partial match on each file's current transcript: the newest completed run, with the
+        latest human edits. Raw AI output, past revisions and runs still being corrected are not searched.
+        A recording and the materials split from it are independent results. Requires an active membership
+        in an organization with AI features enabled. Pages count files.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: scope, in: query, schema: { type: string, enum: [current, organization], default: current } }
+        - $ref: "#/components/parameters/ParentId"
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        "200":
+          description: Matching files in name order, each with its first page of matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [file, match_count, matches]
+                      properties:
+                        file: { $ref: "#/components/schemas/DriveItem" }
+                        match_count: { type: integer, minimum: 1 }
+                        matches:
+                          type: array
+                          description: At most 20. Read the rest from transcript_matches.
+                          items: { $ref: "#/components/schemas/TranscriptMatch" }
+                  meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/drive_items/{id}/transcript_matches:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: listDriveItemTranscriptMatches
+      tags: [DriveItems]
+      summary: List one file's transcript matches in recording order, 20 per page.
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: A page of matches. Page 1 is what transcript_search returns for the file.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/TranscriptMatch" }
+                  meta: { $ref: "#/components/schemas/PaginationMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/organizations/{organization_id}/drive_items/{id}/ai_analysis:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2706,6 +2776,17 @@ paths:
                       corrected_transcription: { type: string, nullable: true }
                       transcription_model: { type: string, nullable: true }
                       summary_model: { type: string, nullable: true }
+                      sentences:
+                        type: array
+                        description: >-
+                          The current transcript with human edits, timed from the start of the file.
+                          Absent while the transcription has no usable result.
+                        items:
+                          allOf:
+                            - $ref: "#/components/schemas/TranscriptMatch"
+                            - type: object
+                              properties:
+                                revision: { type: integer, minimum: 0, description: 0 for the AI output. }
                       transcription_state: { type: string }
                       summary_state: { type: string }
                       transcribed_at: { type: string, format: date-time, nullable: true }
@@ -4230,6 +4311,14 @@ components:
           nullable: true
         name:
           type: string
+    TranscriptMatch:
+      type: object
+      required: [start_ms, end_ms, text, precise]
+      properties:
+        start_ms: { type: integer, minimum: 0, description: Position from the start of the file. }
+        end_ms: { type: integer, minimum: 0 }
+        text: { type: string, description: The whole sentence that contains the match. }
+        precise: { type: boolean, description: False when the position includes an estimate. }
     DriveItem:
       type: object
       properties:
