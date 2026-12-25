@@ -104,6 +104,7 @@ Rails.application.routes.draw do
         resources :drive_items do
           collection do
             get :search
+            get :transcript_search
             get :check_name
             get :trash
             post :bulk_move
@@ -120,6 +121,7 @@ Rails.application.routes.draw do
             get :download
             get :stream
             get :ai_analysis
+            get :transcript_matches
             get :audio_split_relations
             get :audio_transcripts
             get "audio_transcripts/:job_id/spans", action: :audio_transcript_spans
