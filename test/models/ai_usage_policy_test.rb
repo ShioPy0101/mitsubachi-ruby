@@ -67,6 +67,21 @@ class AiUsagePolicyTest < ActiveSupport::TestCase
     assert_nil run.call("scope" => "split")
   end
 
+  test "automatic tagging is off by default and rides on proper noun correction" do
+    policy = ai_usage_policies(:browser)
+    assert_not policy.auto_tagging
+    policy.auto_tagging = true
+    assert_not policy.valid?
+    assert_includes policy.error_messages, "自動タグ付与は、固有名詞補正を使わないときは使えません"
+
+    policy.update!(proper_noun_correction: true)
+    assert_equal true, policy.processing_options["auto_tagging"]
+    options = Struct.new(:options).new(policy.processing_options)
+    browser = { "mode" => "standard", "model" => "auto" }
+    assert_equal true, AiMaterials::ProcessingOptions.for_run(options, browser.merge("scope" => "full"))["auto_tagging"]
+    assert_nil AiMaterials::ProcessingOptions.for_run(options, browser.merge("scope" => "transcription"))["auto_tagging"]
+  end
+
   test "existing entry points stay as they were and batch is opt-in" do
     policy = ai_usage_policies(:browser)
     assert policy.processing_mode_enabled?("drive")

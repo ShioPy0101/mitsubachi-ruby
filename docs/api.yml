@@ -4543,6 +4543,12 @@ components:
           description: >-
             Correct station names with the decision model after cloud correction. Not allowed
             without cloud_correction. A job keeps the setting it was created with.
+        auto_tagging:
+          type: boolean
+          default: false
+          description: >-
+            Tag materials automatically with the decision model request that corrects station names. Not
+            allowed without proper_noun_correction. The organization's tag names are sent to the provider.
         usage_limits_enabled: { type: boolean, description: When false the limits are kept but not enforced. }
         audio_split_settings:
           type: object
