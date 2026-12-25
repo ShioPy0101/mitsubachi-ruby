@@ -68,7 +68,7 @@ class OrganizationReservationsTest < ActionDispatch::IntegrationTest
     accept!(data)
     assert_response :ok
     organization = OrganizationReservation.find(data["id"]).organization
-    assert_equal 5, DriveItems::StorageQuota.new(organization).usage[:limit_bytes]
+    assert_equal 5, DriveItems::StorageQuota.new(organization).usage[:storage_limit_bytes]
     delete "/api/v1/system_admin/ai_usage_policies/#{ai_usage_policies(:gemini).id}"
     assert_response :forbidden
   end
