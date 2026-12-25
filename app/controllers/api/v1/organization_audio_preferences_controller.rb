@@ -9,6 +9,8 @@ class Api::V1::OrganizationAudioPreferencesController < ApplicationController
     render json: { data: {
       enabled: enabled, audio_only_uploads: current_organization.audio_only_uploads?,
       audio_organizing: enabled ? policy.options.slice("detection", "transcription", "gemini") : nil,
+      # 新しい処理を始められる入口。閲覧・編集の可否は enabled で判定する。
+      processing_modes: AiUsagePolicy::PROCESSING_MODES.index_with { |mode| policy.can_start?(mode) },
       # 入力の確認と案内のための値。最終的な判定は各 API が行う。
       limits: enabled ? AiMaterials::Limits.for_client : nil
     } }

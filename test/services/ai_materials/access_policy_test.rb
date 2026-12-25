@@ -35,6 +35,16 @@ module AiMaterials
       assert_not policy(@organization.reload).enabled?
     end
 
+    test "入口を閉じると新しい処理だけを拒み、閲覧と続きの処理は許す" do
+      @ai_policy.update!(drive_processing_enabled: false, batch_processing_enabled: true)
+      current = policy(@organization.reload)
+      assert current.enabled?
+      assert_not current.can_start?("drive")
+      assert current.can_start?("batch")
+      @membership.update!(status: :suspended)
+      assert_not policy(@organization.reload).can_start?("batch")
+    end
+
     test "所属ポリシーの音声分割設定が反映される" do
       browser = ai_usage_policies(:browser)
       browser.update!(audio_split_settings: { "detection" => "browser_vad", "noise_db" => -40 })
