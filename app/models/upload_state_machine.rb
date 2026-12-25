@@ -18,6 +18,7 @@ module UploadStateMachine
     duplicate_name
     invalid_parent
     replace_target_changed
+    storage_limit
   ].freeze
 
   FAILURE_CODES = %i[
@@ -141,7 +142,7 @@ module UploadStateMachine
       },
       commit_blocked: {
         to: :blocked,
-        reasons: %i[duplicate_name invalid_parent replace_target_changed],
+        reasons: %i[duplicate_name invalid_parent replace_target_changed storage_limit],
         compensation: :cleanup_staging,
         artifacts: { staging_file: :discard, drive_item: :absent, final_file: :absent },
         retry: :restart_upload

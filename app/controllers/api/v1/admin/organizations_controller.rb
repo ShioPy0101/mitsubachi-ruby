@@ -77,13 +77,15 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
 
   def organization_json(organization)
     drive_items = organization.drive_items
+    storage = DriveItems::StorageQuota.new(organization).usage
     {
       id: organization.id,
       name: organization.name,
       description: organization.description,
       users_count: organization.organization_memberships.active.count,
       drive_items_count: drive_items.count,
-      storage_bytes: drive_items.not_purged.file.sum(:file_size),
+      storage_bytes: storage.fetch(:storage_used_bytes),
+      **storage.slice(:storage_limit_bytes, :storage_trash_bytes),
       created_at: organization.created_at,
       updated_at: organization.updated_at
     }

@@ -59,6 +59,7 @@ Rails.application.routes.draw do
       end
 
       resources :organizations, only: [] do
+        resource :storage_usage, only: :show, controller: :organization_storage_usages
         resource :upload_policy, only: :show, controller: :organization_upload_policies
         resource :audio_preferences, only: :show, controller: :organization_audio_preferences
         resources :ai_audio_uploads, only: :create
