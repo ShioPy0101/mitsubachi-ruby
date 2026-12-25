@@ -53,6 +53,10 @@ module AiMaterials
         return dispatch_batch(request)
       end
 
+      if request.path_info.start_with?("/internal/ai/v1/transcription_submissions/")
+        return dispatch_submission(request)
+      end
+
       worker = WorkerJobs.new
       if request.path_info == "/internal/ai/v1/audio_jobs/claim"
         return respond(200, data: worker.claim)
@@ -95,11 +99,12 @@ module AiMaterials
       worker = BatchTranscription.new
       return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/transcription_batches/claim"
 
-      bulk = %r{\A/internal/ai/v1/transcription_batches/(lease|permit|report|requests)\z}.match(request.path_info)
+      bulk = %r{\A/internal/ai/v1/transcription_batches/(lease|lease_groups|permit|report|requests)\z}.match(request.path_info)
       if bulk
         body = bulk_body(request)
         data = case bulk[1]
         when "lease" then worker.lease(limit: body["limit"], per_owner: body["per_owner"], order: body.fetch("order", "fair"))
+        when "lease_groups" then worker.lease_groups(limit: body["limit"])
         when "permit" then worker.permit_all(body["batches"])
         when "requests" then worker.record_request(body)
         else worker.report_all(body["reports"])
@@ -122,6 +127,18 @@ module AiMaterials
 
         path[2] == "complete" ? worker.complete(path[1], token, body) : worker.fail(path[1], token, body)
       end
+      respond(200, data: nil)
+    end
+
+    # 一括処理の計画。Go は計画できる submission を1つ読み、要求の組を返す。
+    def dispatch_submission(request)
+      worker = SubmissionPlan.new
+      return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/transcription_submissions/claim"
+
+      path = %r{\A/internal/ai/v1/transcription_submissions/([1-9][0-9]*)/plan\z}.match(request.path_info)
+      return respond(404, error: "not_found") unless path
+
+      worker.save(path[1], bulk_body(request))
       respond(200, data: nil)
     end
 

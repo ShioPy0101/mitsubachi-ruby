@@ -130,6 +130,7 @@ class AiAudioJob < ApplicationRecord
 
     failed = ai_audio_transcription_batches.where(state: "failed").distinct.pluck(:retryable)
     {
+      waiting_for_submission: processing_mode == "batch" && ai_audio_transcription_batches.exists?(state: "queued", dispatch_group: nil),
       analysis_waiting_for_quota: wait&.fetch(:stages)&.include?("transcription") || false,
       transcription_retryable: failed.empty? ? nil : failed.any?,
       quota_wait: wait

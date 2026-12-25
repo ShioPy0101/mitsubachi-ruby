@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_000200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_000300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -255,11 +255,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000200) do
     t.boolean "exclusive", default: false, null: false
     t.bigint "ai_audio_transcription_request_id"
     t.datetime "permitted_at"
+    t.integer "dispatch_group"
     t.index [ "ai_audio_transcription_request_id" ], name: "idx_audio_transcription_batch_request"
     t.index [ "claimed_at" ], name: "idx_audio_transcription_batch_claimed_at"
     t.index [ "ai_audio_job_id", "position" ], name: "idx_audio_transcription_batch_position", unique: true
     t.index [ "state", "available_at" ], name: "idx_audio_transcription_batch_ready"
     t.check_constraint '"position" > 0 AND duration_ms > 0 AND duration_ms < 3600000 AND attempts >= 0 AND quota_wait_ms >= 0', name: "ai_audio_transcription_batch_bounds"
+    t.check_constraint "dispatch_group > 0", name: "ai_audio_transcription_batch_dispatch_group"
     t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'quota_waiting'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_transcription_batch_state"
   end
 

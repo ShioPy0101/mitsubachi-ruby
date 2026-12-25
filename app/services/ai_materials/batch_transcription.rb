@@ -76,6 +76,11 @@ module AiMaterials
       end
     end
 
+    # バッチの範囲が元音声のどこを占めるか。分け方だけが違う計画どうしを比べる。
+    def self.source_ranges(parts)
+      TranscriptWords.merge_ranges(parts.map { |part| part.values_at("source_start_ms", "source_end_ms") })
+    end
+
     def claim
       10.times do
         data = AiAudioTranscriptionBatch.transaction do
@@ -108,6 +113,23 @@ module AiMaterials
         next [] if ids.empty?
 
         locked = ready_batches(now).where(id: ids).lock("FOR UPDATE OF ai_audio_transcription_batches SKIP LOCKED")
+          .includes(:ai_audio_transcription_request, ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
+        lease_all!(ids.filter_map { |id| locked[id] }, now)
+      end
+    end
+
+    # Leases up to limit planned requests of batch submissions: every ready
+    # batch of a request together, so the plan survives a restart of the
+    # worker. The order is as for "fair" above.
+    def lease_groups(limit:)
+      raise InvalidResult unless limit.is_a?(Integer) && limit.between?(1, MAX_LEASE)
+
+      now = Time.current
+      AiAudioTranscriptionBatch.transaction do
+        ids = lease_group_candidates(now, limit)
+        next [] if ids.empty?
+
+        locked = ready_batches(now, planned: true).where(id: ids).lock("FOR UPDATE OF ai_audio_transcription_batches SKIP LOCKED")
           .includes(:ai_audio_transcription_request, ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
         lease_all!(ids.filter_map { |id| locked[id] }, now)
       end
@@ -361,18 +383,8 @@ module AiMaterials
           ORDER BY available_at, id LIMIT $2
         SQL
       else
-        # Only recent turns matter, which keeps the look-up on the index.
         <<~SQL
-          WITH ready AS (#{ready}),
-          served AS (
-            SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
-            FROM ai_audio_transcription_batches AS batch
-            JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
-            WHERE batch.claimed_at > $3
-              AND job.organization_id IN (SELECT organization_id FROM ready)
-            GROUP BY 1, 2
-          ),
-          organizations AS (SELECT organization_id, max(served_at) AS served_at FROM served GROUP BY 1)
+          WITH ready AS (#{ready}), #{served_sql("$3")}
           SELECT ready.id FROM ready
           LEFT JOIN organizations USING (organization_id)
           LEFT JOIN served USING (organization_id, membership_id)
@@ -384,6 +396,49 @@ module AiMaterials
       binds = [ bind("per_owner", per_owner, ActiveModel::Type::Integer.new), bind("limit", limit, ActiveModel::Type::Integer.new) ]
       binds << bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new) unless order == "fifo"
       connection.select_values(sql, "AI transcription lease candidates", binds).map(&:to_i)
+    end
+
+    # Every ready batch of the requests to lease, request by request.
+    def lease_group_candidates(now, limit)
+      ready = ready_batches(now, planned: true).select(
+        "ai_audio_transcription_batches.id, ai_audio_transcription_batches.available_at, ai_audio_transcription_batches.dispatch_group, " \
+        "ai_audio_transcription_batches.ai_audio_job_id AS job_id, ai_audio_transcription_batches.position AS position, " \
+        "ai_audio_jobs.ai_audio_submission_id AS submission_id, " \
+        "ai_audio_jobs.organization_id AS organization_id, ai_audio_jobs.organization_membership_id AS membership_id"
+      ).to_sql
+      sql = <<~SQL
+        WITH ready AS (#{ready}), #{served_sql("$2")},
+        requests AS (
+          SELECT submission_id, dispatch_group,
+            row_number() OVER (ORDER BY max(organizations.served_at) NULLS FIRST, max(served.served_at) NULLS FIRST,
+              min(ready.available_at), submission_id, dispatch_group) AS turn
+          FROM ready
+          LEFT JOIN organizations USING (organization_id)
+          LEFT JOIN served USING (organization_id, membership_id)
+          GROUP BY submission_id, dispatch_group
+          ORDER BY turn LIMIT $1
+        )
+        SELECT ready.id FROM ready JOIN requests USING (submission_id, dispatch_group)
+        ORDER BY requests.turn, ready.job_id, ready.position
+      SQL
+      binds = [ bind("limit", limit, ActiveModel::Type::Integer.new), bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new) ]
+      AiAudioTranscriptionBatch.connection.select_values(sql, "AI transcription request candidates", binds).map(&:to_i)
+    end
+
+    # When each organization and member of ready was last served. Only recent
+    # turns matter, which keeps the look-up on the index.
+    def served_sql(since)
+      <<~SQL
+        served AS (
+          SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
+          FROM ai_audio_transcription_batches AS batch
+          JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
+          WHERE batch.claimed_at > #{since}
+            AND job.organization_id IN (SELECT organization_id FROM ready)
+          GROUP BY 1, 2
+        ),
+        organizations AS (SELECT organization_id, max(served_at) AS served_at FROM served GROUP BY 1)
+      SQL
     end
 
     def bind(name, value, type)
@@ -431,6 +486,7 @@ module AiMaterials
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
           audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts,
+          submission_id: (job.ai_audio_submission_id if batch.dispatch_group), dispatch_group: batch.dispatch_group,
           saved_response: TranscriptionRequests.saved_response(batch) }.compact
       end
     end
@@ -494,23 +550,30 @@ module AiMaterials
     def replace!(batch, replacement, maximum, now, attempts:, **details)
       segments = batch.ai_audio_job.ai_audio_segments.where(id: batch.segment_ids).to_a
       first, *remaining = self.class.plan!(replacement, segments)
-      ranges = ->(parts) { TranscriptWords.merge_ranges(parts.map { |part| part.values_at("source_start_ms", "source_end_ms") }) }
-      raise InvalidResult unless first && ranges.call([ first, *remaining ].flat_map { |plan| plan[:parts] }) == ranges.call(batch.parts)
+      raise InvalidResult unless first && self.class.source_ranges([ first, *remaining ].flat_map { |plan| plan[:parts] }) == self.class.source_ranges(batch.parts)
 
       previous_retry_count = [ batch.attempts - 1, 0 ].max
       batch.update!(**first, state: "queued", available_at: now, lease_token: nil, lease_expires_at: nil,
         attempts: attempts)
       collection = batch.ai_audio_job.ai_audio_transcription_batches
       position = collection.maximum(:position)
+      group = SubmissionPlan.next_group(batch.ai_audio_job.ai_audio_submission) if batch.dispatch_group && remaining.any?
       remaining.each_with_index do |plan, index|
-        collection.create!(**plan, position: position + index + 1, available_at: now)
+        collection.create!(**plan, position: position + index + 1, available_at: now, dispatch_group: group && group + index)
       end
       audit(batch, "repacked", maximum_audio_ms: maximum, retry_count: previous_retry_count, **details)
     end
 
-    def ready_batches(now)
+    # planned: 一括処理の、計画が決まったバッチ。それ以外は従来の時間窓でまとめるバッチで、計画を待っている
+    # 一括処理のバッチはどちらにも含めない（先に送ると、残りの録音とまとめられず要求が増える）。
+    def ready_batches(now, planned: false)
       relation = AiAudioTranscriptionBatch.available(now).joins(:ai_audio_job)
         .where(ai_audio_jobs: { state: "completed", cloud_transcription_provider: "gemini_transcribe" })
+      relation = if planned
+        relation.where.not(dispatch_group: nil)
+      else
+        relation.where(dispatch_group: nil).merge(AiAudioJob.processed_by("drive"))
+      end
       return relation unless BrowserRun.available?
 
       relation.where(<<~SQL)
