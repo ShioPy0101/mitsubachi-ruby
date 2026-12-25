@@ -9,7 +9,22 @@ module AiMaterials
   #   遅れて終わった録音は、その分だけで次の計画になる。
   #
   # 計画は保存するまで何も変えないので、Go が途中で止まっても、次に聞かれたときに同じ状態から作り直せる。
+  #
+  # 計画の保存・要求の組の貸し出し・組み直しは、submission の行のロックで1つずつにする。複数のロックを取るときは
+  # 必ず submission → ジョブ → バッチの順にする（逆に取ると互いに待ち合う）。
   class SubmissionPlan
+    # ジョブの作成は submission の行を外部キーとして参照するだけなので、互いに待たせない強さにする。
+    LOCK = "FOR NO KEY UPDATE"
+
+    def self.lock!(submission)
+      submission.lock!(LOCK)
+    end
+
+    # ほかの Worker が扱っている submission は待たずに除く。ロックできた id を返す。
+    def self.try_lock(ids)
+      AiAudioSubmission.where(id: ids).order(:id).lock("#{LOCK} SKIP LOCKED").map(&:id)
+    end
+
     def claim(now: Time.current)
       submission = ready(now).order(:started_at, :id).first
       return unless submission
@@ -43,8 +58,10 @@ module AiMaterials
       end
     end
 
-    # 送れない大きさと分かって組み直したバッチの、新しい番号。元の組とまとめ直すとまた大きすぎるので、1つずつ送る。
+    # まだ使っていない組の番号。最大値から決めるので、使い終わる（コミットする）まで submission のロックを保つ。
+    # 送れない大きさと分かって組み直したバッチにも使う。元の組とまとめ直すとまた大きすぎるので、1つずつ送る。
     def self.next_group(submission)
+      lock!(submission)
       batches_of(submission).maximum(:dispatch_group).to_i + 1
     end
 
@@ -55,7 +72,7 @@ module AiMaterials
     private
 
     def store!(submission, ids)
-      submission.with_lock do
+      submission.with_lock(LOCK) do
         batches = unplanned(submission).lock.to_a
         raise BatchTranscription::Unavailable unless batches.map(&:id).sort == ids.sort
 
