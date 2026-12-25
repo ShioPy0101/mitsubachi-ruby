@@ -13,6 +13,9 @@ module AiMaterials
       respond(404, error: "not_found")
     rescue WorkerJobs::InvalidLease, WorkerJobs::NotAuthorized, AudioSource::Unsupported, AudioSource::TooLarge, BrowserVad::Invalid
       respond(409, error: "job_unavailable")
+    rescue DriveItems::StorageQuota::Exceeded
+      # ジョブは終了済み。リースが切れたときと同じ応答で、Go に作業をやめさせる。
+      respond(409, error: "storage_limit_exceeded")
     rescue TranscriptExport::Invalid
       respond(404, error: "export_unavailable")
     rescue CollectionReview::SourceChanged

@@ -87,11 +87,20 @@ module AiMaterials
       @naming_only = @options["naming_only"] == true
       raise ProcessingOptions::Invalid if @naming_only && @destination && !@options.key?("folder_mode")
 
+      check_storage! unless @naming_only
       @vad = @input["browser_vad"]
       if (!@vad.nil? && !browser_vad?) || (@vad.nil? && browser_vad? && !@organize)
         raise Rejected.new(:invalid_browser_vad, "組織の発話検出設定と処理結果が一致しません", :unprocessable_content)
       end
       @vad_results = @vad.nil? ? {} : validate_browser_vad!
+    end
+
+    # 素材を1つも保存できない組織では、文字起こしの枠や一括処理の回数を使う前に知らせる。
+    # 生成する素材の大きさは分割するまで分からないので、足りるかは保存のたびに確かめる。
+    def check_storage!
+      DriveItems::StorageQuota.new(@organization).check!(1)
+    rescue DriveItems::StorageQuota::Exceeded => error
+      raise Rejected.new(DriveItems::StorageQuota::CODE, error.message, :unprocessable_content, details: error.details)
     end
 
     def browser_vad?

@@ -160,6 +160,13 @@ class Api::V1::DriveItemsController < ApplicationController
         return
       end
 
+      # 明らかに入らないファイルは書き込む前に拒む。ゴミ箱の同じファイルとの置換は使用量が増えない。
+      begin
+        storage_quota.check!(uploaded_file.size) if replace_trashed_drive_item_id.blank?
+      rescue DriveItems::StorageQuota::Exceeded => error
+        return render_storage_limit(error)
+      end
+
       generated_storage_key = build_storage_key(extension)
       stored_file = nil
 
@@ -216,6 +223,7 @@ class Api::V1::DriveItemsController < ApplicationController
           upload_attempt.transition!(:start_commit)
           lock_active_parent!(parent_id)
           raise DuplicateNameError if duplicate_active_item?(parent_id:, name:, extension:)
+          storage_quota.reserve!(stored_file.byte_size)
 
           @drive_item.storage_key = stored_file.storage_key
           @drive_item.extension = extension
@@ -231,6 +239,9 @@ class Api::V1::DriveItemsController < ApplicationController
         upload_attempt.transition!(:publish_succeeded)
         record_drive_item_event!("drive_item.created", @drive_item)
         render json: drive_item_json(@drive_item), status: :created
+      rescue DriveItems::StorageQuota::Exceeded => error
+        transition_if_allowed(upload_attempt, :commit_blocked, reason: :storage_limit)
+        render_storage_limit(error)
       rescue DuplicateNameError
         transition_if_allowed(upload_attempt, :commit_blocked, reason: :duplicate_name)
         render_name_conflict(name, parent_id:, extension:)
@@ -1081,6 +1092,11 @@ class Api::V1::DriveItemsController < ApplicationController
   def move_drive_item_tree!(drive_item, destination_organization)
     ActiveRecord::Base.transaction do
       descendants = drive_item.directory? ? DriveItems::TreeCollector.new(root: drive_item).call.drop(1) : []
+      # 組織をまたぐ移動は、移動先の使用量を増やす。同じ組織の中の移動では変わらない。
+      if drive_item.organization_id != destination_organization.id
+        bytes = [ drive_item, *descendants ].sum { |item| item.file? && item.purged_at.nil? ? item.file_size.to_i : 0 }
+        DriveItems::StorageQuota.new(destination_organization).reserve!(bytes) if bytes.positive?
+      end
       drive_item.organization = destination_organization
       drive_item.save!
       if descendants.any?
@@ -1094,9 +1110,21 @@ class Api::V1::DriveItemsController < ApplicationController
   rescue ActiveRecord::RecordInvalid => error
     render_validation_failed(error.record)
     false
+  rescue DriveItems::StorageQuota::Exceeded => error
+    render_storage_limit(error)
+    false
   rescue DriveItems::TreeCollector::OrganizationBoundaryError
     render_api_error(:validation_failed, "フォルダ配下に別組織の項目が含まれています", status: :unprocessable_content)
     false
+  end
+
+  def storage_quota
+    @storage_quota ||= DriveItems::StorageQuota.new(current_organization)
+  end
+
+  # 1ファイルの大きさの上限（payload_too_large）と区別する。同じファイルでも、空きができれば保存できる。
+  def render_storage_limit(error)
+    render_api_error(DriveItems::StorageQuota::CODE, error.message, status: :unprocessable_content, details: error.details)
   end
 
   def render_invalid_move(message)
@@ -1221,6 +1249,9 @@ class Api::V1::DriveItemsController < ApplicationController
         lock_active_parent_with_items!(@drive_item.parent_id, [ replace_target ])
         validate_replace_target_state!(replace_target, upload_hash)
         raise DuplicateNameError if duplicate_active_item?(parent_id: @drive_item.parent_id, name: @drive_item.name, extension:)
+        # 置き換えるゴミ箱のファイルは同時に完全削除するので、増える分だけを確かめる。
+        growth = stored_file.byte_size - replace_target.file_size.to_i
+        storage_quota.reserve!(growth) if growth.positive?
         @drive_item.storage_key = stored_file.storage_key
         @drive_item.extension = extension
         @drive_item.file_hash = stored_file.sha256
@@ -1252,6 +1283,9 @@ class Api::V1::DriveItemsController < ApplicationController
       })
       cleanup_replaced_storage!(old_storage_key, replace_target.id)
       render json: drive_item_json(@drive_item), status: :created
+    rescue DriveItems::StorageQuota::Exceeded => error
+      transition_if_allowed(upload_attempt, :commit_blocked, reason: :storage_limit)
+      render_storage_limit(error)
     rescue DuplicateNameError
       transition_if_allowed(upload_attempt, :commit_blocked, reason: :duplicate_name)
       render_name_conflict(@drive_item.name, parent_id: @drive_item.parent_id, extension:)
@@ -1297,6 +1331,7 @@ class Api::V1::DriveItemsController < ApplicationController
       upload_attempt.transition!(:start_commit)
       lock_active_parent!(@drive_item.parent_id)
       raise DuplicateNameError if duplicate_active_item?(parent_id: @drive_item.parent_id, name: @drive_item.name, extension:)
+      storage_quota.reserve!(stored_file.byte_size)
       @drive_item.storage_key = stored_file.storage_key
       @drive_item.extension = extension
       @drive_item.file_hash = stored_file.sha256
@@ -1315,6 +1350,9 @@ class Api::V1::DriveItemsController < ApplicationController
       requested_replace_trashed_drive_item_id: replace_trashed_drive_item_id
     })
     render json: drive_item_json(@drive_item), status: :created
+  rescue DriveItems::StorageQuota::Exceeded => error
+    transition_if_allowed(upload_attempt, :commit_blocked, reason: :storage_limit)
+    render_storage_limit(error)
   rescue DuplicateNameError
     transition_if_allowed(upload_attempt, :commit_blocked, reason: :duplicate_name)
     render_name_conflict(@drive_item.name, parent_id: @drive_item.parent_id, extension:)

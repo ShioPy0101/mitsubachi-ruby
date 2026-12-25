@@ -115,6 +115,8 @@ module AiMaterials
         AudioSource.source_path!(source)
         start = validate_part!(job, offset, intervals)
         folder ||= create_output_folder!(job, source, destination) if intervals.any? && !naming_only && job.processing_options&.fetch("folder_mode", nil) != "none"
+        # 生成した素材もテナントの使用量に数える。素材ごとではなく、受け取った分をまとめて確かめる。
+        DriveItems::StorageQuota.new(job.organization).reserve!(files.sum { |file| file[:tempfile].size }) if intervals.any? && !naming_only
         intervals.zip(naming_only ? [] : files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
           item = naming_only ? source : publish_segment!(job, folder || destination, file, position, published)
           job.ai_audio_segments.create!(drive_item: item, position: position, start_ms: start_ms, end_ms: end_ms,
@@ -123,8 +125,23 @@ module AiMaterials
         yield job, folder
       end
       committed = true
+    rescue DriveItems::StorageQuota::Exceeded => error
+      # 書き込みは取り消されている。容量は再試行だけでは戻らないので、理由を残してここで終える。公開済みの素材は残り、
+      # 空きができた後の再試行で続きから進む。
+      fail_for_storage!(job, token, error)
+      raise
     ensure
       published&.each { |path| FileUtils.rm_f(path) } unless committed
+    end
+
+    def fail_for_storage!(job, token, error)
+      job.with_lock do
+        verify_lease!(job, token)
+        code = DriveItems::StorageQuota::CODE.to_s
+        job.update!(state: "failed", error_code: code, lease_token: nil, lease_expires_at: nil)
+        AiAuditEvent.create!(organization: job.organization, actor_user_id: job.organization_membership.user_id,
+          audio_job_id: job.id, event: "failed", operation: "split", details: { reason: code, **error.details })
+      end
     end
 
     # 音声処理の値はジョブ作成時のスナップショット、長さ・区間数の上限もジョブのスナップショット。
