@@ -32,6 +32,21 @@ module DriveItems
       @organization.drive_items.includes(:owner_user, :parent).where(id: ids)
     end
 
+    # タグの付いたファイル。tag_id はタグそのもの、name は名前の部分一致で、tag_id を優先する。
+    # 1つのファイルに一致するタグが複数あっても重ならないよう、結合せずに副問い合わせで絞る。
+    # どちらも無い、または tag_id が別の組織のタグなら、存在を知らせずに何も返さない。
+    def tagged(scope, tag_id:, name:)
+      tags = @organization.tags.active
+      if tag_id.present?
+        tags = tags.where(id: Integer(tag_id, 10, exception: false))
+      elsif Tag.normalize(name).present?
+        tags = tags.name_matching(name)
+      else
+        return scope.none
+      end
+      scope.file.where(id: @organization.drive_item_tags.visible.where(tag_id: tags.select(:id)).select(:drive_item_id))
+    end
+
     private
 
     def normalized_parent_id(parent_id)
