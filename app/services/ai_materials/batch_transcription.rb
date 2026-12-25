@@ -16,6 +16,20 @@ module AiMaterials
     # Bulk leases are bounded so one call stays short and its row locks brief.
     MAX_LEASE = 100
     LEASE_ORDERS = %w[fair fifo].freeze
+    # When each organization and member of ready was last served, for the
+    # "fair" order ($1: since when). Only recent turns matter, which keeps the
+    # look-up on the index.
+    SERVED_SQL = <<~SQL.freeze
+      served AS (
+        SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
+        FROM ai_audio_transcription_batches AS batch
+        JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
+        WHERE batch.claimed_at > $1
+          AND job.organization_id IN (SELECT organization_id FROM ready)
+        GROUP BY 1, 2
+      ),
+      organizations AS (SELECT organization_id, max(served_at) AS served_at FROM served GROUP BY 1)
+    SQL
 
     class Unavailable < StandardError; end
     class InvalidResult < StandardError; end
@@ -384,17 +398,17 @@ module AiMaterials
         SQL
       else
         <<~SQL
-          WITH ready AS (#{ready}), #{served_sql("$3")}
+          WITH ready AS (#{ready}), #{SERVED_SQL}
           SELECT ready.id FROM ready
           LEFT JOIN organizations USING (organization_id)
           LEFT JOIN served USING (organization_id, membership_id)
-          WHERE ready.owner_rank <= $1
+          WHERE ready.owner_rank <= $2
           ORDER BY organizations.served_at NULLS FIRST, served.served_at NULLS FIRST, ready.available_at, ready.id
-          LIMIT $2
+          LIMIT $3
         SQL
       end
       binds = [ bind("per_owner", per_owner, ActiveModel::Type::Integer.new), bind("limit", limit, ActiveModel::Type::Integer.new) ]
-      binds << bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new) unless order == "fifo"
+      binds.unshift(bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new)) unless order == "fifo"
       connection.select_values(sql, "AI transcription lease candidates", binds).map(&:to_i)
     end
 
@@ -407,7 +421,7 @@ module AiMaterials
         "ai_audio_jobs.organization_id AS organization_id, ai_audio_jobs.organization_membership_id AS membership_id"
       ).to_sql
       sql = <<~SQL
-        WITH ready AS (#{ready}), #{served_sql("$2")},
+        WITH ready AS (#{ready}), #{SERVED_SQL},
         requests AS (
           SELECT submission_id, dispatch_group,
             row_number() OVER (ORDER BY max(organizations.served_at) NULLS FIRST, max(served.served_at) NULLS FIRST,
@@ -416,29 +430,13 @@ module AiMaterials
           LEFT JOIN organizations USING (organization_id)
           LEFT JOIN served USING (organization_id, membership_id)
           GROUP BY submission_id, dispatch_group
-          ORDER BY turn LIMIT $1
+          ORDER BY turn LIMIT $2
         )
         SELECT ready.id FROM ready JOIN requests USING (submission_id, dispatch_group)
         ORDER BY requests.turn, ready.job_id, ready.position
       SQL
-      binds = [ bind("limit", limit, ActiveModel::Type::Integer.new), bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new) ]
+      binds = [ bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new), bind("limit", limit, ActiveModel::Type::Integer.new) ]
       AiAudioTranscriptionBatch.connection.select_values(sql, "AI transcription request candidates", binds).map(&:to_i)
-    end
-
-    # When each organization and member of ready was last served. Only recent
-    # turns matter, which keeps the look-up on the index.
-    def served_sql(since)
-      <<~SQL
-        served AS (
-          SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
-          FROM ai_audio_transcription_batches AS batch
-          JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
-          WHERE batch.claimed_at > #{since}
-            AND job.organization_id IN (SELECT organization_id FROM ready)
-          GROUP BY 1, 2
-        ),
-        organizations AS (SELECT organization_id, max(served_at) AS served_at FROM served GROUP BY 1)
-      SQL
     end
 
     def bind(name, value, type)
