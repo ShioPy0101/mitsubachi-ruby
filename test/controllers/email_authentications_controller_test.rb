@@ -486,6 +486,16 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     assert invite.reload.used_at
   end
 
+  test "registration requests are rate limited by invite" do
+    invite = OrganizationInvite.create!(organization: organizations(:one), code: "limited-invite", expires_at: 1.day.from_now)
+    limit = Api::V1::EmailAuthenticationsController::AUTH_REQUEST_INVITE_LIMIT
+    limit.times { |index| request_registration_token!("limited-#{index}@example.com", invite) }
+    assert_no_difference "EmailAuthentication.count" do
+      post api_v1_auth_create_url, params: { email: "limited-over@example.com", invite_code: invite.code }
+    end
+    assert_response :too_many_requests
+  end
+
   test "login expires previous active login tokens for same email" do
     user = User.create!(
       organization: organizations(:one),
