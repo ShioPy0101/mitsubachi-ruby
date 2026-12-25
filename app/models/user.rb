@@ -32,6 +32,12 @@ class User < ApplicationRecord
 
   scope :active, -> { where(suspended_at: nil) }
   scope :suspended, -> { where.not(suspended_at: nil) }
+  # 招待で登録を申し込んだだけで、メール認証を終えたことが無い利用者。登録の完了は所属と招待の利用者の両方に残るので、
+  # 組織を抜けた利用者は含まない。
+  scope :registration_incomplete, lambda {
+    member.where.not(id: OrganizationMembership.select(:user_id))
+          .where.not(id: OrganizationInvite.where.not(used_by_user_id: nil).select(:used_by_user_id))
+  }
 
   devise :database_authenticatable,
          :registerable,

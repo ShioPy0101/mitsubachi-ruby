@@ -139,6 +139,43 @@ class OrganizationReservationsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "メールアドレスを誤入力しても、同じ招待コードですぐに入力し直して組織を作れる" do
+    data = reserve!(organization_name: nil)
+    code = data.dig("invite", "code")
+    reset!
+    tokens = assert_no_difference -> { Organization.count } do
+      %w[typo-founder@example.com founder@example.com].map do |email|
+        post "/api/v1/auth/create", params: { email: email, invite_code: code, display_name: "丸山" }, as: :json
+        assert_response :ok
+        assert_nil OrganizationInvite.find_by!(code: code).used_at
+        EmailAuthentication.where(email: email).sole.delivery_token
+      end
+    end
+    assert_no_difference -> { Organization.count } do
+      post "/api/v1/auth/registration/verify", params: { token: tokens.first }, as: :json
+      assert_response :unauthorized
+    end
+    assert_difference -> { Organization.count }, 1 do
+      post "/api/v1/auth/registration/verify", params: { token: tokens.last }, as: :json
+      assert_response :ok
+    end
+    reservation = OrganizationReservation.find(data["id"])
+    user = User.find_by!(email: "founder@example.com")
+    assert_equal [ "丸山の組織", user, "completed" ],
+      [ reservation.organization.name, reservation.organization_invites.sole.used_by_user, reservation.status ]
+    assert user.active_membership_for(reservation.organization).organization_admin?
+    assert_empty User.find_by!(email: "typo-founder@example.com").organization_memberships
+  end
+
+  test "招待コードを再発行したら、確認待ちだったメールアドレスでもすぐに申し込める" do
+    data = reserve!
+    Auth::MagicLinks.new.request_registration(email: "founder@example.com", invite_code: data.dig("invite", "code"))
+    post "#{@path}/#{data["id"]}/invites", as: :json
+    assert_response :created
+    code = response.parsed_body.dig("data", "invite", "code")
+    assert Auth::MagicLinks.new.request_registration(email: "founder@example.com", invite_code: code).token
+  end
+
   test "取り消しと再発行で前の招待コードを使えなくする" do
     data = reserve!
     first = data.dig("invite", "code")
