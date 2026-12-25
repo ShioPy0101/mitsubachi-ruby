@@ -16,13 +16,6 @@ tags:
   - name: DriveItems
   - name: Admin
 paths:
-  /api/v1/organization_management/organizations:
-    get:
-      operationId: listManagedOrganizations
-      summary: 管理可能な組織の ID と名称を取得する
-      responses:
-        '200':
-          description: システム管理者は全組織、組織管理者は管理者として有効な所属がある組織
   /api/v1/organization_management/organizations/{organization_id}:
     parameters:
       - $ref: '#/components/parameters/OrganizationId'
