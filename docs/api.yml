@@ -31,7 +31,7 @@ paths:
       summary: 組織管理の対象組織を取得する
       responses:
         '200':
-          description: 組織 ID、名称、説明
+          description: 組織 ID、名称、説明、保存容量（storage.limit_bytes は null なら無制限、storage.used_bytes はゴミ箱を含む使用量）
         '404':
           description: 対象組織を管理できない
     patch:
@@ -4309,6 +4309,7 @@ components:
             summary_daily_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
             summary_monthly_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
             batch_daily_submission_limit: { type: integer, minimum: 0, nullable: true, description: "Batch submissions an organization may start per UTC day. null is unlimited, 0 allows none." }
+        storage_limit_bytes: { type: integer, minimum: 0, nullable: true, description: "Storage each organization of the policy may use, trash included. null is unlimited, 0 allows no files. Applies whether or not AI is enabled." }
         batch_settings:
           type: object
           additionalProperties: false
@@ -4772,6 +4773,8 @@ components:
           type: integer
         storage_bytes:
           type: integer
+          description: Files not purged, trash included. The storage limit is checked against the same sum.
+        storage_limit_bytes: { type: integer, nullable: true, description: The limit of the organization's AI usage policy. null is unlimited. }
         created_at:
           type: string
           format: date-time

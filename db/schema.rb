@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_000300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_000500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -343,6 +343,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000300) do
     t.integer "batch_request_max_audio_ms", default: 3599000, null: false
     t.integer "batch_request_max_recordings", default: 20, null: false
     t.integer "batch_preparation_timeout_ms", default: 3600000, null: false
+    t.bigint "storage_limit_bytes"
     t.index [ "default_policy" ], name: "index_ai_usage_policies_single_default", unique: true, where: "default_policy"
     t.index [ "name" ], name: "index_ai_usage_policies_on_name", unique: true
     t.check_constraint "batch_daily_submission_limit IS NULL OR batch_daily_submission_limit >= 0", name: "ai_usage_policies_batch_daily_submission_limit_non_negative"
@@ -350,6 +351,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000300) do
     t.check_constraint "cloud_audio_daily_ms IS NULL OR cloud_audio_daily_ms >= 0", name: "ai_usage_policies_cloud_audio_daily_ms_non_negative"
     t.check_constraint "cloud_audio_monthly_ms IS NULL OR cloud_audio_monthly_ms >= 0", name: "ai_usage_policies_cloud_audio_monthly_ms_non_negative"
     t.check_constraint "cloud_correction OR NOT proper_noun_correction", name: "ai_usage_policies_proper_nouns_need_correction"
+    t.check_constraint "storage_limit_bytes IS NULL OR storage_limit_bytes >= 0", name: "ai_usage_policies_storage_limit_bytes_non_negative"
     t.check_constraint "summary_daily_requests IS NULL OR summary_daily_requests >= 0", name: "ai_usage_policies_summary_daily_requests_non_negative"
     t.check_constraint "summary_monthly_requests IS NULL OR summary_monthly_requests >= 0", name: "ai_usage_policies_summary_monthly_requests_non_negative"
     t.check_constraint "transcription_method::text <> 'none'::text OR NOT cloud_correction", name: "ai_usage_policies_correction_needs_transcription"
@@ -406,6 +408,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000300) do
     t.string "upload_ip_address"
     t.index [ "deleted_at" ], name: "index_drive_items_on_deleted_at"
     t.index [ "organization_id", "file_hash" ], name: "index_non_purged_drive_items_on_org_and_hash", where: "(purged_at IS NULL)"
+    t.index [ "organization_id", "file_size" ], name: "index_drive_items_on_storage_usage", where: "((purged_at IS NULL) AND (item_type = 0))"
     t.index [ "organization_id", "parent_id", "name", "extension" ], name: "index_active_drive_items_on_org_parent_name_extension", unique: true, where: "((deleted_at IS NULL) AND (purged_at IS NULL))"
     t.index [ "organization_id" ], name: "index_drive_items_on_organization_id"
     t.index [ "owner_user_id" ], name: "index_drive_items_on_owner_user_id"

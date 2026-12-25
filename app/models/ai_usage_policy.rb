@@ -9,6 +9,8 @@ class AiUsagePolicy < ApplicationRecord
   # 一括処理の1日の実行回数。受け付けるかだけを決め、受け付けた後の処理は待たせない。
   SUBMISSION_LIMIT_ATTRIBUTE = "batch_daily_submission_limit"
   LIMIT_ATTRIBUTES = [ *ALLOCATION_LIMIT_ATTRIBUTES, SUBMISSION_LIMIT_ATTRIBUTE ].freeze
+  # Web API の JSON で正確に扱える整数の上限。容量の方針ではない。
+  MAXIMUM_STORAGE_LIMIT_BYTES = 2**53 - 1
   # 一括処理型の設定と、受け付ける範囲。値そのものはポリシーで変える。ここにあるのは提供元と内部 API の
   # 物理的な制約（1リクエストは1時間未満、1回の貸し出しは MAX_LEASE 件まで）と、入力ミスを防ぐ幅だけ。
   BATCH_SETTING_RANGES = {
@@ -37,6 +39,9 @@ class AiUsagePolicy < ApplicationRecord
   validates :summary_daily_requests, :summary_monthly_requests, :batch_daily_submission_limit, numericality: { less_than_or_equal_to: 2**31 - 1,
     message: "利用量の上限が大きすぎます" }, allow_nil: true
 
+  # 保存容量は利用量制限（usage_limits_enabled）の対象にしない。AI を使わない組織にも効かせるため。
+  validates :storage_limit_bytes, numericality: { only_integer: true, in: 0..MAXIMUM_STORAGE_LIMIT_BYTES,
+    message: "保存容量の上限は0以上で指定してください" }, allow_nil: true
   BATCH_SETTING_RANGES.each do |setting, range|
     validates :"batch_#{setting}", numericality: { only_integer: true, in: range, message: "一括処理の設定が範囲外です" }
   end
@@ -106,7 +111,7 @@ class AiUsagePolicy < ApplicationRecord
       drive_processing_enabled: drive_processing_enabled, batch_processing_enabled: batch_processing_enabled, transcription_method: transcription_method,
       cloud_correction: cloud_correction, proper_noun_correction: proper_noun_correction, usage_limits_enabled: usage_limits_enabled,
       limits: LIMIT_ATTRIBUTES.index_with { |attribute| public_send(attribute) },
-      batch_settings: batch_settings,
+      batch_settings: batch_settings, storage_limit_bytes: storage_limit_bytes,
       audio_split_settings: audio_split_settings, default_policy: default_policy, lock_version: lock_version
     }
   end

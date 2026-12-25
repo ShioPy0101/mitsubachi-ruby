@@ -24,7 +24,7 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
     organizations = Organization.order(:id).pluck(:id, :name, :ai_usage_policy_id).map do |id, name, policy_id|
       { id: id, name: name, ai_usage_policy_id: policy_id }
     end
-    render json: { data: policies, organizations: organizations, maximums: AiMaterials::UsageBudget::MAXIMUMS,
+    render json: { data: policies, organizations: organizations, maximums: AiMaterials::UsageBudget::MAXIMUMS.merge(storage_limit_bytes: AiUsagePolicy::MAXIMUM_STORAGE_LIMIT_BYTES),
       # 画面が既定値や範囲を持たなくて済むように、正であるサーバーの値を渡す。
       batch_setting_defaults: AiUsagePolicy.batch_setting_defaults,
       batch_setting_ranges: AiUsagePolicy::BATCH_SETTING_RANGES.transform_values { |range| { minimum: range.min, maximum: range.max } } }
@@ -134,6 +134,13 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
     end
     if body.key?("limits")
       attributes.merge!(AiMaterials::UsageBudget.settings_input(body["limits"]).transform_keys(&:to_sym))
+    end
+    # NULL は無制限、0 は保存不可。
+    if body.key?("storage_limit_bytes")
+      limit = body["storage_limit_bytes"]
+      raise InvalidInput unless limit.nil? || limit.is_a?(Integer)
+
+      attributes[:storage_limit_bytes] = limit
     end
     if body.key?("batch_settings")
       settings = body["batch_settings"]
