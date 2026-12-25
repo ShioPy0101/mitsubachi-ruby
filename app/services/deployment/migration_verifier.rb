@@ -2,7 +2,7 @@ module Deployment
   class MigrationVerifier
     def call
       pending_user_ids = pending_registration_user_ids
-      users_requiring_membership = User.where.not(role: User.roles[:system_admin]).where.not(id: pending_user_ids)
+      users_requiring_membership = User.where.not(role: User.roles[:system_admin]).where.not(id: pending_user_ids).where.not(id: replaced_registration_user_ids)
       users_without_membership = users_requiring_membership.where.not(
         id: OrganizationMembership.active.select(:user_id)
       ).count
@@ -30,6 +30,15 @@ module Deployment
         .where.not(organization_invites: { stand_by_user_id: nil })
         .select(:stand_by_user_id)
         .distinct
+    end
+
+    # 登録の途中でメールアドレスを入力し直すと、前のアドレスの仮の利用者が組織も所属も無いまま残る
+    # （Auth::MagicLinks が組織を外す）。移行の漏れではないので、所属の無い利用者に数えない。
+    def replaced_registration_user_ids
+      User.registration_incomplete
+          .where(organization_id: nil)
+          .where("LOWER(users.email) IN (?)", EmailAuthentication.where(purpose: "registration").select("LOWER(email)"))
+          .select(:id)
     end
   end
 end
