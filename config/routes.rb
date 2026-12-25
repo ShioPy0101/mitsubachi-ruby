@@ -103,10 +103,12 @@ Rails.application.routes.draw do
           resources :system_events, only: %i[index show]
         end
 
+        resources :tags, only: %i[index update destroy]
         resources :drive_items do
           collection do
             get :search
             get :transcript_search
+            post :bulk_update_tags
             get :check_name
             get :trash
             post :bulk_move

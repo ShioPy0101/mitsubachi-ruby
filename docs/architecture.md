@@ -36,6 +36,8 @@
 - `User` - Devise 認証を持つ組織所属ユーザー
 - `OperationLog` - 管理操作の操作履歴
 - `DriveItem` - ファイル/ディレクトリを表す階層オブジェクト
+- `Tag` - 組織ごとの汎用タグ。人が作る API は無く、改名・削除は組織の管理者が行う
+- `DriveItemTag` - ファイルへのタグの付与。手動と自動を `source` で区別し、利用者が外した記録を `removed_at` で残す
 - `DrivePermission` - ユーザーとドライブ項目の権限付与
 - `DriveItemAccessLog` - ドライブ項目アクセスの記録
 - `OrganizationInvite` - 組織招待と stand-by 状態の管理
@@ -74,6 +76,8 @@
 - `DriveItemAccessLogs::Recorder` - preview / download / stream の操作履歴記録を集約する。動画の Range リクエストで `stream` ログが増え続けないよう、同一 organization / user / drive_item は 5 分間重複記録を抑制する
 - `Auth::MagicLinks` - ブラウザ向け magic link 発行と検証の業務ロジックを集約する
 - `DriveItems::Query` - organization 境界内の DriveItem 一覧、詳細、配信対象取得を集約する
+- `Tags::Catalog` - 候補の名前を組織のタグに結び付け、無ければ作る。改名・削除したタグを元の名前で作り直さない
+- `Tags::UpdateAssignments` - 利用者による既存タグの付与・解除を、1件でも複数件でも1つのトランザクションで行う
 - `DriveItems::DeliveryService` - 配信対象ファイルの検証、操作履歴記録、`X-Accel-Redirect` 用レスポンスヘッダー生成を担当する
 - `DriveItems::BulkDownloadService` - 複数 drive_item から ZIP を作成し、directory 配下の active file を再帰的に含める
 - `DriveItems::StoredFileInspector` - アップロードファイルを保存しながらサイズ、SHA-256、Content-Type を算出する
@@ -88,6 +92,12 @@
 - `DriveItem#blob_path` は `drive_items/:storage_key` 形式に同期する
 - ディレクトリは `storage_key`、`blob_path`、`extension`、`file_hash` を持たない
 - ファイルは `storage_key`、`blob_path`、`extension` を必須とする
+
+## Tags
+- 付与できるのはファイルだけ。付与・解除の権限はファイルの操作と同じで、組織の有効なメンバー全員が行える
+- `drive_item_tags` は `organization_id` を含む複合外部キーでファイルとタグを参照し、別組織のタグ付けを DB で拒否する
+- 同じ組織の移動・ゴミ箱・復元ではタグを保つ。別組織への移動と完全削除では付与を消す
+- 検索は `drive_items/search?target=tag`。`tag_id` は完全一致、`q` はタグ名の部分一致
 
 ## File Delivery
 - Rails は認証、organization 境界での認可、対象ファイル検証、操作履歴、配信レスポンス生成を担当する

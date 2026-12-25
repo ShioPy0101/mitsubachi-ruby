@@ -20,6 +20,15 @@ class TenantScopeCheckerTest < Minitest::Test
     end
   end
 
+  def test_checks_tags_and_their_assignments_like_drive_items
+    [ "Tag.find(id)", "::Tag.active.find_by(name: name)", "DriveItemTag.visible.where(tag_id: id)" ].each do |source|
+      refute_empty check(source).findings, source
+    end
+    [ "Tag.where(organization_id: org.id).find(id)", "organization.tags.find(id)", "Tag.normalize(name)", "DriveItemTag.transaction { }" ].each do |source|
+      assert_empty check(source).findings, source
+    end
+  end
+
   def test_accepts_explicit_filters_associations_and_non_queries
     [
       "DriveItem.where(organization_id: org.id).find(id)",

@@ -30,10 +30,15 @@ class Api::V1::DriveItemsController < ApplicationController
 
     items = drive_item_query.active.includes(:owner_user, :parent)
     items = items.where(parent_id: params[:parent_id]) if scope == "current"
-    items = apply_drive_item_search(items, query) if query.present?
+    if params[:target] == "tag"
+      items = drive_item_query.tagged(items, tag_id: params[:tag_id], name: query)
+    elsif query.present?
+      items = apply_drive_item_search(items, query)
+    end
 
     total_count = items.count
-    drive_items = items.order(item_type: :desc, name: :asc).offset((page - 1) * per_page).limit(per_page)
+    # 同じ名前のファイルがページの境目で重複・欠落しないよう、最後に ID で順序を決める。
+    drive_items = items.order(item_type: :desc, name: :asc, id: :asc).offset((page - 1) * per_page).limit(per_page)
 
     render json: {
       data: active_drive_items_json(drive_items),
@@ -54,7 +59,7 @@ class Api::V1::DriveItemsController < ApplicationController
     items = drive_item_query.active.file
     items = items.where(parent_id: params[:parent_id].presence) if (params[:scope].presence || "current") == "current"
     result = transcript_search_in(items).files(page: transcript_page, per_page: per_page)
-    files = drive_item_query.active.includes(:owner_user, :parent).where(id: result.rows.pluck(:drive_item_id)).index_by(&:id)
+    files = preload_tags(drive_item_query.active.includes(:owner_user, :parent).where(id: result.rows.pluck(:drive_item_id))).index_by(&:id)
 
     render json: {
       # 検索の直後にゴミ箱へ移されたファイルは返さない。
@@ -506,7 +511,7 @@ class Api::V1::DriveItemsController < ApplicationController
       else
         DriveItems::TrashRootsQuery.new(organization: current_organization).call
       end
-    render json: @drive_items.map { |drive_item| drive_item_json(drive_item) }
+    render json: preload_tags(@drive_items).map { |drive_item| drive_item_json(drive_item) }
   end
 
   def bulk_move
@@ -569,6 +574,20 @@ class Api::V1::DriveItemsController < ApplicationController
     ) unless performed?
 
     render json: { message: "ファイルまたはフォルダを移動しました", organization_id: destination_organization.id } unless performed?
+  end
+
+  # 選択したファイルへの既存タグの付与・解除。1件だけの操作にも使う。
+  def bulk_update_tags
+    result = Tags::UpdateAssignments.new(organization: current_organization, user: current_user,
+      drive_item_ids: params[:drive_item_ids], add_tag_ids: params[:add_tag_ids], remove_tag_ids: params[:remove_tag_ids]).call
+    unless result.success?
+      render_api_error(error_code_for_status(result.status), result.message, status: result.status)
+      return
+    end
+
+    record_bulk_drive_item_event!("drive_item.tags_updated", count: result.item_count,
+      added_tag_ids: params[:add_tag_ids], removed_tag_ids: params[:remove_tag_ids])
+    render json: { message: result.message }
   end
 
   def bulk_delete
@@ -973,8 +992,20 @@ class Api::V1::DriveItemsController < ApplicationController
     @drive_item_query ||= DriveItems::Query.new(organization: current_organization)
   end
 
+  # 一覧で1件ずつタグを読まないように、まとめて読み込む。
+  def preload_tags(items)
+    items.to_a.tap do |records|
+      ActiveRecord::Associations::Preloader.new(records: records, associations: { visible_drive_item_tags: :tag }).call
+    end
+  end
+
+  def tags_json(drive_item)
+    drive_item.visible_drive_item_tags.sort_by { |assignment| [ assignment.tag.normalized_name, assignment.tag_id ] }
+      .map { |assignment| { id: assignment.tag_id, name: assignment.tag.name, source: assignment.source } }
+  end
+
   def active_drive_items_json(items)
-    records = items.to_a
+    records = preload_tags(items)
     pending = AiMaterials::CollectionReview.pending_drive_item_ids(
       current_organization.id, records.select(&:file?).map(&:id)
     )
@@ -1000,7 +1031,8 @@ class Api::V1::DriveItemsController < ApplicationController
       owner_display_name: drive_item.owner_user&.safe_display_name,
       deleted_at: drive_item.deleted_at,
       created_at: drive_item.created_at,
-      updated_at: drive_item.updated_at
+      updated_at: drive_item.updated_at,
+      tags: tags_json(drive_item)
     }
     data[:breadcrumbs] = breadcrumbs_for(drive_item) if include_breadcrumbs
     data
@@ -1096,6 +1128,7 @@ class Api::V1::DriveItemsController < ApplicationController
       if drive_item.organization_id != destination_organization.id
         bytes = [ drive_item, *descendants ].sum { |item| item.file? && item.purged_at.nil? ? item.file_size.to_i : 0 }
         DriveItems::StorageQuota.new(destination_organization).reserve!(bytes) if bytes.positive?
+        detach_tags_for_transfer!([ drive_item, *descendants ])
       end
       drive_item.organization = destination_organization
       drive_item.save!
@@ -1116,6 +1149,14 @@ class Api::V1::DriveItemsController < ApplicationController
   rescue DriveItems::TreeCollector::OrganizationBoundaryError
     render_api_error(:validation_failed, "フォルダ配下に別組織の項目が含まれています", status: :unprocessable_content)
     false
+  end
+
+  # タグは組織のものなので、別の組織へ移すファイルからは外す。移動先に元の組織のタグ名を持ち込まないため。
+  # 並行する付与が消した後に入ると複合外部キーで移動が失敗するので、先にファイルの行を保持する。
+  def detach_tags_for_transfer!(items)
+    ids = items.map(&:id)
+    current_organization.drive_items.where(id: ids).order(:id).lock.pluck(:id)
+    current_organization.drive_item_tags.where(drive_item_id: ids).delete_all
   end
 
   def storage_quota
