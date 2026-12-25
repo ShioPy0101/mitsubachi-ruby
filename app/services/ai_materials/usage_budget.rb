@@ -9,7 +9,8 @@ module AiMaterials
     # 音声時間はWeb APIのJSONで正確に扱える整数、回数はPostgreSQLのintegerの範囲に収める。
     MAXIMUMS = {
       "cloud_audio_daily_ms" => (2**53 - 1), "cloud_audio_monthly_ms" => (2**53 - 1),
-      "summary_daily_requests" => (2**31 - 1), "summary_monthly_requests" => (2**31 - 1)
+      "summary_daily_requests" => (2**31 - 1), "summary_monthly_requests" => (2**31 - 1),
+      "batch_daily_submission_limit" => (2**31 - 1)
     }.freeze
 
     # The organization's allocation for a period is used up. When the

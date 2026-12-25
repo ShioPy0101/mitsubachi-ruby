@@ -5,11 +5,12 @@ module AiMaterials
     REVIEW_FUNCTION = "wake_ai_audio_collection_allocation_waits(bigint[])"
 
     # 上限を緩めたか（どれかの期間で前より多く使えるか）。enforced_limits の形で、nil は制限なし。
+    # 一括処理の実行回数は受付だけを決め、待っている処理が無いので見ない。
     def self.relaxed?(before, after)
       return false if before.nil?
       return true if after.nil?
 
-      AiUsagePolicy::LIMIT_ATTRIBUTES.any? { |name| before[name] && (after[name].nil? || after[name] > before[name]) }
+      AiUsagePolicy::ALLOCATION_LIMIT_ATTRIBUTES.any? { |name| before[name] && (after[name].nil? || after[name] > before[name]) }
     end
 
     # 呼び出し側のトランザクションで、待機中の処理の次回の時刻を今にする。数を返す。

@@ -103,6 +103,34 @@ class AiUsagePoliciesApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "処理の入口と一括処理の設定を変更し、既定値と範囲を返す" do
+    sign_in_with_magic_link(@admin)
+    get @path
+    body = response.parsed_body
+    assert_equal AiUsagePolicy.batch_setting_defaults, body.fetch("batch_setting_defaults")
+    assert_equal AiMaterials::BatchTranscription::MAXIMUM_MS, body.dig("batch_setting_ranges", "request_max_audio_ms", "maximum")
+
+    base = { name: "試用", ai_enabled: true, transcription_method: "gemini", cloud_correction: true }
+    post @path, params: base, as: :json
+    assert_response :created
+    created = response.parsed_body.fetch("data")
+    assert_equal [ true, false ], created.values_at("drive_processing_enabled", "batch_processing_enabled")
+
+    patch "#{@path}/#{created.fetch("id")}", params: { drive_processing_enabled: false, batch_processing_enabled: true, usage_limits_enabled: true,
+      limits: { batch_daily_submission_limit: 3 }, batch_settings: { max_sources: 40, request_max_recordings: 30 }, lock_version: created.fetch("lock_version") }, as: :json
+    assert_response :ok
+    data = response.parsed_body.fetch("data")
+    assert_equal [ false, true ], data.values_at("drive_processing_enabled", "batch_processing_enabled")
+    assert_equal 3, data.dig("limits", "batch_daily_submission_limit")
+    assert_equal AiUsagePolicy.batch_setting_defaults.merge("max_sources" => 40, "request_max_recordings" => 30), data.fetch("batch_settings")
+
+    [ { batch_settings: { max_sources: 0 } }, { batch_settings: { max_sources: "5" } }, { batch_settings: { unknown: 1 } },
+      { batch_processing_enabled: "yes" }, { limits: { batch_daily_submission_limit: -1 } } ].each do |input|
+      patch "#{@path}/#{created.fetch("id")}", params: input.merge(lock_version: data.fetch("lock_version")), as: :json
+      assert_response :unprocessable_content, input.inspect
+    end
+  end
+
   test "所属組織があるポリシーは削除できない" do
     sign_in_with_magic_link(@admin)
     delete "#{@path}/#{ai_usage_policies(:disabled).id}"

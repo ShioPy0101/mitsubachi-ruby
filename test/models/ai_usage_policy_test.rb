@@ -67,6 +67,38 @@ class AiUsagePolicyTest < ActiveSupport::TestCase
     assert_nil run.call("scope" => "split")
   end
 
+  test "existing entry points stay as they were and batch is opt-in" do
+    policy = ai_usage_policies(:browser)
+    assert policy.processing_mode_enabled?("drive")
+    assert_not policy.processing_mode_enabled?("batch")
+
+    policy.update!(batch_processing_enabled: true)
+    assert_equal [ true, true ], %w[drive batch].map { |mode| policy.processing_mode_enabled?(mode) }
+    policy.update!(ai_enabled: false)
+    assert_equal [ false, false ], %w[drive batch].map { |mode| policy.processing_mode_enabled?(mode) }
+    assert_not policy.processing_mode_enabled?("other")
+  end
+
+  test "batch settings default to the database defaults and stay within what a request can carry" do
+    policy = ai_usage_policies(:browser)
+    assert_equal AiUsagePolicy.batch_setting_defaults, policy.batch_settings
+
+    policy.batch_request_max_audio_ms = AiMaterials::BatchTranscription::MAXIMUM_MS + 1
+    assert_not policy.valid?
+    policy.batch_request_max_audio_ms = AiMaterials::BatchTranscription::MAXIMUM_MS
+    assert policy.valid?
+    policy.batch_max_sources = 0
+    assert_not policy.valid?
+  end
+
+  test "zero batch submissions differs from no limit" do
+    policy = ai_usage_policies(:browser)
+    policy.update!(usage_limits_enabled: true)
+    assert_nil policy.enforced_limits.fetch("batch_daily_submission_limit")
+    policy.update!(batch_daily_submission_limit: 0)
+    assert_equal 0, policy.enforced_limits.fetch("batch_daily_submission_limit")
+  end
+
   test "rejects negative limits" do
     policy = ai_usage_policies(:whisper)
     policy.cloud_audio_daily_ms = -1
