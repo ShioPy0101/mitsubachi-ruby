@@ -290,11 +290,17 @@ class Api::V1::DriveItemsController < ApplicationController
       .where(drive_item: @drive_item).order(id: :desc).first
     # 命名のみで改名した元ファイルは、範囲ごとの結果をまとめてファイル全体の結果にする。
     if segment&.ai_audio_job&.naming_only?
-      return render json: { data: AiMaterials::SourceAnalysis.result_json(segment.ai_audio_job) }
+      data = AiMaterials::SourceAnalysis.result_json(segment.ai_audio_job)
+      data&.merge!(sentences: AiMaterials::TranscriptQuery.file_sentences(segment))
+      return render json: { data: data }
     end
 
     text = AiMaterials::CollectionReview.final_texts(segment.ai_audio_job_id)[segment.id] if segment
-    render json: { data: segment&.ai_audio_analysis&.result_json(collection_transcription: text) }
+    data = segment&.ai_audio_analysis&.result_json(collection_transcription: text)
+    # 補正後の本文（collection_transcription など）は人の編集を含まないので、画面の本文には文章区間を使う。
+    readable = data && data[:transcription_state] == "succeeded" && !data[:transcription_invalid]
+    data[:sentences] = AiMaterials::TranscriptQuery.file_sentences(segment) if readable
+    render json: { data: data }
   end
 
   def audio_transcripts

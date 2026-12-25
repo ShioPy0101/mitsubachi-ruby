@@ -103,6 +103,21 @@ module AiMaterials
       end
     end
 
+    # ファイルのプレビューに出す文章区間。時刻はファイルの先頭から。分割した素材は元音声の start_ms から
+    # 切り出したファイルなので、その素材に重なる文章だけを start_ms を引いて返す。境目をまたぐ文章は、
+    # 重なるどの素材にも全文を返す（素材ごとに独立して読めるように）。人の編集は元音声と同じものが見える。
+    def self.file_sentences(segment)
+      job = segment.ai_audio_job
+      query = new(organization: job.organization, source: job.source)
+      sentences = query.sentences(job).map { |sentence| sentence.slice(:start_ms, :end_ms, :text, :revision, :precise) }
+      return sentences if job.naming_only?
+
+      sentences.select { |sentence| query.overlaps?(sentence, segment) }.map do |sentence|
+        sentence.merge(start_ms: [ sentence[:start_ms], segment.start_ms ].max - segment.start_ms,
+          end_ms: [ sentence[:end_ms], segment.end_ms ].min - segment.start_ms)
+      end
+    end
+
     # A sentence of zero length (a point) reaches the material it lies in.
     def overlaps?(sentence, segment)
       from, to = sentence.values_at(:start_ms, :end_ms)
