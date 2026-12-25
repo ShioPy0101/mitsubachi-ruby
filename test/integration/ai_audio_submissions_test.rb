@@ -156,6 +156,104 @@ class AiAudioSubmissionsTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "生成した素材を元音声ごとに返し、改名・移動・ゴミ箱・完全削除・別の組織への移動を区別する" do
+    start([ create_audio!, create_audio! ])
+    submission = AiAudioSubmission.batch.sole
+    first, second = submission.ai_audio_jobs.order(:id).to_a
+    kept, trashed, purged, transferred = Array.new(4) { |index| generate!(first, index + 1) }
+    other = generate!(second, 1)
+    # 保存先に以前からあるファイルは、生成した素材ではない。
+    create_audio!
+    folder = @organization.drive_items.create!(name: "移動先", owner_user: @actor, item_type: :directory)
+    kept.update!(name: "発車メロディ", parent: folder)
+    trashed.update!(deleted_at: Time.current)
+    purged.update!(deleted_at: Time.current, purged_at: Time.current, storage_key: nil, blob_path: nil)
+    transferred.update_columns(organization_id: organizations(:two).id)
+
+    get @path
+    assert_equal [ 5 ], response.parsed_body.fetch("data").pluck("material_count")
+    get "#{@path}/#{submission.submission_id}"
+    assert_equal 5, response.parsed_body.dig("data", "material_count")
+    assert_equal [ 4, 1 ], response.parsed_body.dig("data", "jobs").pluck("material_count")
+
+    get materials_path(submission, first)
+    assert_response :ok
+    rows = response.parsed_body.fetch("data")
+    assert_equal %w[available trashed deleted unavailable], rows.pluck("state")
+    assert_equal [ kept.id, trashed.id, nil, nil ], rows.pluck("drive_item_id")
+    assert_equal [ "発車メロディ.wav", trashed.filename, nil, nil ], rows.pluck("name")
+    assert_equal [ 1000, 2000 ], rows.second.values_at("start_ms", "end_ms")
+    assert_nil response.parsed_body.dig("meta", "next_after")
+    # 復元すれば、同じ ID のまま再び開ける。
+    trashed.update!(deleted_at: nil)
+    get materials_path(submission, first)
+    assert_equal [ "available", trashed.id ], response.parsed_body.fetch("data").second.values_at("state", "drive_item_id")
+    get materials_path(submission, second)
+    assert_equal [ other.id ], response.parsed_body.fetch("data").pluck("drive_item_id")
+  end
+
+  test "命名のみの処理は元ファイルを素材に数えない" do
+    start([ create_audio! ])
+    submission = AiAudioSubmission.batch.sole
+    job = submission.ai_audio_jobs.sole
+    job.update!(processing_options: job.processing_options.merge("naming_only" => true))
+    job.ai_audio_segments.create!(drive_item: job.source, position: 1, start_ms: 0, end_ms: 1000)
+
+    get @path
+    assert_equal [ 0 ], response.parsed_body.fetch("data").pluck("material_count")
+    get "#{@path}/#{submission.submission_id}"
+    assert_equal [ 0 ], response.parsed_body.dig("data", "jobs").pluck("material_count")
+    get materials_path(submission, job)
+    assert_empty response.parsed_body.fetch("data")
+  end
+
+  test "素材の一覧を続きから読み、不正な位置を拒む" do
+    start([ create_audio! ])
+    submission = AiAudioSubmission.batch.sole
+    job = submission.ai_audio_jobs.sole
+    item = create_audio!
+    size = AiMaterials::SubmissionMaterials::PAGE_SIZE
+    (size + 1).times { |index| job.ai_audio_segments.create!(drive_item: item, position: index + 1, start_ms: index, end_ms: index + 1) }
+
+    get materials_path(submission, job)
+    assert_equal size, response.parsed_body.fetch("data").size
+    assert_equal size, response.parsed_body.dig("meta", "next_after")
+    get materials_path(submission, job, after: size)
+    assert_equal [ size + 1 ], response.parsed_body.fetch("data").pluck("position")
+    assert_nil response.parsed_body.dig("meta", "next_after")
+    [ -1, "x", 2**31 ].each do |after|
+      get materials_path(submission, job, after: after)
+      assert_response :bad_request
+    end
+  end
+
+  test "素材の一覧は本人の submission のジョブだけに限り、AI の利用を止めた組織では拒む" do
+    start([ create_audio! ])
+    submission = AiAudioSubmission.batch.sole
+    job = submission.ai_audio_jobs.sole
+    generate!(job, 1)
+    start([ create_audio! ])
+    another = AiAudioSubmission.batch.order(:id).last
+    get materials_path(another, job)
+    assert_response :not_found
+    get "#{@path}/#{submission.submission_id}/materials"
+    assert_response :not_found
+    get materials_path(submission, job).sub("organizations/#{@organization.id}/", "organizations/#{organizations(:two).id}/")
+    assert_includes [ 403, 404 ], response.status
+    assert_not_includes response.body, "drive_item_id"
+
+    @organization.reload.ai_usage_policy.update!(ai_enabled: false)
+    get materials_path(submission, job)
+    assert_response :forbidden
+    @organization.ai_usage_policy.update!(ai_enabled: true)
+
+    member = users(:two).organization_memberships.find_or_create_by!(organization: @organization) { |membership| membership.assign_attributes(role: :member, status: :active) }
+    submission.ai_audio_jobs.update_all(organization_membership_id: member.id)
+    submission.update!(organization_membership: member)
+    get materials_path(submission, job)
+    assert_response :not_found
+  end
+
   test "別の組織の submission にはジョブを結びつけられない" do
     start([ create_audio! ])
     job = AiAudioJob.last
@@ -167,6 +265,16 @@ class AiAudioSubmissionsTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def materials_path(submission, job, **query)
+    "#{@path}/#{submission.submission_id}/materials?#{{ job_id: job.id, **query }.to_query}"
+  end
+
+  def generate!(job, position)
+    create_audio!.tap do |item|
+      job.ai_audio_segments.create!(drive_item: item, position: position, start_ms: (position - 1) * 1000, end_ms: position * 1000)
+    end
+  end
 
   def start(sources, id: SecureRandom.uuid, settings: { scope: "transcription", mode: "server", model: "auto", folder_mode: "none" })
     post @path, params: { source_ids: sources.map(&:id), submission_id: id, settings: settings }, as: :json
