@@ -78,7 +78,7 @@
 - `DriveItems::Query` - organization 境界内の DriveItem 一覧、詳細、配信対象取得を集約する
 - `Tags::Catalog` - 候補の名前を組織のタグに結び付け、無ければ作る。改名・削除したタグを元の名前で作り直さない
 - `Tags::AssignAutomatically` - 自動処理が選んだタグを付ける。すでにある付与と、利用者が外した記録には触れない
-- `AiMaterials::AutoTagging` - 全体補正の入力に組織のタグを添え、駅名の意思決定と同じ呼び出しで選ばれたタグを素材ごとに付ける
+- `AiMaterials::AutoTagging` - 全体補正の入力に組織のタグを添え、意思決定モデルが選んだタグを素材ごとに付ける
 - `Tags::UpdateAssignments` - 利用者による既存タグの付与・解除を、1件でも複数件でも1つのトランザクションで行う
 - `DriveItems::DeliveryService` - 配信対象ファイルの検証、操作履歴記録、`X-Accel-Redirect` 用レスポンスヘッダー生成を担当する
 - `DriveItems::BulkDownloadService` - 複数 drive_item から ZIP を作成し、directory 配下の active file を再帰的に含める
@@ -99,7 +99,7 @@
 - 付与できるのはファイルだけ。付与・解除の権限はファイルの操作と同じで、組織の有効なメンバー全員が行える
 - `drive_item_tags` は `organization_id` を含む複合外部キーでファイルとタグを参照し、別組織のタグ付けを DB で拒否する
 - 同じ組織の移動・ゴミ箱・復元ではタグを保つ。別組織への移動と完全削除では付与を消す
-- 自動付与は AI利用ポリシーの `auto_tagging`（既定は無効、固有名詞補正が必要）で決まる。意思決定モデルを呼ばない録音には付かない
+- 自動付与は AI利用ポリシーの `auto_tagging`（既定は無効、固有名詞補正が必要）で決まる。駅名の補正が不要な録音や駅名のない録音でも、候補（既存タグ、駅名から求めた路線）があればタグだけを選ぶ。意思決定モデルの呼び出しは、駅名の補正と合わせて録音1件につき最大1回
 - 自動処理はタグを付けるだけで外さない。利用者が外したタグ（`removed_at`）、管理者が削除・改名したタグ（`deleted_at`・`origin_name`）は、再処理でも復活しない
 - 検索は `drive_items/search?target=tag`。`tag_id` は完全一致、`q` はタグ名の部分一致
 

@@ -36,6 +36,17 @@ class AiMaterials::AutoTaggingTest < ActiveSupport::TestCase
     assert_equal({ "tagged_count" => 3, "rejected_tag_count" => 0 }, audit.slice("tagged_count", "rejected_tag_count"))
   end
 
+  test "駅名の補正が不要でタグだけが選ばれた録音にも付け、駅名を補正した録音としては扱わない" do
+    selected = [ select(0, nil, "京阪本線"), select(1, @tag.id, "京阪") ]
+    connection.execute("UPDATE ai_audio_collection_reviews SET stage_progress = " \
+      "#{connection.quote({ text: { complete: true }, stations: { skipped: "no_candidates", tags: selected } }.to_json)}")
+    apply(selected)
+    # 京阪本線は、改名前の名前が同じ「京阪」に結び付く。
+    assert_equal [ %w[京阪], %w[京阪] ], @segments.map { |segment| names(segment.drive_item) }
+    assert_equal "skipped", AiMaterials::CollectionReview.status(@job.id).fetch("station_names")
+    assert_not AiMaterials::CollectionReview.proper_nouns_decided?(@job.id)
+  end
+
   test "渡していないタグの ID、別の録音の素材、形の違う答えは採用しない" do
     later = -> { @organization.tags.create!(name: "後から作られたタグ") }
     apply([ select(0, @foreign.id, "他組織"), { "item_id" => 0, "tag_id" => @tag.id, "name" => "京阪" }, select(0, nil, nil), select(0, nil, "あ" * 101), "x" ],
