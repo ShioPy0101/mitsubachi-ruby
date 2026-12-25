@@ -103,6 +103,7 @@ Rails.application.routes.draw do
           resources :system_events, only: %i[index show]
         end
 
+        resources :tags, only: %i[index update destroy]
         resources :drive_items do
           collection do
             get :search
