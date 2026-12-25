@@ -2539,6 +2539,76 @@ paths:
         "200": { description: Saved settings. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { description: Invalid processing settings, or a field managed by the AI usage policy. }
+  /api/v1/system_admin/organization_reservations:
+    get:
+      operationId: listOrganizationReservations
+      summary: List tenant creation reservations, newest first. Reserved tenants are not in the organization list until created.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+        - { name: status, in: query, schema: { type: string, enum: [pending, completed, cancelled] } }
+      responses:
+        "200": { description: "Reservations with their policy, invite {code, email, expires_at, used_at, status} and created organization (null until then), and meta." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      operationId: createOrganizationReservation
+      summary: Reserve a tenant and issue its invite code. The organization is created when the invitee verifies the email address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [admin_name, organization_name, ai_usage_policy_id]
+              properties:
+                admin_name: { type: string, maxLength: 100, description: Shown to system administrators only. }
+                organization_name: { type: string, maxLength: 100, description: Shown to the invitee; the first name of the tenant. }
+                ai_usage_policy_id: { type: integer, description: Applied by reference. Its limits are not copied. }
+                audio_only_uploads: { type: boolean, default: false }
+                email: { type: string, nullable: true, description: Restricts the code to one address. }
+                expires_at: { type: string, format: date-time }
+      responses:
+        "201": { description: The reservation with its invite code. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid reservation. }
+  /api/v1/system_admin/organization_reservations/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getOrganizationReservation
+      summary: Read a reservation.
+      responses:
+        "200": { description: The reservation. }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/system_admin/organization_reservations/{id}/cancel:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: cancelOrganizationReservation
+      summary: Cancel a pending reservation and revoke its invite code.
+      responses:
+        "200": { description: The cancelled reservation. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The reservation is completed or cancelled. }
+  /api/v1/system_admin/organization_reservations/{id}/invites:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: reissueOrganizationReservationInvite
+      summary: Revoke the unused invite code and issue a new one.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, nullable: true }
+                expires_at: { type: string, format: date-time }
+      responses:
+        "201": { description: The reservation with its new invite code. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The reservation is completed or cancelled. }
+        "422": { description: Invalid expiry. }
   /api/v1/system_admin/ai_usage_policies:
     get:
       operationId: listAiUsagePolicies
@@ -4820,11 +4890,11 @@ components:
       properties:
         token:
           type: string
+        kind: { type: string, enum: [membership, tenant_creation], description: "tenant_creation: accepting creates the named tenant with the user as its organization_admin." }
         organization:
           type: object
           properties:
-            id:
-              type: integer
+            id: { type: integer, nullable: true, description: null until a tenant_creation invitation is accepted. }
             name:
               type: string
               nullable: true
