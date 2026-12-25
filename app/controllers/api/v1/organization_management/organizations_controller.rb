@@ -14,7 +14,7 @@ class Api::V1::OrganizationManagement::OrganizationsController < Api::V1::Organi
 
   def show
     render json: { data: @managed_organization.slice(:id, :name, :description)
-      .merge(storage: DriveItems::StorageQuota.new(@managed_organization).usage) }
+      .merge(DriveItems::StorageQuota.new(@managed_organization).usage) }
   end
 
   def update

@@ -155,7 +155,7 @@ class AdminApiTest < ActionDispatch::IntegrationTest
         "description" => organization.description,
         "users_count" => 0,
         "drive_items_count" => 0,
-        "storage_bytes" => 0,
+        "storage_bytes" => 0, "storage_limit_bytes" => nil, "storage_trash_bytes" => 0,
         "created_at" => organization.created_at.iso8601(3),
         "updated_at" => organization.updated_at.iso8601(3)
       },

@@ -31,7 +31,7 @@ paths:
       summary: 組織管理の対象組織を取得する
       responses:
         '200':
-          description: 組織 ID、名称、説明、保存容量（storage.limit_bytes は null なら無制限、storage.used_bytes はゴミ箱を含む使用量）
+          description: 組織 ID、名称、説明、保存容量（storage_limit_bytes は null なら無制限、storage_used_bytes はゴミ箱を含む使用量、storage_trash_bytes はそのうちのゴミ箱）
         '404':
           description: 対象組織を管理できない
     patch:
@@ -2434,6 +2434,18 @@ paths:
           description: ZIP file.
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/organizations/{organization_id}/storage_usage:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readOrganizationStorageUsage
+      summary: Read the organization's storage usage. Available to every active member.
+      responses:
+        "200":
+          description: >-
+            data: storage_limit_bytes (null is unlimited), storage_used_bytes (trash included) and storage_trash_bytes
+            (part of storage_used_bytes). Trashing and restoring change only the breakdown; purging lowers the total.
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/organizations/{organization_id}/upload_policy:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -4774,6 +4786,7 @@ components:
         storage_bytes:
           type: integer
           description: Files not purged, trash included. The storage limit is checked against the same sum.
+        storage_trash_bytes: { type: integer, description: The part of storage_bytes that is in the trash. }
         storage_limit_bytes: { type: integer, nullable: true, description: The limit of the organization's AI usage policy. null is unlimited. }
         created_at:
           type: string

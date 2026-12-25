@@ -28,7 +28,7 @@ class StorageLimitTest < ActionDispatch::IntegrationTest
     end
     error = response.parsed_body.fetch("error")
     assert_equal "storage_limit_exceeded", error.fetch("code")
-    assert_equal [ quota.usage[:limit_bytes], quota.used_bytes, 5 ], error.fetch("details").values_at("limit_bytes", "used_bytes", "requested_bytes")
+    assert_equal [ quota.usage[:storage_limit_bytes], quota.used_bytes, 5 ], error.fetch("details").values_at("limit_bytes", "used_bytes", "requested_bytes")
 
     # 削除しただけでは空かない。完全に削除すると空く。
     delete "#{@path}/#{first.id}"
@@ -42,6 +42,29 @@ class StorageLimitTest < ActionDispatch::IntegrationTest
     assert_response :ok
     upload("b", 10)
     assert_response :created
+  end
+
+  test "ゴミ箱への移動と復元は内訳だけを変え、完全削除は合計を減らす" do
+    get "/api/v1/organizations/#{@organization.id}/storage_usage"
+    assert_response :ok
+    before = response.parsed_body.fetch("data")
+    assert_nil before.fetch("storage_limit_bytes")
+    upload("a", 6)
+    id = response.parsed_body.fetch("id")
+    growth = lambda do
+      get "/api/v1/organizations/#{@organization.id}/storage_usage"
+      %w[storage_used_bytes storage_trash_bytes].map { |key| response.parsed_body.dig("data", key) - before.fetch(key) }
+    end
+    assert_equal [ 6, 0 ], growth.call
+    delete "#{@path}/#{id}"
+    assert_equal [ 6, 6 ], growth.call
+    post "#{@path}/#{id}/restore"
+    assert_equal [ 6, 0 ], growth.call
+    delete "#{@path}/#{id}"
+    delete "#{@path}/#{id}/purge"
+    assert_equal [ 0, 0 ], growth.call
+    get "/api/v1/organizations/#{organizations(:two).id}/storage_usage"
+    assert_response :not_found
   end
 
   test "無制限と保存不可を区別し、上限を下げても既存のファイルは操作できる" do
@@ -65,6 +88,8 @@ class StorageLimitTest < ActionDispatch::IntegrationTest
     other.update!(ai_usage_policy: limited)
     upload("a", 6)
     item = DriveItem.find(response.parsed_body.fetch("id"))
+    # 最上位どうしの移動は、組織が違っても「同じ場所」として拒まれる。
+    item.update!(parent: @organization.drive_items.create!(name: "c", owner_user: @user, item_type: :directory))
     limited.update!(storage_limit_bytes: DriveItems::StorageQuota.new(other).used_bytes + 5)
 
     move = -> { post "#{@path}/bulk_move", params: { drive_item_ids: [ item.id ], ids: [ item.id ], destination_organization_id: other.id }, as: :json }
@@ -105,7 +130,7 @@ class StorageLimitTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     worker = AiMaterials::WorkerJobs.new
     lease = worker.claim
-    Tempfile.create([ "segment", ".mp3" ], binmode: true) do |mp3|
+    Tempfile.open([ "segment", ".mp3" ], binmode: true) do |mp3|
       mp3.write("ID3\x03\x00\x00\x00\x00\x00\x00".b)
       mp3.rewind
       assert_no_difference -> { DriveItem.count } do
@@ -124,7 +149,7 @@ class StorageLimitTest < ActionDispatch::IntegrationTest
     admin.update!(role: :system_admin)
     sign_in_with_magic_link(admin)
     path = "/api/v1/system_admin/ai_usage_policies/#{@policy.id}"
-    [ 16_106_127_360, 0, nil ].each do |limit|
+    [ 15_000_000_000, 0, nil ].each do |limit|
       patch path, params: { storage_limit_bytes: limit, lock_version: @policy.reload.lock_version }, as: :json
       assert_response :ok
       limit.nil? ? assert_nil(response.parsed_body.dig("data", "storage_limit_bytes")) : assert_equal(limit, response.parsed_body.dig("data", "storage_limit_bytes"))
