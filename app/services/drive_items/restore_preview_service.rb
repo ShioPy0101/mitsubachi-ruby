@@ -217,7 +217,7 @@ module DriveItems
         return existing_item.directory? ? "既存のフォルダーと配下をゴミ箱へ移動します" : "既存の項目をゴミ箱へ移動します"
       end
       return "自動リネームして復元します" if resolution == "rename" && existing_item.present?
-      return "共有ドライブのルートに復元します" if resolution == "restore_to_root"
+      return "ドライブのルートに復元します" if resolution == "restore_to_root"
 
       "そのまま復元します"
     end
@@ -298,7 +298,7 @@ module DriveItems
     end
 
     def parent_path(parent, original_parent_id)
-      return "/共有ドライブ" if original_parent_id.blank?
+      return "/ドライブ" if original_parent_id.blank?
       return "削除済み、または存在しません" if parent.nil? || parent.purged_at.present?
 
       names = []
@@ -307,7 +307,7 @@ module DriveItems
         names.unshift(current.name)
         current = current.parent
       end
-      "/共有ドライブ#{names.empty? ? "" : "/#{names.join("/")}" }"
+      "/ドライブ#{names.empty? ? "" : "/#{names.join("/")}" }"
     end
 
     def active_parent(parent_id)
