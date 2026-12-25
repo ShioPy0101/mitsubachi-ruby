@@ -64,7 +64,7 @@ class OrganizationReservationsTest < ActionDispatch::IntegrationTest
 
   test "組織名の指定が無ければ表示名から決め、作成した組織を認証の応答で返す" do
     code = reserve!(organization_name: " ").dig("invite", "code")
-    sign_out :user
+    reset!
     get "/api/v1/organization_invitations/#{code}"
     assert_nil response.parsed_body.dig("invitation", "organization", "name")
 
