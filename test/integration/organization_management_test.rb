@@ -17,9 +17,6 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
 
     @user.organization_memberships.find_or_create_by!(organization: @other).update!(role: :member, status: :active)
     sign_in_with_magic_link(@user)
-    get "/api/v1/organization_management/organizations"
-    assert_response :ok
-    assert_equal [ @organization.id ], response.parsed_body.fetch("data").pluck("id")
     get @path, params: { organization_id: @other.id }
     assert_response :ok
     assert_equal @organization.id, response.parsed_body.dig("data", "id")
@@ -35,6 +32,18 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     @user.update!(role: :organization_admin)
     get @path
     assert_response :not_found
+  end
+
+  test "組織を横断する一覧は、組織管理では提供せずシステム管理だけに残す" do
+    admin = User.create!(email: "admin-list@example.test", password: "password123", role: :system_admin)
+    [ @user, admin ].each do |user|
+      sign_in_with_magic_link(user)
+      get "/api/v1/organization_management/organizations"
+      assert_response :not_found
+    end
+    get "/api/v1/admin/organizations"
+    assert_response :ok
+    assert_includes response.parsed_body.fetch("data").pluck("id"), @other.id
   end
 
   test "名称の変更を監査し、アカウントと所属を変更できない" do
