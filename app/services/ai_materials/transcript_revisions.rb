@@ -1,5 +1,5 @@
 module AiMaterials
-  # 人による文章区間の本文の修正と、その履歴（TranscriptQuery の文章区間に重ねて表示する）。
+  # 人による文章区間の本文の修正と、その履歴（表示・検索で文章区間に重ねるのは CurrentSentences）。
   # AI の出力（語・補正・作り直される文章区間）は書き換えない。編集は文章区間の語の範囲に結びつけ、
   # 最初の編集のときの AI の本文と元の時刻を残す。リビジョンは追記だけで、復元も新しいリビジョンになる。
   # 同じ範囲を同時に直したときは、基にしたリビジョンが最新でなければ受け付けない（Conflict）。
@@ -26,20 +26,6 @@ module AiMaterials
       raise Invalid unless first && last
 
       [ first.id, last.id ]
-    end
-
-    # 文章区間の ID ごとの編集（範囲が今の文章区間と一致するものだけ）。
-    def for_sentences(job)
-      edits = job.ai_audio_transcript_edits.to_a
-      return {} if edits.empty?
-
-      ranges = job.ai_audio_transcript_words.where.not(sentence_position: nil).order(:origin_ms, :position)
-        .pluck(:sentence_position, :id).group_by(&:first).transform_values { |rows| [ rows.first.last, rows.last.last ] }
-      by_range = edits.index_by { |edit| [ edit.first_word_id, edit.last_word_id ] }
-      job.ai_audio_transcript_sentences.pluck(:id, :position).each_with_object({}) do |(id, position), found|
-        edit = ranges[position] && by_range[ranges[position]]
-        found[id] = edit if edit
-      end
     end
 
     def state(sentence, edit)
