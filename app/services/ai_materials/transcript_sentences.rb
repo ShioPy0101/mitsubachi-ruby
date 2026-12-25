@@ -39,6 +39,31 @@ module AiMaterials
       save!(job, sentences)
     end
 
+    # 語はあるのに文章区間がまだ無い録音。語の表への移行より前の録音は、プレビューを初めて開いたときに
+    # 文章区間を作るので、一度も開かれていないと検索に出ない。
+    def missing_jobs
+      AiAudioJob.where(state: "completed")
+        .where("EXISTS (SELECT 1 FROM ai_audio_transcript_words AS word WHERE word.ai_audio_job_id = ai_audio_jobs.id)")
+        .where("NOT EXISTS (SELECT 1 FROM ai_audio_transcript_sentences AS sentence WHERE sentence.ai_audio_job_id = ai_audio_jobs.id)")
+    end
+
+    # missing_jobs の文章区間を作る。途中で止めても、残りからやり直せる。
+    #
+    # @return [Integer] 作った（dry_run なら作る予定の）録音の数
+    def backfill!(dry_run:)
+      return missing_jobs.count if dry_run
+
+      created = 0
+      missing_jobs.find_each do |job|
+        rebuild!(job)
+        created += 1
+      rescue ActiveRecord::RecordNotUnique
+        # 同時にプレビューを開いた利用者の側で作られた。
+        next
+      end
+      created
+    end
+
     # 補正のまとまりを1単位にする。まとまりが（表示の割り当ての都合で）途中で分かれたときは、
     # 補正後の文を最初の部分にだけ置く。
     def units(words)

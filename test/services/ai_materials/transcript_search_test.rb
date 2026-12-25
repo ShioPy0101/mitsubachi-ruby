@@ -150,6 +150,19 @@ class AiMaterials::TranscriptSearchTest < ActiveSupport::TestCase
     end
   end
 
+  test "一度も開かれていない移行前の録音は、文章区間を一括で作ると検索できる" do
+    job = naming_job
+    transcribe(job, [ 0, 10_000 ], [ [ 0, 2_000, "次は渋谷です。" ] ])
+    AiAudioTranscriptSentence.where(ai_audio_job_id: job.id).delete_all
+    assert_empty texts("渋谷")
+
+    assert_equal 1, AiMaterials::TranscriptSentences.backfill!(dry_run: true)
+    assert_empty texts("渋谷")
+    assert_equal 1, AiMaterials::TranscriptSentences.backfill!(dry_run: false)
+    assert_equal [ "次は渋谷です。" ], texts("渋谷")
+    assert_equal 0, AiMaterials::TranscriptSentences.backfill!(dry_run: false)
+  end
+
   test "ほかの組織の録音とゴミ箱のファイルには一致しない" do
     transcribe(naming_job, [ 0, 10_000 ], [ [ 0, 2_000, "次は渋谷です。" ] ])
     other = organizations(:two)
