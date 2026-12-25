@@ -3,6 +3,8 @@ class AiAudioJob < ApplicationRecord
 
   belongs_to :organization
   belongs_to :organization_membership
+  # 入れ替え中の古い Rails が作ったジョブと、親の無いテストデータには無い。
+  belongs_to :ai_audio_submission, optional: true
   belongs_to :source, class_name: "DriveItem"
   belongs_to :destination, class_name: "DriveItem", optional: true
   belongs_to :output_folder, class_name: "DriveItem", optional: true
@@ -12,6 +14,16 @@ class AiAudioJob < ApplicationRecord
   has_many :ai_audio_transcript_words, dependent: :delete_all
   has_many :ai_audio_transcript_sentences, dependent: :delete_all
   has_many :ai_audio_transcript_edits, dependent: :destroy
+
+  # 処理の入口で絞る。親の無いジョブはドライブ統合型で始めたもの。
+  scope :processed_by, ->(mode) {
+    submissions = AiAudioSubmission.where(processing_mode: mode).select(:id)
+    mode == "drive" ? where(ai_audio_submission_id: nil).or(where(ai_audio_submission_id: submissions)) : where(ai_audio_submission_id: submissions)
+  }
+
+  def processing_mode
+    ai_audio_submission&.processing_mode || "drive"
+  end
 
   # 命名のみ：元の素材を分割・再エンコードせず、ファイル全体の内容から元ファイルの名前だけを変える。
   # 区間は文字起こしの単位として元ファイルの範囲を指し、新しいファイルは作らない。
@@ -79,7 +91,7 @@ class AiAudioJob < ApplicationRecord
 
   def status_json
     {
-      id: id, source_id: source_id, source_name: source.name, destination_id: destination_id,
+      id: id, submission_id: submission_id, processing_mode: processing_mode, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
       processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline", "proper_noun_correction", "naming_only", "keep_names", "folder_mode"),
       collection_review: AiMaterials::CollectionReview.status(id),

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_000100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_000200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -107,6 +107,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000100) do
     t.jsonb "split_limits"
     t.string "source_sha256"
     t.bigint "source_duration_ms"
+    t.bigint "ai_audio_submission_id"
+    t.index [ "ai_audio_submission_id" ], name: "index_ai_audio_jobs_on_ai_audio_submission_id"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
@@ -131,6 +133,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000100) do
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
     t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
     t.check_constraint "start_ms >= 0 AND end_ms > start_ms AND \"position\" >= 1", name: "ai_audio_segments_interval"
+  end
+
+  create_table "ai_audio_submissions", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "organization_membership_id", null: false
+    t.uuid "submission_id", null: false
+    t.string "processing_mode", null: false
+    t.datetime "started_at", null: false
+    t.integer "request_max_audio_ms"
+    t.integer "request_max_recordings"
+    t.integer "preparation_timeout_ms"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "id", "organization_id" ], name: "idx_ai_audio_submission_tenant", unique: true
+    t.index [ "organization_id", "processing_mode", "started_at" ], name: "idx_ai_audio_submission_daily_count"
+    t.index [ "organization_membership_id", "submission_id" ], name: "idx_ai_audio_submission_request", unique: true
+    t.check_constraint "processing_mode::text <> 'batch'::text OR num_nonnulls(request_max_audio_ms, request_max_recordings, preparation_timeout_ms) = 3", name: "ai_audio_submissions_batch_settings"
+    t.check_constraint "processing_mode::text = ANY (ARRAY['drive'::character varying, 'batch'::character varying]::text[])", name: "ai_audio_submissions_processing_mode"
   end
 
   create_table "ai_audio_transcript_edits", force: :cascade do |t|
@@ -672,6 +692,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000100) do
   add_foreign_key "ai_audio_analysis_usages", "organizations"
   add_foreign_key "ai_audio_export_requests", "ai_audio_jobs", on_delete: :cascade
   add_foreign_key "ai_audio_export_requests", "users", on_delete: :cascade
+  add_foreign_key "ai_audio_jobs", "ai_audio_submissions", column: [ "ai_audio_submission_id", "organization_id" ], primary_key: [ "id", "organization_id" ]
   add_foreign_key "ai_audio_jobs", "drive_items", column: "destination_id"
   add_foreign_key "ai_audio_jobs", "drive_items", column: "output_folder_id"
   add_foreign_key "ai_audio_jobs", "drive_items", column: "source_id"
@@ -679,6 +700,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000100) do
   add_foreign_key "ai_audio_jobs", "organizations"
   add_foreign_key "ai_audio_segments", "ai_audio_jobs"
   add_foreign_key "ai_audio_segments", "drive_items"
+  add_foreign_key "ai_audio_submissions", "organization_memberships"
+  add_foreign_key "ai_audio_submissions", "organizations"
   add_foreign_key "ai_audio_transcript_edits", "ai_audio_jobs", on_delete: :cascade
   add_foreign_key "ai_audio_transcript_revisions", "ai_audio_transcript_edits", on_delete: :cascade
   add_foreign_key "ai_audio_transcript_revisions", "users", on_delete: :nullify
