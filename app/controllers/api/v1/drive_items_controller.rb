@@ -576,6 +576,20 @@ class Api::V1::DriveItemsController < ApplicationController
     render json: { message: "ファイルまたはフォルダを移動しました", organization_id: destination_organization.id } unless performed?
   end
 
+  # 選択したファイルへの既存タグの付与・解除。1件だけの操作にも使う。
+  def bulk_update_tags
+    result = Tags::UpdateAssignments.new(organization: current_organization, user: current_user,
+      drive_item_ids: params[:drive_item_ids], add_tag_ids: params[:add_tag_ids], remove_tag_ids: params[:remove_tag_ids]).call
+    unless result.success?
+      render_api_error(error_code_for_status(result.status), result.message, status: result.status)
+      return
+    end
+
+    record_bulk_drive_item_event!("drive_item.tags_updated", count: result.item_count,
+      added_tag_ids: params[:add_tag_ids], removed_tag_ids: params[:remove_tag_ids])
+    render json: { message: result.message }
+  end
+
   def bulk_delete
     result = DriveItems::TrashService.new(drive_items: active_drive_items_for_bulk.to_a).call
     unless result.success?
