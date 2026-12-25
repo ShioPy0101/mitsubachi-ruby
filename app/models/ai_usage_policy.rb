@@ -28,10 +28,11 @@ class AiUsagePolicy < ApplicationRecord
     length: { maximum: 100, message: "名前は100文字以内で入力してください" },
     uniqueness: { message: "同じ名前のポリシーがあります" }
   validates :ai_enabled, :drive_processing_enabled, :batch_processing_enabled, :cloud_correction, :proper_noun_correction,
-    :usage_limits_enabled, inclusion: { in: [ true, false ], message: "設定値が不正です" }
+    :auto_tagging, :usage_limits_enabled, inclusion: { in: [ true, false ], message: "設定値が不正です" }
   validates :transcription_method, inclusion: { in: TRANSCRIPTION_METHODS, message: "文字起こし方式が不正です" }
   validate :correction_needs_transcription
   validate :proper_nouns_need_correction
+  validate :tagging_needs_proper_nouns
   validate :valid_audio_split_settings
   validates(*LIMIT_ATTRIBUTES, numericality: { only_integer: true, greater_than_or_equal_to: 0,
     message: "利用量の上限は0以上の整数で指定してください" }, allow_nil: true)
@@ -65,7 +66,10 @@ class AiUsagePolicy < ApplicationRecord
       "gemini" => ai_enabled && cloud_correction
     }.merge(audio_split_settings)
     # naming_only などと同じく、有効なときだけ付ける。この設定ができる前のジョブと同じく、ないことは無効を表す。
-    options["gemini"] && proper_noun_correction ? options.merge("proper_noun_correction" => true) : options
+    return options unless options["gemini"] && proper_noun_correction
+
+    options = options.merge("proper_noun_correction" => true)
+    auto_tagging ? options.merge("auto_tagging" => true) : options
   end
 
   # 処理の入口（AiAudioSubmission の processing_mode と同じ名前）を使えるか。利用許可そのものが無効なら、どちらも使えない。
@@ -110,7 +114,7 @@ class AiUsagePolicy < ApplicationRecord
     {
       id: id, name: name, ai_enabled: ai_enabled,
       drive_processing_enabled: drive_processing_enabled, batch_processing_enabled: batch_processing_enabled, transcription_method: transcription_method,
-      cloud_correction: cloud_correction, proper_noun_correction: proper_noun_correction, usage_limits_enabled: usage_limits_enabled,
+      cloud_correction: cloud_correction, proper_noun_correction: proper_noun_correction, auto_tagging: auto_tagging, usage_limits_enabled: usage_limits_enabled,
       limits: LIMIT_ATTRIBUTES.index_with { |attribute| public_send(attribute) },
       batch_settings: batch_settings, storage_limit_bytes: storage_limit_bytes,
       audio_split_settings: audio_split_settings, default_policy: default_policy, lock_version: lock_version
@@ -131,6 +135,10 @@ class AiUsagePolicy < ApplicationRecord
 
   def proper_nouns_need_correction
     errors.add(:proper_noun_correction, "固有名詞補正は、クラウド補正・自動命名を使わないときは使えません") if proper_noun_correction && !cloud_correction
+  end
+
+  def tagging_needs_proper_nouns
+    errors.add(:auto_tagging, "自動タグ付与は、固有名詞補正を使わないときは使えません") if auto_tagging && !proper_noun_correction
   end
 
   def keep_default_policy

@@ -1,9 +1,9 @@
 # AI利用ポリシーの一覧・作成・編集・削除・標準の指定と、組織の所属の変更。
 # 変更はすべて ai_audit_events に残す（ポリシー自体の変更は組織を持たない行）。
 class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::BaseController
-  BOOLEAN_FIELDS = %w[ai_enabled drive_processing_enabled batch_processing_enabled cloud_correction proper_noun_correction usage_limits_enabled].freeze
+  BOOLEAN_FIELDS = %w[ai_enabled drive_processing_enabled batch_processing_enabled cloud_correction proper_noun_correction auto_tagging usage_limits_enabled].freeze
   # 作成時に省略できる項目。省略すると DB の既定値（ドライブ統合型だけ有効）になる。
-  OPTIONAL_FIELDS = %w[drive_processing_enabled batch_processing_enabled proper_noun_correction usage_limits_enabled].freeze
+  OPTIONAL_FIELDS = %w[drive_processing_enabled batch_processing_enabled proper_noun_correction auto_tagging usage_limits_enabled].freeze
   AUDIT_OPERATION = "ai_usage_policy"
 
   class InvalidInput < StandardError; end

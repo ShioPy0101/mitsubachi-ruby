@@ -103,6 +103,23 @@ class AiUsagePoliciesApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "自動タグ付与は既定で無効で、固有名詞補正と一緒にだけ有効にできる" do
+    sign_in_with_magic_link(@admin)
+    base = { name: "x", ai_enabled: true, transcription_method: "browser", cloud_correction: true }
+    post @path, params: base.merge(auto_tagging: true), as: :json
+    assert_response :unprocessable_content
+    post @path, params: base, as: :json
+    created = response.parsed_body.fetch("data")
+    assert_equal false, created.fetch("auto_tagging")
+    patch "#{@path}/#{created.fetch("id")}", params: { proper_noun_correction: true, auto_tagging: true, lock_version: created.fetch("lock_version") }, as: :json
+    assert_response :ok
+    assert_equal true, response.parsed_body.dig("data", "auto_tagging")
+    assert_equal [ false, true ], AiAuditEvent.where(event: "policy_updated").last.details.dig("changes", "auto_tagging")
+    # 固有名詞補正だけを切って、動かない自動タグ付与を有効のまま残せない。
+    patch "#{@path}/#{created.fetch("id")}", params: { proper_noun_correction: false, lock_version: created.fetch("lock_version") + 1 }, as: :json
+    assert_response :unprocessable_content
+  end
+
   test "処理の入口と一括処理の設定を変更し、既定値と範囲を返す" do
     sign_in_with_magic_link(@admin)
     get @path

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_010100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_010200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -344,6 +344,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_010100) do
     t.integer "batch_request_max_recordings", default: 20, null: false
     t.integer "batch_preparation_timeout_ms", default: 3600000, null: false
     t.bigint "storage_limit_bytes"
+    t.boolean "auto_tagging", default: false, null: false
     t.index [ "default_policy" ], name: "index_ai_usage_policies_single_default", unique: true, where: "default_policy"
     t.index [ "name" ], name: "index_ai_usage_policies_on_name", unique: true
     t.check_constraint "batch_daily_submission_limit IS NULL OR batch_daily_submission_limit >= 0", name: "ai_usage_policies_batch_daily_submission_limit_non_negative"
@@ -351,6 +352,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_010100) do
     t.check_constraint "cloud_audio_daily_ms IS NULL OR cloud_audio_daily_ms >= 0", name: "ai_usage_policies_cloud_audio_daily_ms_non_negative"
     t.check_constraint "cloud_audio_monthly_ms IS NULL OR cloud_audio_monthly_ms >= 0", name: "ai_usage_policies_cloud_audio_monthly_ms_non_negative"
     t.check_constraint "cloud_correction OR NOT proper_noun_correction", name: "ai_usage_policies_proper_nouns_need_correction"
+    t.check_constraint "proper_noun_correction OR NOT auto_tagging", name: "ai_usage_policies_tagging_needs_proper_nouns"
     t.check_constraint "storage_limit_bytes IS NULL OR storage_limit_bytes >= 0", name: "ai_usage_policies_storage_limit_bytes_non_negative"
     t.check_constraint "summary_daily_requests IS NULL OR summary_daily_requests >= 0", name: "ai_usage_policies_summary_daily_requests_non_negative"
     t.check_constraint "summary_monthly_requests IS NULL OR summary_monthly_requests >= 0", name: "ai_usage_policies_summary_monthly_requests_non_negative"
