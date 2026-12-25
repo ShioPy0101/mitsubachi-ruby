@@ -140,7 +140,6 @@ Rails.application.routes.draw do
       end
 
       namespace :organization_management do
-        get "organizations", to: "organizations#index"
         scope "organizations/:organization_id" do
           get "/", to: "organizations#show"
           patch "/", to: "organizations#update"
