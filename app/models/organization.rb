@@ -22,6 +22,8 @@ class Organization < ApplicationRecord
     has_many :operation_logs, dependent: :restrict_with_error
     has_many :system_events, dependent: :restrict_with_error
     has_many :external_shares, dependent: :restrict_with_error
+    has_many :tags, dependent: :restrict_with_error
+    has_many :drive_item_tags, dependent: :restrict_with_error
     validates :name, presence: true
 
     # 新しい組織には、作成時点の標準ポリシーを適用する。

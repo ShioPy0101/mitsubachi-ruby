@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_010100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -386,6 +386,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
     t.check_constraint "actor_kind::text = 'user'::text AND user_id IS NOT NULL AND external_share_id IS NULL OR actor_kind::text = 'external_share'::text AND user_id IS NULL OR actor_kind::text = 'anonymous'::text AND user_id IS NULL AND external_share_id IS NULL", name: "drive_item_access_logs_actor_consistency"
   end
 
+  create_table "drive_item_tags", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "drive_item_id", null: false
+    t.bigint "tag_id", null: false
+    t.string "source", null: false
+    t.bigint "created_by_user_id"
+    t.datetime "removed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "created_by_user_id" ], name: "index_drive_item_tags_on_created_by_user_id"
+    t.index [ "drive_item_id", "tag_id" ], name: "idx_drive_item_tags_pair", unique: true
+    t.index [ "tag_id", "drive_item_id" ], name: "idx_visible_drive_item_tags_by_tag", where: "(removed_at IS NULL)"
+    t.check_constraint "source::text = ANY (ARRAY['manual'::character varying, 'automatic'::character varying]::text[])", name: "drive_item_tags_source"
+  end
+
   create_table "drive_items", force: :cascade do |t|
     t.string "blob_path"
     t.string "content_type"
@@ -407,6 +422,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
     t.datetime "updated_at", null: false
     t.string "upload_ip_address"
     t.index [ "deleted_at" ], name: "index_drive_items_on_deleted_at"
+    t.index [ "id", "organization_id" ], name: "idx_drive_items_tenant", unique: true
     t.index [ "organization_id", "file_hash" ], name: "index_non_purged_drive_items_on_org_and_hash", where: "(purged_at IS NULL)"
     t.index [ "organization_id", "file_size" ], name: "index_drive_items_on_storage_usage", where: "((purged_at IS NULL) AND (item_type = 0))"
     t.index [ "organization_id", "parent_id", "name", "extension" ], name: "index_active_drive_items_on_org_parent_name_extension", unique: true, where: "((deleted_at IS NULL) AND (purged_at IS NULL))"
@@ -600,6 +616,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
     t.index [ "trace_id" ], name: "index_system_events_on_trace_id"
   end
 
+  create_table "tags", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "name", null: false
+    t.string "normalized_name", null: false
+    t.string "origin_name"
+    t.datetime "deleted_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "id", "organization_id" ], name: "idx_tags_tenant", unique: true
+    t.index [ "organization_id", "normalized_name" ], name: "idx_active_tags_name", unique: true, where: "(deleted_at IS NULL)"
+    t.index [ "organization_id", "origin_name" ], name: "idx_tags_origin_name", unique: true
+  end
+
   create_table "upload_attempts", force: :cascade do |t|
     t.string "block_reason"
     t.string "client_upload_id", null: false
@@ -746,6 +775,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
   add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "organizations"
   add_foreign_key "drive_item_access_logs", "users"
+  add_foreign_key "drive_item_tags", "drive_items", column: [ "drive_item_id", "organization_id" ], primary_key: [ "id", "organization_id" ]
+  add_foreign_key "drive_item_tags", "organizations"
+  add_foreign_key "drive_item_tags", "tags", column: [ "tag_id", "organization_id" ], primary_key: [ "id", "organization_id" ]
+  add_foreign_key "drive_item_tags", "users", column: "created_by_user_id", on_delete: :nullify
   add_foreign_key "drive_items", "drive_items", column: "parent_id"
   add_foreign_key "drive_items", "organizations"
   add_foreign_key "drive_items", "users", column: "owner_user_id"
@@ -773,6 +806,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
   add_foreign_key "organizations", "ai_usage_policies", on_delete: :restrict
   add_foreign_key "system_events", "organizations"
   add_foreign_key "system_events", "users", column: "related_user_id"
+  add_foreign_key "tags", "organizations"
   add_foreign_key "upload_attempts", "drive_items"
   add_foreign_key "upload_attempts", "organizations"
   add_foreign_key "upload_attempts", "users"
