@@ -62,6 +62,7 @@ Rails.application.routes.draw do
         resource :upload_policy, only: :show, controller: :organization_upload_policies
         resource :audio_preferences, only: :show, controller: :organization_audio_preferences
         resources :ai_audio_uploads, only: :create
+        resources :ai_audio_submissions, only: %i[index show create], param: :submission_id
         resources :ai_audio_jobs, only: %i[index create show] do
           post :retry_split, on: :member
           post :complete_browser_vad, on: :member
