@@ -25,12 +25,14 @@ module DriveItems
       @organization = organization
     end
 
+    # 画面に出す値。trash は used の内数で、通常のファイルは used - trash。ゴミ箱への移動と復元では内訳だけが変わる。
     def usage
-      { limit_bytes: limit_bytes, used_bytes: used_bytes }
+      used, trash = files.pick(Arel.sql("COALESCE(SUM(file_size), 0)"), Arel.sql("COALESCE(SUM(file_size) FILTER (WHERE deleted_at IS NOT NULL), 0)"))
+      { storage_limit_bytes: limit_bytes, storage_used_bytes: used.to_i, storage_trash_bytes: trash.to_i }
     end
 
     def used_bytes
-      @organization.drive_items.not_purged.file.sum(:file_size)
+      files.sum(:file_size)
     end
 
     # 保存前の早い段階の確認。ロックしないので、確定するときに reserve! でもう一度確かめる。
@@ -54,6 +56,10 @@ module DriveItems
     end
 
     private
+
+    def files
+      @organization.drive_items.not_purged.file
+    end
 
     # ポリシーの変更を次の保存から効かせるため、読み込み済みの関連を使わない。
     def limit_bytes

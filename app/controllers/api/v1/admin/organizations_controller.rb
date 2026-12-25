@@ -84,8 +84,8 @@ class Api::V1::Admin::OrganizationsController < Api::V1::Admin::BaseController
       description: organization.description,
       users_count: organization.organization_memberships.active.count,
       drive_items_count: drive_items.count,
-      storage_bytes: storage.fetch(:used_bytes),
-      storage_limit_bytes: storage.fetch(:limit_bytes),
+      storage_bytes: storage.fetch(:storage_used_bytes),
+      **storage.slice(:storage_limit_bytes, :storage_trash_bytes),
       created_at: organization.created_at,
       updated_at: organization.updated_at
     }
