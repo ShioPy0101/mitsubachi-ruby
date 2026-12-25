@@ -606,7 +606,7 @@ class DriveItemsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "missing_parent", item.fetch("conflict_type")
     assert_equal false, item.fetch("parent_exists")
     assert_equal "restore_to_root", item.fetch("recommended_resolution")
-    assert_equal "/共有ドライブ", item.dig("after", "parent_path")
+    assert_equal "/ドライブ", item.dig("after", "parent_path")
     assert_match "元の復元先フォルダ", item.dig("before", "reason")
   end
 
@@ -983,7 +983,7 @@ class DriveItemsControllerTest < ActionDispatch::IntegrationTest
     assert_response :ok
     assert_equal(
       [
-        { "id" => nil, "name" => "共有ドライブ" },
+        { "id" => nil, "name" => "ドライブ" },
         { "id" => h1.id, "name" => "h1" },
         { "id" => h2.id, "name" => "h2" },
         { "id" => h3.id, "name" => "h3" },

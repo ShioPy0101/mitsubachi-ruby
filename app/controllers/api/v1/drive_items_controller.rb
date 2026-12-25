@@ -1021,7 +1021,7 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def root_breadcrumbs
-    [ { id: nil, name: "共有ドライブ" } ]
+    [ { id: nil, name: "ドライブ" } ]
   end
 
   def move_destination_organization(parent_id)

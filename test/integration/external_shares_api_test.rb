@@ -86,7 +86,7 @@ class ExternalSharesApiTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  test "organization IDなしでも所属先の共有ドライブアイテムを外部公開できる" do
+  test "organization IDなしでも所属先のドライブアイテムを外部公開できる" do
     @user.organization_memberships.create!(
       organization: organizations(:two),
       role: :member,
@@ -96,7 +96,7 @@ class ExternalSharesApiTest < ActionDispatch::IntegrationTest
 
     post api_v1_external_shares_url, params: {
       external_share: {
-        name: "共有ドライブ公開",
+        name: "ドライブ公開",
         drive_item_ids: [ drive_items(:two).id ],
         folder_share_mode: "snapshot"
       }
