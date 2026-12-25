@@ -30,7 +30,7 @@ class Api::V1::OrganizationInvitationsController < ApplicationController
     )
 
     render json: {
-      message: result.invite.tenant_creation? ? "テナントを作成しました" : "組織に参加しました",
+      message: result.invite.tenant_creation? ? "組織を作成しました" : "組織に参加しました",
       membership: membership_json(result.membership)
     }, status: :ok
   rescue OrganizationInvitations::AcceptanceService::Failure => error
@@ -46,7 +46,7 @@ class Api::V1::OrganizationInvitationsController < ApplicationController
       kind: invite.tenant_creation? ? "tenant_creation" : "membership",
       organization: {
         id: invite.destination_organization&.id,
-        name: invite.destination_name
+        name: invite.destination_name(current_user)
       },
       invited_by: invite.invited_by_user && {
         id: invite.invited_by_user.id,

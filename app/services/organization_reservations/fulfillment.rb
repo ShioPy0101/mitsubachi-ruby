@@ -17,7 +17,7 @@ module OrganizationReservations
       reservation.lock!
       raise Unavailable unless reservation.pending?
 
-      organization = Organization.create!(name: reservation.organization_name, ai_usage_policy: reservation.ai_usage_policy,
+      organization = Organization.create!(name: reservation.tenant_name(user), ai_usage_policy: reservation.ai_usage_policy,
         audio_only_uploads: reservation.audio_only_uploads)
       membership = OrganizationMembership.create!(user: user, organization: organization, role: :organization_admin, status: :active, joined_at: now)
       reservation.update!(organization: organization, completed_at: now)

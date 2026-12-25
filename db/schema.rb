@@ -545,7 +545,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_000600) do
 
   create_table "organization_reservations", force: :cascade do |t|
     t.string "admin_name", null: false
-    t.string "organization_name", null: false
+    t.string "organization_name"
     t.boolean "audio_only_uploads", default: false, null: false
     t.bigint "ai_usage_policy_id", null: false
     t.bigint "created_by_user_id", null: false

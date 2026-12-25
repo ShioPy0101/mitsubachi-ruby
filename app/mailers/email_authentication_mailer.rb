@@ -2,6 +2,7 @@ class EmailAuthenticationMailer < ApplicationMailer
   def registration_link
     # organization は、更新前にキューに入ったメールのために残す。
     @organization_name = params[:organization_name] || params.fetch(:organization).name
+    @creates_organization = params[:creates_organization]
     assign_authentication_mail_values
 
     mail(

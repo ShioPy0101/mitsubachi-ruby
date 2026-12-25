@@ -18,7 +18,11 @@ module Auth
     RequestResult = Data.define(:email, :token, :user, :organization, :organizations, :organization_invite, :authentication) do
       # 登録の案内に載せる参加先。テナントを作る招待では、まだ組織が無い。
       def destination_name
-        organization_invite&.destination_name
+        organization_invite&.destination_name(user)
+      end
+
+      def creates_organization?
+        !!organization_invite&.tenant_creation?
       end
     end
 
@@ -299,7 +303,7 @@ module Auth
     def create_tenant_from_invite!(invite, user, now)
       OrganizationReservations::Fulfillment.call(invite: invite, user: user, now: now)
     rescue OrganizationReservations::Fulfillment::Unavailable
-      raise Failure.new("この招待コードではテナントを作成できません", :conflict, code: :reservation_closed)
+      raise Failure.new("この招待コードでは組織を作成できません", :conflict, code: :reservation_closed)
     end
 
     def expire_active_login_authentications!(email, now)

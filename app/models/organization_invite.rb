@@ -40,9 +40,9 @@ class OrganizationInvite < ApplicationRecord
     organization_reservation_id.present? || organization_reservation.present?
   end
 
-  # 利用者に見せる参加先の名前。予約では、作成されるテナントの名前。
-  def destination_name
-    tenant_creation? ? organization_reservation.organization_name : organization&.name
+  # 利用者に見せる参加先の名前。予約では、user が使ったときに作成される組織の名前。
+  def destination_name(user = nil)
+    tenant_creation? ? organization_reservation.tenant_name(user) : organization&.name
   end
 
   # 参加した（する）組織。予約では、テナントを作るまで nil。

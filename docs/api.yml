@@ -504,6 +504,13 @@ paths:
                     type: string
                   data:
                     $ref: "#/components/schemas/User"
+                  created_organization:
+                    type: object
+                    nullable: true
+                    description: The organization created by a tenant_creation invitation.
+                    properties:
+                      id: { type: integer }
+                      name: { type: string }
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -537,6 +544,13 @@ paths:
                     type: string
                   data:
                     $ref: "#/components/schemas/User"
+                  created_organization:
+                    type: object
+                    nullable: true
+                    description: The organization created by a tenant_creation invitation.
+                    properties:
+                      id: { type: integer }
+                      name: { type: string }
         "400":
           $ref: "#/components/responses/Error"
         "401":
@@ -2571,10 +2585,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [admin_name, organization_name, ai_usage_policy_id]
+              required: [admin_name, ai_usage_policy_id]
               properties:
                 admin_name: { type: string, maxLength: 100, description: Shown to system administrators only. }
-                organization_name: { type: string, maxLength: 100, description: Shown to the invitee; the first name of the tenant. }
+                organization_name: { type: string, nullable: true, maxLength: 100, description: "First name of the organization. When omitted, it is named after the invitee: {display_name}の組織." }
                 ai_usage_policy_id: { type: integer, description: Applied by reference. Its limits are not copied. }
                 audio_only_uploads: { type: boolean, default: false }
                 email: { type: string, nullable: true, description: Restricts the code to one address. }
@@ -4911,6 +4925,7 @@ components:
             name:
               type: string
               nullable: true
+              description: null while a tenant_creation invitation without a fixed name is read by a guest.
         invited_by:
           type: object
           nullable: true

@@ -47,7 +47,7 @@ module OrganizationInvitations
         end
         invite.update!(used_at: now, used_by_user: user, stand_by_at: nil, stand_by_user: nil)
       rescue OrganizationReservations::Fulfillment::Unavailable
-        raise_failure(:reservation_closed, "この招待コードではテナントを作成できません", :conflict)
+        raise_failure(:reservation_closed, "この招待コードでは組織を作成できません", :conflict)
       rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
         raise if invite&.tenant_creation?
 

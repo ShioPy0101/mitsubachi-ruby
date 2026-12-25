@@ -7,7 +7,8 @@ class CreateOrganizationReservations < ActiveRecord::Migration[8.1]
   def change
     create_table :organization_reservations do |t|
       t.string :admin_name, null: false
-      t.string :organization_name, null: false
+      # 指定が無ければ、作るときに招待コードの利用者の表示名から決める。
+      t.string :organization_name
       t.boolean :audio_only_uploads, null: false, default: false
       t.references :ai_usage_policy, null: false, foreign_key: { on_delete: :restrict }
       t.references :created_by_user, null: false, foreign_key: { to_table: :users }

@@ -62,6 +62,46 @@ class OrganizationReservationsTest < ActionDispatch::IntegrationTest
     assert_equal 1, Organization.where(name: "新しいテナント").count
   end
 
+  test "組織名の指定が無ければ表示名から決め、作成した組織を認証の応答で返す" do
+    code = reserve!(organization_name: " ").dig("invite", "code")
+    sign_out :user
+    get "/api/v1/organization_invitations/#{code}"
+    assert_nil response.parsed_body.dig("invitation", "organization", "name")
+
+    perform_enqueued_jobs do
+      post "/api/v1/auth/create", params: { email: "maru@example.com", invite_code: code, display_name: "丸山" }, as: :json
+      assert_response :ok
+    end
+    mail = ActionMailer::Base.deliveries.last
+    [ mail.text_part, mail.html_part ].each { |part| assert_includes part.decoded, "組織「丸山の組織」が作成されます" }
+    post "/api/v1/auth/verify", params: { token: mail.text_part.decoded[/token=([^&\s]+)/, 1] }, as: :json
+    assert_response :ok
+    organization = User.find_by!(email: "maru@example.com").organization
+    assert_equal({ "id" => organization.id, "name" => "丸山の組織" }, response.parsed_body["created_organization"])
+  end
+
+  test "ログイン済みの利用者には、作成される組織名を承諾の前に示す" do
+    users(:one).update!(display_name: "既存の利用者")
+    data = reserve!(organization_name: nil)
+    sign_in_with_magic_link(users(:one))
+    assert_nil response.parsed_body["created_organization"]
+    path = "/api/v1/organization_invitations/#{data.dig("invite", "code")}"
+    get path
+    assert_equal "既存の利用者の組織", response.parsed_body.dig("invitation", "organization", "name")
+    assert_difference -> { Organization.count }, 1 do
+      2.times { post "#{path}/accept", as: :json }
+    end
+    assert_response :conflict
+    # 応答を失っても、読み直せば作成した組織が分かる。
+    get path
+    assert_equal OrganizationReservation.find(data["id"]).organization_id, response.parsed_body.dig("invitation", "organization", "id")
+    assert response.parsed_body.dig("invitation", "accepted_at")
+  end
+
+  test "表示名が無い利用者の組織にも名前を付ける" do
+    assert_equal "新しい組織", OrganizationReservation.new.tenant_name(User.new)
+  end
+
   test "予約の後のポリシーの変更は、作成するテナントに適用される" do
     data = reserve!
     ai_usage_policies(:gemini).update!(storage_limit_bytes: 5)
@@ -132,7 +172,7 @@ class OrganizationReservationsTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
     sign_in_with_magic_link(@admin)
     base = { admin_name: "a", organization_name: "b", ai_usage_policy_id: ai_usage_policies(:gemini).id }
-    [ base.merge(admin_name: " "), base.merge(organization_name: ""), base.merge(ai_usage_policy_id: 0), base.merge(audio_only_uploads: "yes"),
+    [ base.merge(admin_name: " "), base.merge(organization_name: "あ" * 101), base.merge(ai_usage_policy_id: 0), base.merge(audio_only_uploads: "yes"),
       base.merge(expires_at: 1.day.ago.iso8601), base.merge(expires_at: 60.days.from_now.iso8601), base.merge(expires_at: "x") ].each do |input|
       assert_no_difference [ "OrganizationReservation.count", "OrganizationInvite.count" ] do
         post @path, params: input, as: :json

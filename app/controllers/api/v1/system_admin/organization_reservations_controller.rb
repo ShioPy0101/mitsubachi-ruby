@@ -34,7 +34,7 @@ class Api::V1::SystemAdmin::OrganizationReservationsController < Api::V1::System
     return render_validation([ "AI利用ポリシーを選択してください" ]) unless policy
     return render_validation([ "許可するファイル形式を指定してください" ]) unless [ true, false, nil ].include?(input["audio_only_uploads"])
 
-    reservation = OrganizationReservation.new(admin_name: input["admin_name"].to_s, organization_name: input["organization_name"].to_s,
+    reservation = OrganizationReservation.new(admin_name: input["admin_name"].to_s, organization_name: input["organization_name"]&.to_s,
       ai_usage_policy: policy, audio_only_uploads: input["audio_only_uploads"] == true, created_by_user: current_user)
     OrganizationReservation.transaction do
       reservation.save!
