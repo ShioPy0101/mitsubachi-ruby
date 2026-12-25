@@ -16,6 +16,20 @@ module AiMaterials
     # Bulk leases are bounded so one call stays short and its row locks brief.
     MAX_LEASE = 100
     LEASE_ORDERS = %w[fair fifo].freeze
+    # When each organization and member of ready was last served, for the
+    # "fair" order ($1: since when). Only recent turns matter, which keeps the
+    # look-up on the index.
+    SERVED_SQL = <<~SQL.freeze
+      served AS (
+        SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
+        FROM ai_audio_transcription_batches AS batch
+        JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
+        WHERE batch.claimed_at > $1
+          AND job.organization_id IN (SELECT organization_id FROM ready)
+        GROUP BY 1, 2
+      ),
+      organizations AS (SELECT organization_id, max(served_at) AS served_at FROM served GROUP BY 1)
+    SQL
 
     class Unavailable < StandardError; end
     class InvalidResult < StandardError; end
@@ -76,6 +90,11 @@ module AiMaterials
       end
     end
 
+    # バッチの範囲が元音声のどこを占めるか。分け方だけが違う計画どうしを比べる。
+    def self.source_ranges(parts)
+      TranscriptWords.merge_ranges(parts.map { |part| part.values_at("source_start_ms", "source_end_ms") })
+    end
+
     def claim
       10.times do
         data = AiAudioTranscriptionBatch.transaction do
@@ -110,6 +129,25 @@ module AiMaterials
         locked = ready_batches(now).where(id: ids).lock("FOR UPDATE OF ai_audio_transcription_batches SKIP LOCKED")
           .includes(:ai_audio_transcription_request, ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
         lease_all!(ids.filter_map { |id| locked[id] }, now)
+      end
+    end
+
+    # Leases up to limit planned requests of batch submissions: every ready
+    # batch of a request together, so the plan survives a restart of the
+    # worker. The order is as for "fair" above.
+    #
+    # 1つの要求の組は、1つの Worker に全部渡すか、まったく渡さないかのどちらか。バッチの行だけを SKIP LOCKED で
+    # 取ると、同時に呼んだ Worker が組の一部ずつを受け取り、別々の要求として送ってしまう。
+    def lease_groups(limit:)
+      raise InvalidResult unless limit.is_a?(Integer) && limit.between?(1, MAX_LEASE)
+
+      now = Time.current
+      AiAudioTranscriptionBatch.transaction do
+        requests = lease_group_candidates(now, limit)
+        next [] if requests.empty?
+
+        held = SubmissionPlan.try_lock(requests.map(&:first).uniq)
+        lease_all!(lock_requests(requests.select { |submission_id, _| held.include?(submission_id) }, now), now)
       end
     end
 
@@ -242,7 +280,8 @@ module AiMaterials
     end
 
     def fail(id, token, payload)
-      with_lease(id, token, lock_job: true) do |batch|
+      # 組み直すと組の番号を採るので、ジョブより先に submission をロックする。
+      with_lease(id, token, lock_job: true, lock_submission: payload["replacement"].is_a?(Array)) do |batch|
         now = Time.current
         requested_time = payload["retry_at"]
         begin
@@ -361,29 +400,61 @@ module AiMaterials
           ORDER BY available_at, id LIMIT $2
         SQL
       else
-        # Only recent turns matter, which keeps the look-up on the index.
         <<~SQL
-          WITH ready AS (#{ready}),
-          served AS (
-            SELECT job.organization_id, job.organization_membership_id AS membership_id, max(batch.claimed_at) AS served_at
-            FROM ai_audio_transcription_batches AS batch
-            JOIN ai_audio_jobs AS job ON job.id = batch.ai_audio_job_id
-            WHERE batch.claimed_at > $3
-              AND job.organization_id IN (SELECT organization_id FROM ready)
-            GROUP BY 1, 2
-          ),
-          organizations AS (SELECT organization_id, max(served_at) AS served_at FROM served GROUP BY 1)
+          WITH ready AS (#{ready}), #{SERVED_SQL}
           SELECT ready.id FROM ready
           LEFT JOIN organizations USING (organization_id)
           LEFT JOIN served USING (organization_id, membership_id)
-          WHERE ready.owner_rank <= $1
+          WHERE ready.owner_rank <= $2
           ORDER BY organizations.served_at NULLS FIRST, served.served_at NULLS FIRST, ready.available_at, ready.id
-          LIMIT $2
+          LIMIT $3
         SQL
       end
       binds = [ bind("per_owner", per_owner, ActiveModel::Type::Integer.new), bind("limit", limit, ActiveModel::Type::Integer.new) ]
-      binds << bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new) unless order == "fifo"
+      binds.unshift(bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new)) unless order == "fifo"
       connection.select_values(sql, "AI transcription lease candidates", binds).map(&:to_i)
+    end
+
+    # The requests to lease, as [submission id, dispatch group], in order.
+    def lease_group_candidates(now, limit)
+      ready = ready_batches(now, planned: true).select(
+        "ai_audio_transcription_batches.id, ai_audio_transcription_batches.available_at, ai_audio_transcription_batches.dispatch_group, " \
+        "ai_audio_jobs.ai_audio_submission_id AS submission_id, " \
+        "ai_audio_jobs.organization_id AS organization_id, ai_audio_jobs.organization_membership_id AS membership_id"
+      ).to_sql
+      sql = <<~SQL
+        WITH ready AS (#{ready}), #{SERVED_SQL}
+        SELECT submission_id, dispatch_group FROM ready
+        LEFT JOIN organizations USING (organization_id)
+        LEFT JOIN served USING (organization_id, membership_id)
+        GROUP BY submission_id, dispatch_group
+        ORDER BY max(organizations.served_at) NULLS FIRST, max(served.served_at) NULLS FIRST,
+          min(ready.available_at), submission_id, dispatch_group
+        LIMIT $2
+      SQL
+      binds = [ bind("served_since", now - 1.day, ActiveRecord::Type::DateTime.new), bind("limit", limit, ActiveModel::Type::Integer.new) ]
+      AiAudioTranscriptionBatch.connection.select_rows(sql, "AI transcription request candidates", binds).map { |row| row.map(&:to_i) }
+    end
+
+    # requests の、送れるバッチをすべてロックして順に返す。候補を選んでからロックするまでに、ほかの Worker の
+    # 貸し出しや組み直しが確定していることがあるので、submission をロックした後に組を読み直す。
+    # 結果の保存などがバッチを1つでもロックしていれば、その組は次の機会に回す。待つと、逆の順でロックする処理と
+    # 待ち合うことがあり、残りだけを渡すと組が分かれる。
+    def lock_requests(requests, now)
+      return [] if requests.empty?
+
+      ready = ready_batches(now, planned: true)
+        .where(ai_audio_jobs: { ai_audio_submission_id: requests.map(&:first) }, dispatch_group: requests.map(&:last))
+      members = ready.order(:ai_audio_job_id, :position)
+        .pluck("ai_audio_jobs.ai_audio_submission_id", "ai_audio_transcription_batches.dispatch_group", "ai_audio_transcription_batches.id")
+        .group_by { |submission_id, group, _| [ submission_id, group ] }.transform_values { |rows| rows.map(&:last) }
+      locked = ready.where(id: members.values_at(*requests).compact.flatten)
+        .lock("FOR UPDATE OF ai_audio_transcription_batches SKIP LOCKED")
+        .includes(:ai_audio_transcription_request, ai_audio_job: [ :organization, { organization_membership: :user } ]).index_by(&:id)
+      requests.flat_map do |request|
+        batches = members.fetch(request, []).map { |id| locked[id] }
+        batches.all? ? batches : []
+      end
     end
 
     def bind(name, value, type)
@@ -431,6 +502,7 @@ module AiMaterials
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
           audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts,
+          submission_id: (job.ai_audio_submission_id if batch.dispatch_group), dispatch_group: batch.dispatch_group,
           saved_response: TranscriptionRequests.saved_response(batch) }.compact
       end
     end
@@ -494,23 +566,39 @@ module AiMaterials
     def replace!(batch, replacement, maximum, now, attempts:, **details)
       segments = batch.ai_audio_job.ai_audio_segments.where(id: batch.segment_ids).to_a
       first, *remaining = self.class.plan!(replacement, segments)
-      ranges = ->(parts) { TranscriptWords.merge_ranges(parts.map { |part| part.values_at("source_start_ms", "source_end_ms") }) }
-      raise InvalidResult unless first && ranges.call([ first, *remaining ].flat_map { |plan| plan[:parts] }) == ranges.call(batch.parts)
+      raise InvalidResult unless first && self.class.source_ranges([ first, *remaining ].flat_map { |plan| plan[:parts] }) == self.class.source_ranges(batch.parts)
 
       previous_retry_count = [ batch.attempts - 1, 0 ].max
       batch.update!(**first, state: "queued", available_at: now, lease_token: nil, lease_expires_at: nil,
         attempts: attempts)
       collection = batch.ai_audio_job.ai_audio_transcription_batches
       position = collection.maximum(:position)
+      group = SubmissionPlan.next_group(batch.ai_audio_job.ai_audio_submission) if batch.dispatch_group && remaining.any?
       remaining.each_with_index do |plan, index|
-        collection.create!(**plan, position: position + index + 1, available_at: now)
+        collection.create!(**plan, position: position + index + 1, available_at: now, dispatch_group: group && group + index)
       end
       audit(batch, "repacked", maximum_audio_ms: maximum, retry_count: previous_retry_count, **details)
     end
 
-    def ready_batches(now)
+    # planned: 一括処理の、計画が決まったバッチ。それ以外は従来の時間窓でまとめるバッチで、計画を待っている
+    # 一括処理のバッチはどちらにも含めない（先に送ると、残りの録音とまとめられず要求が増える）。
+    def ready_batches(now, planned: false)
       relation = AiAudioTranscriptionBatch.available(now).joins(:ai_audio_job)
         .where(ai_audio_jobs: { state: "completed", cloud_transcription_provider: "gemini_transcribe" })
+      relation = if planned
+        # 組の一部がまだ送られているか、結果を1つずつ保存している途中なら、残りがそろうまで待つ。
+        relation.where.not(dispatch_group: nil).where(<<~SQL, now: now)
+          NOT EXISTS (
+            SELECT 1 FROM ai_audio_transcription_batches AS sibling
+            JOIN ai_audio_jobs AS sibling_job ON sibling_job.id = sibling.ai_audio_job_id
+            WHERE sibling_job.ai_audio_submission_id = ai_audio_jobs.ai_audio_submission_id
+              AND sibling.dispatch_group = ai_audio_transcription_batches.dispatch_group
+              AND sibling.state = 'running' AND sibling.lease_expires_at > :now
+          )
+        SQL
+      else
+        relation.where(dispatch_group: nil).merge(AiAudioJob.processed_by("drive"))
+      end
       return relation unless BrowserRun.available?
 
       relation.where(<<~SQL)
@@ -546,9 +634,10 @@ module AiMaterials
       raise Unavailable unless eligible?(job) && item && job.source_sha256.present? && item.file_hash == job.source_sha256
     end
 
-    def with_lease(id, token, lock_job: false, allow_completed: false)
+    def with_lease(id, token, lock_submission: false, lock_job: false, allow_completed: false)
       batch = AiAudioTranscriptionBatch.find(id)
       AiAudioTranscriptionBatch.transaction do
+        SubmissionPlan.lock!(batch.ai_audio_job.ai_audio_submission) if lock_submission && batch.dispatch_group
         batch.ai_audio_job.lock! if lock_job
         batch.lock!
         next if allow_completed && batch.state == "completed"
