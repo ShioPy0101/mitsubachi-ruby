@@ -4,6 +4,8 @@ class Api::V1::AiAudioSubmissionsController < ApplicationController
   include AiAudioSubmissionErrors
 
   PER_PAGE = 20
+  # position 列（integer）に収まらない値で問い合わせない。
+  MAX_POSITION = 2**31 - 2
 
   before_action :authenticate_user!
   before_action :set_current_organization
@@ -22,7 +24,8 @@ class Api::V1::AiAudioSubmissionsController < ApplicationController
     page = scope.order(id: :desc).limit(PER_PAGE + 1).to_a
     records = page.first(PER_PAGE)
     progress = AiMaterials::SubmissionProgress.for(records)
-    render json: { data: records.map { |record| submission_json(record, progress) },
+    materials = AiMaterials::SubmissionMaterials.counts(records)
+    render json: { data: records.map { |record| submission_json(record, progress).merge(material_count: materials.fetch(record.id, 0)) },
       meta: { next_before: (records.last.id if page.size > PER_PAGE) }, usage: quota.usage }
   end
 
@@ -31,7 +34,23 @@ class Api::V1::AiAudioSubmissionsController < ApplicationController
     record = submissions.find_by!(submission_id: requested_id)
     jobs = record.ai_audio_jobs.where(organization: current_organization).order(:id)
       .includes(:source, :ai_audio_submission, ai_audio_segments: :ai_audio_analysis)
-    render json: { data: submission_json(record, AiMaterials::SubmissionProgress.for([ record ])).merge(jobs: jobs.map(&:status_json)) }
+    counts = jobs.to_h { |job| [ job.id, AiMaterials::SubmissionMaterials.count_for(job) ] }
+    render json: { data: submission_json(record, AiMaterials::SubmissionProgress.for([ record ])).merge(material_count: counts.values.sum,
+      jobs: jobs.map { |job| job.status_json.merge(material_count: counts.fetch(job.id)) }) }
+  end
+
+  # 1つの元音声から生成した素材の一覧。素材は多くなり得るので、詳細には含めず、開いた元音声の分だけ読む。
+  def materials
+    response.headers["Cache-Control"] = "private, no-store"
+    after = params[:after].present? ? Integer(params[:after], 10, exception: false) : 0
+    unless after&.between?(0, MAX_POSITION)
+      return render_api_error(:bad_request, "素材の位置が正しくありません", status: :bad_request)
+    end
+
+    # 本人の submission の中からジョブを探すので、別の組織・別のメンバー・別の submission のジョブは存在しないものとして扱う。
+    record = submissions.find_by!(submission_id: requested_id)
+    job = record.ai_audio_jobs.where(organization: current_organization).find(params[:job_id])
+    render json: AiMaterials::SubmissionMaterials.new(organization: current_organization, job: job).page(after: after)
   end
 
   def create
