@@ -54,7 +54,7 @@ module Auth
 
     def check_registration_invite!(code)
       invite = OrganizationInvite.find_by(code: code) if code.is_a?(String) && code.bytesize <= 128
-      validate_invite_for_registration!(invite, Time.current)
+      validate_invite_available!(invite, Time.current)
     end
 
     def verify(raw_token, expected_purpose: nil)
@@ -76,16 +76,23 @@ module Auth
       ActiveRecord::Base.transaction do
         invite = OrganizationInvite.find_by(code: invite_code)
         invite&.lock_for_use!
-        validate_invite_for_registration!(invite, now)
+        # stand-by は「最後に申し込んだ人」を表すだけで、招待コードを占有しない。メールアドレスを誤入力した人が
+        # 待たずに入力し直せるよう、確認待ちの間の再申し込みは前の申し込みを置き換える。招待コードを消費するのは
+        # verify_token! だけで、同時の申し込みと確認は lock_for_use! で直列になる。
+        validate_invite_available!(invite, now)
         validate_invite_email!(invite, email)
         existing_user = find_user_by_email(email)
-        existing_user&.lock!
-        validate_user_for_registration!(existing_user, invite)
+        lock_registration_users!(invite, existing_user)
+        validate_user_for_registration!(existing_user, invite, now)
+        release_replaced_stand_by_user!(invite, existing_user)
         validate_display_name_for_registration!(display_name, invite, existing_user)
-        clear_stale_stand_by!(existing_user, now) if existing_user.present?
+        clear_unusable_stand_by!(existing_user, invite, now) if existing_user.present?
 
-        stand_by_user = existing_user || User.new(email: email, organization: invite.organization)
-        stand_by_user.display_name = display_name if display_name.present? && stand_by_user.display_name.blank?
+        stand_by_user = existing_user || User.new(email: email)
+        # 登録を終えていない利用者は、入力し直した内容で始める。release_replaced_stand_by_user! で外れた組織もここで戻す。
+        incomplete = existing_user.nil? || registration_incomplete?(existing_user)
+        stand_by_user.organization ||= invite.organization if incomplete
+        stand_by_user.display_name = display_name if display_name.present? && (incomplete || stand_by_user.display_name.blank?)
         stand_by_user.password = SecureRandom.base64(32) unless stand_by_user.persisted?
         stand_by_user.save!
         expire_active_registration_authentications!(invite, now)
@@ -205,11 +212,6 @@ module Auth
       VerificationResult.new(verified_user, authentication.organization_invite, authentication.purpose)
     end
 
-    def validate_invite_for_registration!(invite, now)
-      validate_invite_available!(invite, now)
-      raise Failure.new("この招待コードでは登録手続きが進行中です", :conflict, code: :registration_in_progress) if invite_stand_by_active?(invite, now)
-    end
-
     def validate_invite_available!(invite, now)
       raise Failure.new("招待コードが正しくありません", :unauthorized, code: :invalid_invitation) if invite.nil?
       raise Failure.new("この招待は取り消されています", :unauthorized, code: :invitation_revoked) if invite.revoked?
@@ -223,11 +225,11 @@ module Auth
       raise Failure.new("招待されたメールアドレスを入力してください", :unauthorized, code: :invitation_email_mismatch)
     end
 
-    def validate_user_for_registration!(user, invite)
+    def validate_user_for_registration!(user, invite, now)
       return if user.nil?
       raise Failure.new("このユーザーは停止されています", :unauthorized) if user.suspended?
       raise Failure.new("このメールアドレスはすでにこのorganizationへ参加しています", :conflict) if !invite.tenant_creation? && user.organization_memberships.active.exists?(organization: invite.organization)
-      raise Failure.new("このメールアドレスは現在検証中です", :conflict) if active_stand_by_invite_for(user).present?
+      raise Failure.new("このメールアドレスは現在検証中です", :conflict) if active_stand_by_on_other_invite?(user, invite, now)
     end
 
     def validate_user_for_login!(user, now:)
@@ -346,16 +348,42 @@ module Auth
       user.organization_memberships.active.includes(:organization).order(:organization_id).map(&:organization)
     end
 
-    def active_stand_by_invite_for(user)
-      OrganizationInvite.where(stand_by_user: user, used_at: nil)
-                        .where("stand_by_at > ?", REGISTRATION_STAND_BY_WINDOW.ago)
-                        .first
+    # 同じ招待への再申し込みは送り直しなので数えない。取り消し・期限切れの招待は確認を終えられないので、
+    # 再発行された招待での申し込みを妨げない。
+    def active_stand_by_on_other_invite?(user, invite, now)
+      OrganizationInvite.where(stand_by_user: user, used_at: nil, revoked_at: nil)
+                        .where.not(id: invite.id)
+                        .where("expires_at > ?", now)
+                        .where("stand_by_at > ?", REGISTRATION_STAND_BY_WINDOW.ago(now))
+                        .exists?
     end
 
-    def clear_stale_stand_by!(user, now = Time.current)
+    def clear_unusable_stand_by!(user, invite, now)
       OrganizationInvite.where(stand_by_user: user, used_at: nil)
-                        .where("stand_by_at IS NULL OR stand_by_at <= ?", REGISTRATION_STAND_BY_WINDOW.ago(now))
+                        .where.not(id: invite.id)
+                        .where("stand_by_at IS NULL OR stand_by_at <= ? OR revoked_at IS NOT NULL OR expires_at <= ?",
+                          REGISTRATION_STAND_BY_WINDOW.ago(now), now)
                         .update_all(stand_by_user_id: nil, stand_by_at: nil, updated_at: now)
+    end
+
+    # 置き換える利用者と新しい利用者の両方を更新し得る。別の招待で2人が入れ替わる申し込みと待ち合わないよう、
+    # 常に ID の順にロックする。
+    def lock_registration_users!(invite, existing_user)
+      User.where(id: [ invite.stand_by_user_id, existing_user&.id ].compact).order(:id).lock.load
+      existing_user&.reload
+    end
+
+    # 誤入力したメールアドレスの仮の利用者が表示名を持ったままだと、正しいアドレスで同じ表示名を使えない。
+    # 監査ログが参照するので行は消さない。登録を終えたことのある利用者の情報には触れない。
+    def release_replaced_stand_by_user!(invite, next_user)
+      previous = invite.stand_by_user
+      return if previous.nil? || previous == next_user || !registration_incomplete?(previous)
+
+      previous.update_columns(display_name: nil, organization_id: nil, updated_at: Time.current)
+    end
+
+    def registration_incomplete?(user)
+      User.registration_incomplete.exists?(id: user.id)
     end
   end
 end

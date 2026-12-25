@@ -35,4 +35,15 @@ class Deployment::MigrationVerifierTest < ActiveSupport::TestCase
     assert_equal 1, joined_user_report[:users_without_membership]
     assert_equal 1, joined_user_report[:organization_mismatches]
   end
+
+  test "メールアドレスを入力し直した前の仮ユーザーはmembership不整合として扱わない" do
+    invite = organizations(:one).organization_invites.create!(code: SecureRandom.hex(16), expires_at: 1.hour.from_now)
+    %w[typo-verifier@example.com right-verifier@example.com].each do |email|
+      Auth::MagicLinks.new.request_registration(email: email, invite_code: invite.code)
+    end
+
+    report = Deployment::MigrationVerifier.new.call
+    assert report[:valid]
+    assert_equal 0, report[:users_without_membership]
+  end
 end

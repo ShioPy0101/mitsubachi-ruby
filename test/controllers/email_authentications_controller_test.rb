@@ -13,6 +13,12 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     assert_equal message, error.fetch("message")
   end
 
+  def request_registration_token!(email, invite, display_name: nil)
+    post api_v1_auth_create_url, params: { email: email, invite_code: invite.code, display_name: display_name }
+    assert_response :ok
+    EmailAuthentication.where(email: email, purpose: "registration").order(:id).last.delivery_token
+  end
+
   def assert_generic_login_response
     assert_response :ok
     assert_equal(
@@ -380,28 +386,114 @@ class EmailAuthenticationsControllerTest < ActionDispatch::IntegrationTest
     assert_nil invite.stand_by_at
   end
 
-  test "same active invite cannot create multiple stand-by requests" do
-    invite = OrganizationInvite.create!(
-      organization: organizations(:one),
-      code: "single-standby-invite",
-      expires_at: 1.day.from_now
-    )
+  test "a mistyped email can be corrected at once and only the latest link completes the registration" do
+    invite = OrganizationInvite.create!(organization: organizations(:one), code: "retry-invite", expires_at: 1.day.from_now)
 
-    assert_difference "EmailAuthentication.count", 1 do
-      post api_v1_auth_create_url, params: {
-        email: "first-standby@example.com",
-        invite_code: invite.code
-      }
+    typo_token = request_registration_token!("typo@example.com", invite, display_name: "山田")
+    assert_nil invite.reload.used_at
+    post "/api/v1/auth/invitations/check", params: { invite_code: invite.code }, as: :json
+    assert_response :no_content
+
+    # 仮の利用者が使った表示名も、入力し直した利用者が使える。
+    token = request_registration_token!("correct@example.com", invite, display_name: "山田")
+    assert_nil invite.reload.used_at
+    assert_nil User.find_by!(email: "typo@example.com").display_name
+
+    assert_no_difference "OrganizationMembership.count" do
+      post api_v1_auth_registration_verify_url, params: { token: typo_token }
+      assert_response :unauthorized
     end
+    assert_nil invite.reload.used_at
+
+    assert_difference "OrganizationMembership.count", 1 do
+      post api_v1_auth_registration_verify_url, params: { token: token }
+      assert_response :ok
+    end
+    user = User.find_by!(email: "correct@example.com")
+    assert_equal [ user, "山田", organizations(:one) ], [ invite.reload.used_by_user, user.display_name, user.organization ]
+
+    post api_v1_auth_create_url, params: { email: "late@example.com", invite_code: invite.code }
+    assert_auth_error "この招待コードは既に使用されています", code: :invitation_consumed
+  end
+
+  test "the magic link can be sent again to the same email with a corrected display name" do
+    invite = OrganizationInvite.create!(organization: organizations(:one), code: "resend-invite", expires_at: 1.day.from_now)
+    first = request_registration_token!("resend@example.com", invite, display_name: "やまだ")
+    second = assert_no_difference("User.count") { request_registration_token!("resend@example.com", invite, display_name: "山田") }
+
+    post api_v1_auth_registration_verify_url, params: { token: first }
+    assert_auth_error "このリンクは既に使用されています", code: :authentication_failed
+    post api_v1_auth_registration_verify_url, params: { token: second }
     assert_response :ok
+    assert_equal "山田", User.find_by!(email: "resend@example.com").display_name
+  end
 
-    assert_no_difference "EmailAuthentication.count" do
-      post api_v1_auth_create_url, params: {
-        email: "second-standby@example.com",
-        invite_code: invite.code
-      }
+  test "correcting an email that belongs to a registered user leaves that account untouched and able to log in" do
+    user = users(:one)
+    user.update!(display_name: "登録済み")
+    invite = OrganizationInvite.create!(organization: organizations(:two), code: "registered-typo", expires_at: 1.day.from_now)
+    request_registration_token!(user.email, invite, display_name: "別名")
+    request_registration_token!("intended@example.com", invite, display_name: "別名")
+
+    assert_equal [ "登録済み", organizations(:one) ], [ user.reload.display_name, user.organization ]
+    assert_difference -> { EmailAuthentication.where(purpose: "login").count }, 1 do
+      post api_v1_auth_login_url, params: { email: user.email }
     end
+  end
+
+  test "an address that was replaced once can register with a later invite" do
+    first, second = %w[replaced-first replaced-second].map do |code|
+      OrganizationInvite.create!(organization: organizations(:one), code: code, expires_at: 1.day.from_now)
+    end
+    request_registration_token!("later@example.com", first)
+    request_registration_token!("someone@example.com", first)
+    token = request_registration_token!("later@example.com", second, display_name: "後から")
+
+    post api_v1_auth_registration_verify_url, params: { token: token }
+    assert_response :ok
+    user = User.find_by!(email: "later@example.com")
+    assert_equal [ organizations(:one), "後から" ], [ user.organization, user.display_name ]
+    assert user.active_membership_for(organizations(:one))
+  end
+
+  test "another usable invite cannot be started while one is waiting for the same email" do
+    invites = %w[waiting-invite other-invite].map do |code|
+      OrganizationInvite.create!(organization: organizations(:one), code: code, expires_at: 1.day.from_now)
+    end
+    request_registration_token!("waiting@example.com", invites.first)
+    post api_v1_auth_create_url, params: { email: "waiting@example.com", invite_code: invites.second.code }
     assert_response :conflict
+
+    invites.first.update!(revoked_at: Time.current)
+    request_registration_token!("waiting@example.com", invites.second)
+    assert_nil invites.first.reload.stand_by_user
+  end
+
+  test "a failed membership creation leaves the invite and the link usable" do
+    invite = OrganizationInvite.create!(organization: organizations(:one), code: "failed-join", expires_at: 1.day.from_now)
+    token = request_registration_token!("failed-join@example.com", invite)
+    original_create = OrganizationMembership.method(:create!)
+    begin
+      OrganizationMembership.define_singleton_method(:create!) { |*| raise ActiveRecord::RecordInvalid.new(OrganizationMembership.new) }
+      post api_v1_auth_registration_verify_url, params: { token: token }
+      assert_response :conflict
+    ensure
+      OrganizationMembership.define_singleton_method(:create!, original_create)
+    end
+    assert_nil invite.reload.used_at
+    post api_v1_auth_registration_verify_url, params: { token: token }
+    assert_response :ok
+    assert invite.reload.used_at
+  end
+
+  test "registration requests are rate limited by invite" do
+    invite = OrganizationInvite.create!(organization: organizations(:one), code: "limited-invite", expires_at: 1.day.from_now)
+    limit = Api::V1::EmailAuthenticationsController::AUTH_REQUEST_INVITE_LIMIT
+    limit.times { |index| request_registration_token!("limited-#{index}@example.com", invite) }
+    assert_no_difference "EmailAuthentication.count" do
+      post api_v1_auth_create_url, params: { email: "limited-over@example.com", invite_code: invite.code }
+    end
+    assert_response :too_many_requests
   end
 
   test "login expires previous active login tokens for same email" do

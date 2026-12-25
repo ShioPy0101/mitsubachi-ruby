@@ -3,6 +3,9 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   AUTH_REQUEST_IP_PERIOD = 10.minutes
   AUTH_REQUEST_EMAIL_LIMIT = 5
   AUTH_REQUEST_EMAIL_PERIOD = 15.minutes
+  # 1つの招待コードから何度でも送り直せるので、多数の宛先への大量送信に使われないよう招待ごとにも制限する。
+  AUTH_REQUEST_INVITE_LIMIT = 10
+  AUTH_REQUEST_INVITE_PERIOD = 15.minutes
   VERIFY_REQUEST_IP_LIMIT = 60
   VERIFY_REQUEST_IP_PERIOD = 10.minutes
   LOGIN_REQUEST_MESSAGE = "登録済みの場合は認証リンクを送信しました".freeze
@@ -164,6 +167,7 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
     ]
     normalized_email = normalize_email(params[:email])
     checks << rate_limit_result("auth-email", normalized_email, AUTH_REQUEST_EMAIL_LIMIT, AUTH_REQUEST_EMAIL_PERIOD) if normalized_email.present?
+    checks << rate_limit_result("auth-invite", params[:invite_code], AUTH_REQUEST_INVITE_LIMIT, AUTH_REQUEST_INVITE_PERIOD) if action_name == "create" && params[:invite_code].present?
 
     reject_rate_limited_request!(checks)
   end
