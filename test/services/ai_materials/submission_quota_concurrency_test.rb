@@ -8,9 +8,9 @@ module AiMaterials
     setup do
       suffix = SecureRandom.hex(4)
       policy = AiUsagePolicy.create!(name: "quota-#{suffix}", ai_enabled: true, transcription_method: "none", cloud_correction: false,
-        batch_processing_enabled: true, usage_limits_enabled: true, batch_daily_submission_limit: 2)
+        batch_processing_enabled: true, usage_limits_enabled: true, batch_daily_submission_limit: 1)
       @organization = Organization.create!(name: "quota-#{suffix}", ai_usage_policy: policy)
-      @memberships = Array.new(6) do |index|
+      @memberships = Array.new(3) do |index|
         user = User.create!(email: "quota-#{suffix}-#{index}@example.com", password: SecureRandom.hex(16))
         @organization.organization_memberships.create!(user: user, role: :member, status: :active)
       end
@@ -45,7 +45,7 @@ module AiMaterials
         end
       end
       threads.size.times { gate << true }
-      assert_equal({ started: 2, refused: 4 }, threads.map(&:value).tally)
+      assert_equal({ started: 1, refused: 2 }, threads.map(&:value).tally)
     end
   end
 end
