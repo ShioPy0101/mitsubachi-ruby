@@ -7,7 +7,7 @@ PR #37 の狙いを参考にした独立実装で、アプリケーションの�
 
 ## 判定
 
-- `DriveItem` / `::DriveItem` から始まる呼び出しを、複数行や safe navigation を含めて解析する。
+- `DriveItem`・`Tag`・`DriveItemTag`（`::` 付きを含む）から始まる呼び出しを、複数行や safe navigation を含めて解析する。
 - 未知のクラスメソッドも scope の可能性があるため検査する。非 DB 操作の既知メソッドだけを除外する。
 - 同じ呼び出し鎖で、実行前の `where`、`find_by`、`find_by!`、`exists?` に
   `organization_id:` / `organization:` の肯定的な Hash 条件があれば許可する。

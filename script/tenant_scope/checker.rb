@@ -1,15 +1,17 @@
 require "rubocop"
 
 module TenantScope
-  # Rails を起動せず、DriveItem 定数から始まる呼び出し鎖だけを検査する。
+  # Rails を起動せず、組織に属するモデル（MODELS）の定数から始まる呼び出し鎖だけを検査する。
   # 変数への代入やメソッド間のデータフローは追跡しない。
   class Checker
     Finding = Data.define(:path, :line, :column, :source)
     Result = Data.define(:findings, :errors)
 
+    MODELS = %w[DriveItem Tag DriveItemTag].freeze
+
     # DB を検索しない既知のクラスメソッドだけを除外する。
     # 未知のメソッドは新規 scope の可能性があるため検査対象に残す。
-    UTILITIES = %i[new storage_root storage_relative_path_for valid_storage_key? item_types].freeze
+    UTILITIES = %i[new normalize transaction storage_root storage_relative_path_for valid_storage_key? item_types].freeze
     RESETS = %i[unscoped unscope rewhere except only or].freeze
     EXECUTES = /\A(find(?!_by_sql)|first|last|take|sole|exists\?|count|sum|average|minimum|maximum|pluck|pick|ids|to_a|load|each|update|delete|destroy|insert|create)/
 
@@ -20,7 +22,7 @@ module TenantScope
 
       findings = []
       parsed.ast&.each_node(:send, :csend) do |node|
-        next unless drive_item_constant?(node.receiver)
+        next unless tenant_constant?(node.receiver)
         next if UTILITIES.include?(node.method_name)
 
         chain = call_chain(node)
@@ -34,8 +36,8 @@ module TenantScope
 
     private
 
-    def drive_item_constant?(node)
-      node&.const_type? && [ "DriveItem", "::DriveItem" ].include?(node.const_name)
+    def tenant_constant?(node)
+      node&.const_type? && MODELS.include?(node.const_name.delete_prefix("::"))
     end
 
     def call_chain(node)
