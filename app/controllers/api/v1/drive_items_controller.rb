@@ -1096,6 +1096,7 @@ class Api::V1::DriveItemsController < ApplicationController
       if drive_item.organization_id != destination_organization.id
         bytes = [ drive_item, *descendants ].sum { |item| item.file? && item.purged_at.nil? ? item.file_size.to_i : 0 }
         DriveItems::StorageQuota.new(destination_organization).reserve!(bytes) if bytes.positive?
+        detach_tags_for_transfer!([ drive_item, *descendants ])
       end
       drive_item.organization = destination_organization
       drive_item.save!
@@ -1116,6 +1117,14 @@ class Api::V1::DriveItemsController < ApplicationController
   rescue DriveItems::TreeCollector::OrganizationBoundaryError
     render_api_error(:validation_failed, "フォルダ配下に別組織の項目が含まれています", status: :unprocessable_content)
     false
+  end
+
+  # タグは組織のものなので、別の組織へ移すファイルからは外す。移動先に元の組織のタグ名を持ち込まないため。
+  # 並行する付与が消した後に入ると複合外部キーで移動が失敗するので、先にファイルの行を保持する。
+  def detach_tags_for_transfer!(items)
+    ids = items.map(&:id)
+    current_organization.drive_items.where(id: ids).order(:id).lock.pluck(:id)
+    current_organization.drive_item_tags.where(drive_item_id: ids).delete_all
   end
 
   def storage_quota

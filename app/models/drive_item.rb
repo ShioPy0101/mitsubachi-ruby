@@ -17,6 +17,8 @@ class DriveItem < ApplicationRecord
   has_many :drive_item_access_logs, dependent: :destroy
   has_many :external_share_items, dependent: :destroy
   has_many :external_shares, through: :external_share_items
+  has_many :drive_item_tags, dependent: :delete_all
+  has_many :visible_drive_item_tags, -> { visible }, class_name: "DriveItemTag"
 
   enum :item_type, {
     file: 0,
@@ -35,6 +37,10 @@ class DriveItem < ApplicationRecord
   validate :parent_does_not_create_cycle
   validate :file_fields_match_item_type
   validate :storage_key_format
+
+  # 完全削除しても行は残り、外部キーの連鎖では付与が消えない。完全削除の経路（個別・一括・ゴミ箱との置換）ごとに
+  # 消し忘れが起きないよう、状態の変化に合わせて消す。
+  after_update :delete_tag_assignments, if: -> { saved_change_to_purged_at? && purged_at.present? }
 
   scope :active, -> { where(deleted_at: nil, purged_at: nil) }
   scope :trashed, -> { where.not(deleted_at: nil).where(purged_at: nil) }
@@ -85,6 +91,10 @@ class DriveItem < ApplicationRecord
   end
 
   private
+
+  def delete_tag_assignments
+    drive_item_tags.delete_all
+  end
 
   def sync_storage_columns
     normalized_key = normalize_storage_key(storage_key.presence || blob_path.presence)
