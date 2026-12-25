@@ -2544,7 +2544,7 @@ paths:
       operationId: listAiUsagePolicies
       summary: List AI usage policies with organization counts, every organization's policy, and limit maximums.
       responses:
-        "200": { description: "data: policies, organizations: [{id, name, ai_usage_policy_id}], maximums." }
+        "200": { description: "data: policies, organizations: [{id, name, ai_usage_policy_id}], maximums, batch_setting_defaults, batch_setting_ranges." }
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
       operationId: createAiUsagePolicy
@@ -4227,6 +4227,8 @@ components:
       properties:
         name: { type: string, maxLength: 100 }
         ai_enabled: { type: boolean }
+        drive_processing_enabled: { type: boolean, default: true, description: Allow starting AI organizing from the Drive. Finished recordings stay readable when false. }
+        batch_processing_enabled: { type: boolean, default: false, description: Allow the dedicated batch page. Independent of drive_processing_enabled. }
         transcription_method: { type: string, enum: [browser, whisper, gemini, none] }
         cloud_correction: { type: boolean, description: Cloud correction and naming. Not allowed with transcription_method none. }
         proper_noun_correction:
@@ -4252,6 +4254,16 @@ components:
             cloud_audio_monthly_ms: { type: integer, minimum: 0, nullable: true }
             summary_daily_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
             summary_monthly_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
+            batch_daily_submission_limit: { type: integer, minimum: 0, nullable: true, description: "Batch submissions an organization may start per UTC day. null is unlimited, 0 allows none." }
+        batch_settings:
+          type: object
+          additionalProperties: false
+          description: The list response gives the defaults (batch_setting_defaults) and allowed ranges (batch_setting_ranges).
+          properties:
+            max_sources: { type: integer, description: Recordings one batch submission may hold. }
+            request_max_audio_ms: { type: integer, description: Audio one transcription request may carry. }
+            request_max_recordings: { type: integer, description: Recordings one transcription request may carry. }
+            preparation_timeout_ms: { type: integer, description: How long a batch waits for recordings that make no progress before it is sent without them. }
     AdminDriveItem:
       type: object
       properties:

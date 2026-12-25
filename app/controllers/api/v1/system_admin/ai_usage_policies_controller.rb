@@ -1,9 +1,9 @@
 # AI利用ポリシーの一覧・作成・編集・削除・標準の指定と、組織の所属の変更。
 # 変更はすべて ai_audit_events に残す（ポリシー自体の変更は組織を持たない行）。
 class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::BaseController
-  BOOLEAN_FIELDS = %w[ai_enabled cloud_correction proper_noun_correction usage_limits_enabled].freeze
-  # 作成時に省略できる項目。省略すると無効。
-  OPTIONAL_FIELDS = %w[proper_noun_correction usage_limits_enabled].freeze
+  BOOLEAN_FIELDS = %w[ai_enabled drive_processing_enabled batch_processing_enabled cloud_correction proper_noun_correction usage_limits_enabled].freeze
+  # 作成時に省略できる項目。省略すると DB の既定値（ドライブ統合型だけ有効）になる。
+  OPTIONAL_FIELDS = %w[drive_processing_enabled batch_processing_enabled proper_noun_correction usage_limits_enabled].freeze
   AUDIT_OPERATION = "ai_usage_policy"
 
   class InvalidInput < StandardError; end
@@ -24,7 +24,10 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
     organizations = Organization.order(:id).pluck(:id, :name, :ai_usage_policy_id).map do |id, name, policy_id|
       { id: id, name: name, ai_usage_policy_id: policy_id }
     end
-    render json: { data: policies, organizations: organizations, maximums: AiMaterials::UsageBudget::MAXIMUMS }
+    render json: { data: policies, organizations: organizations, maximums: AiMaterials::UsageBudget::MAXIMUMS,
+      # 画面が既定値や範囲を持たなくて済むように、正であるサーバーの値を渡す。
+      batch_setting_defaults: AiUsagePolicy.batch_setting_defaults,
+      batch_setting_ranges: AiUsagePolicy::BATCH_SETTING_RANGES.transform_values { |range| { minimum: range.min, maximum: range.max } } }
   end
 
   def create
@@ -131,6 +134,14 @@ class Api::V1::SystemAdmin::AiUsagePoliciesController < Api::V1::SystemAdmin::Ba
     end
     if body.key?("limits")
       attributes.merge!(AiMaterials::UsageBudget.settings_input(body["limits"]).transform_keys(&:to_sym))
+    end
+    if body.key?("batch_settings")
+      settings = body["batch_settings"]
+      unless settings.is_a?(Hash) && (settings.keys - AiUsagePolicy::BATCH_SETTING_RANGES.keys).empty? && settings.values.all?(Integer)
+        raise InvalidInput
+      end
+
+      attributes.merge!(settings.transform_keys { |setting| :"batch_#{setting}" })
     end
     if body.key?("audio_split_settings")
       settings = body["audio_split_settings"]

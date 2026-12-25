@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_25_000200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_26_000100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -314,8 +314,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_25_000200) do
     t.datetime "updated_at", null: false
     t.jsonb "audio_split_settings", default: { "noise_db" => -35, "detection" => "silence", "padding_ms" => 150, "bitrate_kbps" => 96, "minimum_silence_ms" => 500 }, null: false
     t.boolean "proper_noun_correction", default: false, null: false
+    t.boolean "drive_processing_enabled", default: true, null: false
+    t.boolean "batch_processing_enabled", default: false, null: false
+    t.integer "batch_daily_submission_limit"
+    t.integer "batch_max_sources", default: 20, null: false
+    t.integer "batch_request_max_audio_ms", default: 3599000, null: false
+    t.integer "batch_request_max_recordings", default: 20, null: false
+    t.integer "batch_preparation_timeout_ms", default: 3600000, null: false
     t.index [ "default_policy" ], name: "index_ai_usage_policies_single_default", unique: true, where: "default_policy"
     t.index [ "name" ], name: "index_ai_usage_policies_on_name", unique: true
+    t.check_constraint "batch_daily_submission_limit IS NULL OR batch_daily_submission_limit >= 0", name: "ai_usage_policies_batch_daily_submission_limit_non_negative"
+    t.check_constraint "batch_max_sources > 0 AND batch_request_max_audio_ms > 0 AND batch_request_max_recordings > 0 AND batch_preparation_timeout_ms > 0", name: "ai_usage_policies_batch_settings_positive"
     t.check_constraint "cloud_audio_daily_ms IS NULL OR cloud_audio_daily_ms >= 0", name: "ai_usage_policies_cloud_audio_daily_ms_non_negative"
     t.check_constraint "cloud_audio_monthly_ms IS NULL OR cloud_audio_monthly_ms >= 0", name: "ai_usage_policies_cloud_audio_monthly_ms_non_negative"
     t.check_constraint "cloud_correction OR NOT proper_noun_correction", name: "ai_usage_policies_proper_nouns_need_correction"

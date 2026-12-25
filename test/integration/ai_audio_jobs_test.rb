@@ -1163,6 +1163,24 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal job.fetch("output_folder_id"), AiAudioJob.find(lease[:id]).output_folder_id
   end
 
+  test "ドライブ統合型を閉じると直接呼び出しても登録せず、登録済みのジョブは読める" do
+    source = create_audio!(organization: @organization)
+    body = { source_ids: [ source.id ], submission_id: SecureRandom.uuid }
+    post @path, params: body, as: :json
+    assert_response :accepted
+
+    @organization.ai_usage_policy.update!(drive_processing_enabled: false)
+    assert_no_difference "AiAudioJob.count" do
+      post @path, params: { source_ids: [ create_audio!(organization: @organization).id ], submission_id: SecureRandom.uuid }, as: :json
+      assert_response :forbidden
+    end
+    get @path, params: { submission_id: body[:submission_id] }
+    assert_response :ok
+    assert_equal [ source.id ], response.parsed_body.fetch("data").pluck("source_id")
+    get "/api/v1/organizations/#{@organization.id}/audio_preferences"
+    assert_equal [ true, { "drive" => false, "batch" => false } ], response.parsed_body.fetch("data").values_at("enabled", "processing_modes")
+  end
+
   test "別組織のIDや偽の音声が混ざる場合は一件も登録しない" do
     own = create_audio!(organization: @organization)
     foreign = create_audio!(organization: organizations(:two))

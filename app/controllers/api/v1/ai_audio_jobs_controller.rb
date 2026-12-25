@@ -37,7 +37,8 @@ class Api::V1::AiAudioJobsController < ApplicationController
     sources = current_organization.drive_items.active.find(ids.uniq)
     sources.each { |source| AiMaterials::AudioSource.source_path!(source) }
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless policy.enabled?
+    # この API はドライブ統合型の入口。画面を通さずに呼ばれても、ポリシーで閉じた入口からは始めさせない。
+    unless policy.can_start?("drive")
       return render_api_error(:forbidden, "この組織でAI素材整理を実行できません", status: :forbidden)
     end
     input = request.request_parameters["settings"] if organize

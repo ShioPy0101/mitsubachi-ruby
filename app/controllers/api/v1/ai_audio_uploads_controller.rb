@@ -28,7 +28,7 @@ class Api::V1::AiAudioUploadsController < Api::V1::DriveItemsController
 
   def authorize_audio_upload!
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    return if policy.enabled?
+    return if AiUsagePolicy::PROCESSING_MODES.any? { |mode| policy.can_start?(mode) }
 
     render_api_error(:forbidden, "音声素材をアップロードできません", status: :forbidden)
   end
