@@ -93,7 +93,7 @@ class AiAudioJob < ApplicationRecord
     {
       id: id, submission_id: submission_id, processing_mode: processing_mode, source_id: source_id, source_name: source.name, destination_id: destination_id,
       output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
-      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline", "proper_noun_correction", "naming_only", "keep_names", "folder_mode"),
+      processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline", "proper_noun_correction", "auto_tagging", "naming_only", "keep_names", "folder_mode"),
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
       browser_vad_pending: browser_vad_pending?,

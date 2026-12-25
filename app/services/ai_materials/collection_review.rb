@@ -168,7 +168,9 @@ module AiMaterials
             UsageBudget.new.admit!(usage)
           end
         end
-        data.fetch(:input)
+        input = data.fetch(:input)
+        # snapshot には含めない。ほかの人がタグを変えただけで、補正の結果を古いものとして捨てないため。
+        AutoTagging.enabled?(job) ? input.merge(tags: AutoTagging.new(job).offered) : input
       end
     rescue UsageBudget::Limit => error
       # A refusal that recovers makes the review wait; the worker schedules it.
@@ -238,12 +240,13 @@ module AiMaterials
           revised = edits.fetch(before.fetch("id"))["text"]
           revised.present? && revised != (before["corrected"].presence || before["raw"])
         end
+        tagging = assign_tags!(job, data, saved, plan)
         AiAuditEvent.create!(
           organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
           audio_job_id: job.id, event: "completed", operation: "collection_review",
           details: { source_id: source.id, output_folder_id: output&.id, segment_count: edits.size,
             corrected_count: corrected_count, renamed_count: renamed_count,
-            folder_renamed: output&.name != previous_folder[0], folder_moved: output&.parent_id != previous_folder[1],
+            folder_renamed: output&.name != previous_folder[0], folder_moved: output&.parent_id != previous_folder[1], **tagging,
             **(job.keep_names? ? { keep_names: true } : {}) }
         )
       end
@@ -365,12 +368,17 @@ module AiMaterials
         revised = edits.fetch(before.fetch("id"))["text"]
         revised.present? && revised != (before["corrected"].presence || before["raw"])
       end
+      tagging = assign_tags!(job, data, saved, plan)
       AiAuditEvent.create!(
         organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
         audio_job_id: job.id, event: "completed", operation: "collection_review",
-        details: { source_id: source.id, naming_only: true, segment_count: edits.size, corrected_count: corrected_count,
+        details: { source_id: source.id, naming_only: true, **tagging, segment_count: edits.size, corrected_count: corrected_count,
           source_renamed: source.name != previous, **(job.keep_names? ? { keep_names: true } : {}) }
       )
+    end
+
+    def assign_tags!(job, data, saved, plan)
+      AutoTagging.new(job).apply!(offered: saved["tags"], selected: plan["tags"], items: data[:segments].transform_keys(&:id))
     end
 
     def apply_requested_names!(job, source, folder, plan)
