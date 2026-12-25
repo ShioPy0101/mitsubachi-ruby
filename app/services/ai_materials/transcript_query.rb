@@ -2,10 +2,15 @@ module AiMaterials
   class TranscriptQuery
     PAGE_SIZE = 100
 
+    # 文字起こしを表示できる録音。検索（TranscriptSearch）も同じ録音を対象にする。
+    def self.completed_jobs(organization)
+      AiAudioJob.where(organization: organization, state: "completed")
+        .where("processing_options->>'transcription' IS DISTINCT FROM 'none'")
+    end
+
     def initialize(organization:, source:)
       @source = source
-      @jobs = AiAudioJob.where(organization: organization, source_id: source.id, state: "completed")
-        .where("processing_options->>'transcription' IS DISTINCT FROM 'none'")
+      @jobs = self.class.completed_jobs(organization).where(source_id: source.id)
     end
 
     def runs
