@@ -14,6 +14,7 @@ tags:
   - name: Health
   - name: Session
   - name: DriveItems
+  - name: Tags
   - name: Admin
 paths:
   /api/v1/organization_management/organizations/{organization_id}:
@@ -745,6 +746,17 @@ paths:
           in: query
           schema:
             type: string
+        - name: target
+          in: query
+          description: "`tag` searches files by tag. Omitted: name, extension and owner."
+          schema:
+            type: string
+            enum: [tag]
+        - name: tag_id
+          in: query
+          description: With target=tag, the exact tag. q is then ignored; without it q matches part of a tag name.
+          schema:
+            type: integer
         - name: scope
           in: query
           schema:
@@ -1194,6 +1206,17 @@ paths:
           in: query
           schema:
             type: string
+        - name: target
+          in: query
+          description: "`tag` searches files by tag. Omitted: name, extension and owner."
+          schema:
+            type: string
+            enum: [tag]
+        - name: tag_id
+          in: query
+          description: With target=tag, the exact tag. q is then ignored; without it q matches part of a tag name.
+          schema:
+            type: integer
         - name: scope
           in: query
           schema:
@@ -2776,6 +2799,142 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: base_revision is not the latest. error.details.current holds the current AudioTranscriptRevisionState. }
         "422": { description: Invalid input. }
+  /api/v1/organizations/{organization_id}/tags:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: getApiV1OrganizationTags
+      tags: [Tags]
+      summary: List the organization's tags with the number of active files. There is no endpoint to create a tag.
+      parameters:
+        - name: q
+          in: query
+          description: Part of the tag name. Width, case and spacing are ignored.
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: Tags in name order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Tag"
+                  meta:
+                    type: object
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/tags/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    patch:
+      operationId: patchApiV1OrganizationTag
+      tags: [Tags]
+      summary: Rename a tag. Organization administrators only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  maxLength: 100
+      responses:
+        "200":
+          description: The renamed tag.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Tag"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    put:
+      operationId: putApiV1OrganizationTag
+      tags: [Tags]
+      summary: Same as PATCH.
+      responses:
+        "200":
+          description: The renamed tag.
+    delete:
+      operationId: deleteApiV1OrganizationTag
+      tags: [Tags]
+      summary: Delete a tag and take it off every file. Automatic tagging does not create it again. Organization administrators only.
+      responses:
+        "204":
+          description: Deleted.
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/bulk_update_tags:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      operationId: postApiV1OrganizationDriveItemsBulkUpdateTags
+      tags: [DriveItems]
+      summary: Attach and detach existing tags on one or more active files. Nothing changes when any id is unusable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [drive_item_ids]
+              properties:
+                drive_item_ids:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: integer
+                add_tag_ids:
+                  type: array
+                  items:
+                    type: integer
+                remove_tag_ids:
+                  type: array
+                  items:
+                    type: integer
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/ValidationError"
   /api/v1/organizations/{organization_id}/drive_items/transcript_search:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -4479,6 +4638,16 @@ components:
         end_ms: { type: integer, minimum: 0 }
         text: { type: string, description: The whole sentence that contains the match. }
         precise: { type: boolean, description: False when the position includes an estimate. }
+    Tag:
+      type: object
+      required: [id, name, file_count]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        file_count:
+          type: integer
     DriveItem:
       type: object
       properties:
@@ -4511,6 +4680,19 @@ components:
         blob_path:
           type: string
           nullable: true
+        tags:
+          type: array
+          items:
+            type: object
+            required: [id, name, source]
+            properties:
+              id:
+                type: integer
+              name:
+                type: string
+              source:
+                type: string
+                enum: [manual, automatic]
         content_type:
           type: string
           nullable: true
