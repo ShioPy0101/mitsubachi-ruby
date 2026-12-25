@@ -48,7 +48,7 @@ module AiMaterials
           'total_count', (SELECT count(*) FROM files),
           'rows', (SELECT COALESCE(json_agg(json_build_object(
             'drive_item_id', selected.drive_item_id, 'match_count', selected.match_count,
-            'matches', (SELECT json_agg(#{MATCH_JSON} ORDER BY hit.position) FROM numbered AS hit
+            'matches', (SELECT json_agg(#{MATCH_JSON} ORDER BY hit.position) FROM numbered AS hit #{TEXT_JOIN}
               WHERE hit.drive_item_id = selected.drive_item_id AND hit.number <= :matches)
           ) ORDER BY selected.name, selected.drive_item_id), '[]'::json) FROM selected))
       SQL
@@ -64,15 +64,19 @@ module AiMaterials
       result = select_json(<<~SQL, limit: MATCHES_PER_PAGE, offset: (page - 1) * MATCHES_PER_PAGE)
         SELECT json_build_object('total_count', (SELECT count(*) FROM hits),
           'rows', (SELECT COALESCE(json_agg(#{MATCH_JSON} ORDER BY hit.position), '[]'::json)
-            FROM (SELECT * FROM hits ORDER BY position LIMIT :limit OFFSET :offset) AS hit))
+            FROM (SELECT * FROM hits ORDER BY position LIMIT :limit OFFSET :offset) AS hit #{TEXT_JOIN}))
       SQL
       Page.new(rows: result.fetch(:rows), total_count: result.fetch(:total_count))
     end
 
     private
 
-    MATCH_JSON = "json_build_object('start_ms', hit.start_ms, 'end_ms', hit.end_ms, 'text', hit.text, 'precise', hit.precise)".freeze
-    private_constant :MATCH_JSON
+    MATCH_JSON = "json_build_object('start_ms', hit.start_ms, 'end_ms', hit.end_ms, " \
+      "'text', COALESCE(edited.text, sentence.text), 'precise', sentence.precise)".freeze
+    # 「の」のような語は組織の文章の多くに一致する。本文は、返す一致箇所の分だけ最後に読む。
+    TEXT_JOIN = "JOIN ai_audio_transcript_sentences AS sentence ON sentence.id = hit.sentence_id " \
+      "LEFT JOIN edited ON edited.sentence_id = hit.sentence_id".freeze
+    private_constant :MATCH_JSON, :TEXT_JOIN
 
     # 編集の無い文と編集された文を UNION ALL に分ける。COALESCE した 1 つの式で比べると、後から
     # lower(text) に pg_trgm などのインデックスを足しても使われない。検索語の比べ方を変えるときは、
@@ -83,23 +87,23 @@ module AiMaterials
       edited AS MATERIALIZED (
         #{CurrentSentences::EDITED_SQL} AND edit.ai_audio_job_id IN (SELECT job_id FROM transcripts)
       ), matched AS MATERIALIZED (
-        SELECT sentence.id, sentence.ai_audio_job_id, sentence.position, sentence.start_ms, sentence.end_ms, sentence.precise, sentence.text
+        SELECT sentence.id, sentence.ai_audio_job_id, sentence.position, sentence.start_ms, sentence.end_ms
         FROM ai_audio_transcript_sentences AS sentence
         WHERE sentence.ai_audio_job_id IN (SELECT job_id FROM transcripts) AND lower(sentence.text) LIKE :pattern
           AND NOT EXISTS (SELECT 1 FROM edited WHERE edited.sentence_id = sentence.id)
         UNION ALL
-        SELECT sentence.id, sentence.ai_audio_job_id, sentence.position, sentence.start_ms, sentence.end_ms, sentence.precise, edited.text
+        SELECT sentence.id, sentence.ai_audio_job_id, sentence.position, sentence.start_ms, sentence.end_ms
         FROM edited JOIN ai_audio_transcript_sentences AS sentence ON sentence.id = edited.sentence_id
         WHERE lower(edited.text) LIKE :pattern
       ), hits AS MATERIALIZED (
-        SELECT transcripts.drive_item_id, matched.position, matched.text, matched.precise, matched.start_ms, matched.end_ms
+        SELECT transcripts.drive_item_id, matched.id AS sentence_id, matched.position, matched.start_ms, matched.end_ms
         FROM transcripts JOIN matched ON matched.ai_audio_job_id = transcripts.job_id
         WHERE transcripts.segment_start_ms IS NULL AND EXISTS (
           SELECT 1 FROM ai_audio_segments AS segment WHERE segment.ai_audio_job_id = transcripts.job_id
             AND (matched.start_ms < segment.end_ms AND matched.end_ms > segment.start_ms
               OR matched.start_ms = matched.end_ms AND matched.start_ms = segment.start_ms))
         UNION ALL
-        SELECT transcripts.drive_item_id, matched.position, matched.text, matched.precise,
+        SELECT transcripts.drive_item_id, matched.id, matched.position,
           GREATEST(matched.start_ms - transcripts.segment_start_ms, 0),
           LEAST(matched.end_ms, transcripts.segment_end_ms) - transcripts.segment_start_ms
         FROM transcripts JOIN matched ON matched.ai_audio_job_id = transcripts.job_id
