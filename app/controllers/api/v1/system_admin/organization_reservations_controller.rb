@@ -9,7 +9,7 @@ class Api::V1::SystemAdmin::OrganizationReservationsController < Api::V1::System
   before_action :set_reservation, only: %i[show cancel reissue_invite]
 
   rescue_from ActiveRecord::RecordInvalid, with: ->(error) { render_validation(error.record.errors.map(&:message).uniq) }
-  rescue_from OrganizationReservations::InviteIssuer::Unavailable, with: -> {
+  rescue_from OrganizationReservations::InviteIssuer::Unavailable, OrganizationReservations::Cancellation::Unavailable, with: -> {
     render_api_error(:reservation_closed, "この予約は完了しているか、取り消されています", status: :conflict)
   }
 
@@ -46,15 +46,7 @@ class Api::V1::SystemAdmin::OrganizationReservationsController < Api::V1::System
   end
 
   def cancel
-    cancelled = @reservation.with_lock do
-      next false unless @reservation.pending?
-
-      now = Time.current
-      @reservation.organization_invites.where(used_at: nil, revoked_at: nil).order(:id).lock.each { |invite| invite.update!(revoked_at: now) }
-      @reservation.update!(cancelled_at: now)
-    end
-    raise OrganizationReservations::InviteIssuer::Unavailable unless cancelled
-
+    OrganizationReservations::Cancellation.call(reservation: @reservation)
     record!("organization.reservation_cancelled", @reservation, changes: { cancelled_at: [ nil, @reservation.cancelled_at ] })
     render json: { data: reservation_json(@reservation.reload) }
   end

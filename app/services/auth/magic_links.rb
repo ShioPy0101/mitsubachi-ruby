@@ -74,7 +74,8 @@ module Auth
       authentication = nil
 
       ActiveRecord::Base.transaction do
-        invite = OrganizationInvite.lock.find_by(code: invite_code)
+        invite = OrganizationInvite.find_by(code: invite_code)
+        invite&.lock_for_use!
         validate_invite_for_registration!(invite, now)
         validate_invite_email!(invite, email)
         existing_user = find_user_by_email(email)
@@ -157,7 +158,7 @@ module Auth
       ActiveRecord::Base.transaction do
         # Registration requests also take the invite lock before replacing its pending links.
         pending = EmailAuthentication.find_by(token: hashed_token)
-        OrganizationInvite.lock.find(pending.organization_invite_id) if pending&.registration? && pending.organization_invite_id
+        OrganizationInvite.find(pending.organization_invite_id).lock_for_use! if pending&.registration? && pending.organization_invite_id
         authentication = EmailAuthentication.lock.find_by(token: hashed_token)
         validate_authentication!(authentication, now)
         validate_authentication_purpose!(authentication, expected_purpose) if expected_purpose.present?

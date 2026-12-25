@@ -35,6 +35,13 @@ class OrganizationInvite < ApplicationRecord
     end
   end
 
+  # 招待コードを使う処理の始めに呼ぶ。組織作成の予約では、取り消しと再発行が予約 → 招待の順にロックする。
+  # 招待から先に取ると互いに待ち合うので、使う側も同じ順で取る。参照先の予約は後から変わらない。
+  def lock_for_use!
+    organization_reservation&.lock!
+    lock!
+  end
+
   # この招待の利用でテナントを作るか。
   def tenant_creation?
     organization_reservation_id.present? || organization_reservation.present?

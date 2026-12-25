@@ -34,6 +34,11 @@ class OrganizationReservation < ApplicationRecord
     "pending"
   end
 
+  # 使われていない招待コードを無効にする。予約の行をロックした後に呼ぶこと。
+  def revoke_unused_invites!(now)
+    organization_invites.where(used_at: nil, revoked_at: nil).order(:id).lock.each { |invite| invite.update!(revoked_at: now) }
+  end
+
   def pending?
     status == "pending"
   end

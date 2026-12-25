@@ -31,7 +31,8 @@ module OrganizationInvitations
       membership = nil
 
       ActiveRecord::Base.transaction do
-        invite = OrganizationInvite.lock.includes(:organization).find_by(code: token)
+        invite = OrganizationInvite.find_by(code: token)
+        invite&.lock_for_use!
         validate_invite!(invite)
 
         membership = if invite.tenant_creation?
