@@ -1,18 +1,15 @@
 class Api::V1::Admin::OrganizationInvitesController < Api::V1::Admin::BaseController
-  DEFAULT_TTL = 7.days
-  MAX_TTL = 30.days
-
   def create
     organization = invite_organization
     return render_not_found if organization.nil?
 
     invite = organization.organization_invites.new(invite_params)
-    invite.code = generate_invite_code
-    invite.expires_at ||= DEFAULT_TTL.from_now
+    invite.code = OrganizationInvite.generate_code
+    invite.expires_at ||= OrganizationInvite::DEFAULT_TTL.from_now
     invite.invited_by_user ||= current_user
     invite.role = :member
 
-    if invite.expires_at > MAX_TTL.from_now
+    if invite.expires_at > OrganizationInvite::MAX_TTL.from_now
       return render_error(:validation_error, "expires_at は30日以内を指定してください", :unprocessable_content)
     end
 
@@ -43,13 +40,6 @@ class Api::V1::Admin::OrganizationInvitesController < Api::V1::Admin::BaseContro
 
   def invite_params
     params.fetch(:organization_invite, ActionController::Parameters.new).permit(:email, :expires_at)
-  end
-
-  def generate_invite_code
-    loop do
-      code = SecureRandom.urlsafe_base64(18)
-      return code unless OrganizationInvite.exists?(code: code)
-    end
   end
 
   def invite_json(invite)

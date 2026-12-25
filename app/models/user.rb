@@ -45,7 +45,8 @@ class User < ApplicationRecord
   validates :email, uniqueness: { case_sensitive: false }
   validates :display_name,
             length: { maximum: 100 },
-            uniqueness: { scope: :organization_id, allow_blank: true }
+            # 表示名の重複は組織の中でだけ確かめる。組織がまだ無い登録途中の利用者どうしは比べない。
+            uniqueness: { scope: :organization_id, allow_blank: true, if: :organization_id? }
   validate :display_name_has_no_control_characters
 
   def safe_display_name
