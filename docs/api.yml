@@ -273,6 +273,7 @@ paths:
       operationId: postApiV1MeEmailChange
       tags: [Session]
       summary: Request an email address change for the authenticated user.
+      description: Requires a login within the last 10 minutes. Otherwise returns 403 with reauthentication_required.
       requestBody:
         required: true
         content:
@@ -289,6 +290,8 @@ paths:
           description: Confirmation mail sent.
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "422":
           $ref: "#/components/responses/ValidationError"
         "429":
