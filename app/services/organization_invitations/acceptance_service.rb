@@ -26,6 +26,7 @@ module OrganizationInvitations
     def call
       raise_failure(:invalid_invitation, "招待が見つかりません", :not_found) if token.blank?
       raise_failure(:user_suspended, "このユーザーは停止されています", :unauthorized) if user.suspended?
+      raise_failure(:new_users_only, "この招待リンクは新規登録専用です。登録済みの方は利用できません", :conflict) if OrganizationSignupLink.with_code(token)
 
       invite = nil
       membership = nil

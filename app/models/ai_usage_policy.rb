@@ -22,6 +22,7 @@ class AiUsagePolicy < ApplicationRecord
 
   has_many :organizations, dependent: :restrict_with_error
   has_many :organization_reservations, dependent: :restrict_with_error
+  has_many :organization_signup_links, dependent: :restrict_with_error
 
   # 管理画面にそのまま出すので、項目名を付けずに読める日本語の文にする（error_messages）。
   validates :name, presence: { message: "名前を入力してください" },
@@ -151,6 +152,10 @@ class AiUsagePolicy < ApplicationRecord
   def keep_assigned_policy
     if organizations.exists?
       errors.add(:base, "組織が所属しているポリシーは削除できません。先に別のポリシーへ移してください")
+      throw :abort
+    end
+    if organization_signup_links.exists?
+      errors.add(:base, "セルフサービス型招待リンクで使っているポリシーは削除できません")
       throw :abort
     end
     return unless organization_reservations.exists?

@@ -401,7 +401,9 @@ paths:
       description: >-
         Does not consume the invite. A new request replaces the pending one, even with another email,
         and only the latest link stays valid. The invite is consumed when the link is verified and the
-        membership (or the reserved organization) is created.
+        membership (or the reserved organization) is created. invite_code also accepts the code of a
+        self-service signup link, which has its own limit of 60 requests per 15 minutes. Only new users can
+        use it: a registered address gets a login link instead, and the response is the same.
       security: []
       requestBody:
         required: true
@@ -2655,6 +2657,86 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: The reservation is completed or cancelled. }
         "422": { description: Invalid expiry. }
+  /api/v1/system_admin/organization_signup_links:
+    get:
+      operationId: listOrganizationSignupLinks
+      summary: List self-service signup links, newest first.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+        - { name: status, in: query, schema: { type: string, enum: [active, exhausted, expired, revoked] } }
+      responses:
+        "200": { description: "Links with code, policy, audio_only_uploads, status, remaining_uses (null is unlimited), used_count, expires_at, revoked_at, created_by and lock_version, and meta." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      operationId: createOrganizationSignupLink
+      summary: Issue a signup link that many new users can share. Each of them creates an own organization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [admin_name, ai_usage_policy_id, remaining_uses]
+              properties:
+                admin_name: { type: string, maxLength: 100, description: Shown to system administrators only. }
+                ai_usage_policy_id: { type: integer, description: Applied by reference. Its limits are not copied. }
+                audio_only_uploads: { type: boolean, default: false }
+                remaining_uses: { type: integer, nullable: true, minimum: 1, maximum: 2147483647, description: "null is unlimited. The key is required." }
+                expires_at: { type: string, format: date-time, nullable: true, description: Never expires when omitted. }
+      responses:
+        "201": { description: The link with its code. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid link. }
+  /api/v1/system_admin/organization_signup_links/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: getOrganizationSignupLink
+      summary: Read a signup link.
+      responses:
+        "200": { description: The link. }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: updateOrganizationSignupLink
+      summary: Replace the remaining uses. used_count is kept, and the change is written to the operation log.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [remaining_uses, lock_version]
+              properties:
+                remaining_uses: { type: integer, nullable: true, minimum: 0, maximum: 2147483647, description: "null is unlimited. 0 pauses the link." }
+                lock_version: { type: integer }
+      responses:
+        "200": { description: The link. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "stale_signup_link: a signup or another change happened after the given lock_version. signup_link_revoked: the link is revoked." }
+        "422": { description: Invalid input. }
+  /api/v1/system_admin/organization_signup_links/{id}/revoke:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: revokeOrganizationSignupLink
+      summary: Stop new signups permanently. Organizations already created are not affected.
+      responses:
+        "200": { description: The revoked link. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The link is already revoked. }
+  /api/v1/system_admin/organization_signup_links/{id}/organizations:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      operationId: listOrganizationSignupLinkOrganizations
+      summary: List the organizations created through a signup link, newest first.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200": { description: "Organizations: id, name, created_at, registrant {id, email, display_name}, and meta." }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/system_admin/ai_usage_policies:
     get:
       operationId: listAiUsagePolicies

@@ -172,6 +172,11 @@ Rails.application.routes.draw do
           post :cancel, on: :member
           post :invites, on: :member, action: :reissue_invite
         end
+        resources :organization_signup_links, only: %i[index show create] do
+          post :revoke, on: :member
+          get :organizations, on: :member
+        end
+        patch "organization_signup_links/:id", to: "organization_signup_links#update"
         get "ai_system_settings", to: "ai_system_settings#show"
         patch "ai_system_settings", to: "ai_system_settings#update"
         resources :system_events, only: %i[index show]

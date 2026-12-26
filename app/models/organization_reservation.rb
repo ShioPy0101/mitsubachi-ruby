@@ -6,7 +6,13 @@ class OrganizationReservation < ApplicationRecord
   belongs_to :ai_usage_policy
   belongs_to :created_by_user, class_name: "User"
   belongs_to :organization, optional: true
+  # セルフサービス型招待リンクから作ったテナントの記録では、リンクと登録者の両方が入る。個別の予約ではどちらも nil。
+  belongs_to :organization_signup_link, optional: true
+  belongs_to :registrant_user, class_name: "User", optional: true
   has_many :organization_invites, dependent: :restrict_with_error
+
+  # 管理者が1件ずつ作る予約。リンクからの記録には招待コードも取り消しも無いので、予約の管理では扱わない。
+  scope :individual, -> { where(organization_signup_link_id: nil) }
 
   normalizes :admin_name, with: ->(value) { value.strip }
   normalizes :organization_name, with: ->(value) { value.strip.presence }

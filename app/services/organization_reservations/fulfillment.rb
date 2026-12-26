@@ -17,13 +17,7 @@ module OrganizationReservations
       reservation.lock!
       raise Unavailable unless reservation.pending?
 
-      organization = Organization.create!(name: reservation.tenant_name(user), ai_usage_policy: reservation.ai_usage_policy,
-        audio_only_uploads: reservation.audio_only_uploads)
-      membership = OrganizationMembership.create!(user: user, organization: organization, role: :organization_admin, status: :active, joined_at: now)
-      reservation.update!(organization: organization, completed_at: now)
-      # users.organization_id は移行中の互換の列。所属の無かった利用者には、従来の登録と同じく最初の組織を入れる。
-      user.update!(organization: organization) if user.organization_id.nil?
-      membership
+      TenantCreation.call(reservation: reservation, user: user, now: now)
     end
   end
 end

@@ -3,7 +3,9 @@ class EmailAuthentication < ApplicationRecord
   DELIVERY_TOKEN_CIPHER = "aes-256-gcm"
   DELIVERY_TOKEN_SALT = "mitsubachi email authentication delivery token"
 
+  # 登録の入口。個別の招待か、セルフサービス型招待リンクのどちらか（ログインではどちらも無い）。
   belongs_to :organization_invite, optional: true
+  belongs_to :organization_signup_link, optional: true
 
   validates :email, :token, :expires_at, :purpose, presence: true
   validates :token, uniqueness: true
