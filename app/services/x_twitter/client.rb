@@ -9,9 +9,10 @@ module XTwitter
     AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
     TOKEN_URL = "https://api.x.com/2/oauth2/token"
     ME_URL = "https://api.x.com/2/users/me"
-    # GET /2/users/me は users.read だけでは呼べず、tweet.read も求める。投稿は読まない。
+    # 本人の情報だけを読むので、投稿を読む権限（tweet.read）は求めない。X の API 仕様は GET /2/users/me に tweet.read も挙げて
+    # いるので、X 側の扱いが変わると users/me が 403 になる。
     # 継続して使わないので、更新用のトークンが発行される offline.access は求めない。
-    SCOPES = %w[users.read tweet.read].freeze
+    SCOPES = %w[users.read].freeze
     OPEN_TIMEOUT = 5
     READ_TIMEOUT = 10
     NETWORK_ERRORS = [ Timeout::Error, SystemCallError, SocketError, IOError, OpenSSL::SSL::SSLError, Net::ProtocolError ].freeze
