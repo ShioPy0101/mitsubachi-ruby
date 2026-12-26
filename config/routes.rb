@@ -12,6 +12,7 @@ Rails.application.routes.draw do
         post "email_change", action: :request_email_change
         post "email_change/verify", action: :verify_email_change
         delete "email_change", action: :cancel_email_change
+        resource :discord_account, only: %i[create destroy]
       end
       resource :group, only: %i[show update], controller: :groups
       post "upload_metrics", to: "upload_metrics#create"
@@ -194,9 +195,9 @@ Rails.application.routes.draw do
       post "auth/verify", to: "email_authentications#verify"
       post "auth/registration/verify", to: "email_authentications#verify_registration"
       post "auth/login/verify", to: "email_authentications#verify_login"
-      get "auth/x_twitter", to: "x_twitter_authentications#show"
-      post "auth/x_twitter", to: "x_twitter_authentications#create"
-      post "auth/x_twitter/callback", to: "x_twitter_authentications#callback"
+      get "auth/discord", to: "discord_authentications#show"
+      post "auth/discord", to: "discord_authentications#create"
+      post "auth/discord/callback", to: "discord_authentications#callback"
       delete "logout", to: "sessions#destroy"
       get "organization_invitations/:token",
           to: "organization_invitations#show",

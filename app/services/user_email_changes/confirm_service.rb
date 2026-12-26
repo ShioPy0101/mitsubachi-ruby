@@ -35,7 +35,7 @@ module UserEmailChanges
         email_change.update!(used_at: now)
         old_email = user.email
         user.update!(email: email_change.new_email)
-        # X で登録した利用者が初めてメールアドレスを登録したときは、知らせる変更前の宛先が無い。
+        # Discord で登録した利用者が初めてメールアドレスを登録したときは、知らせる変更前の宛先が無い。
         UserEmailChangeMailer.with(user: user, old_email: old_email).changed_notification.deliver_now if old_email.present?
         result = Result.new(user, old_email, email_change)
       end

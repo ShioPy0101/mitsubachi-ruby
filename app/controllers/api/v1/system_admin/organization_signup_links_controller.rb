@@ -73,12 +73,12 @@ class Api::V1::SystemAdmin::OrganizationSignupLinksController < Api::V1::SystemA
   end
 
   def organizations
-    scope = @link.organization_reservations.where.not(completed_at: nil).includes(:organization, registrant_user: :x_twitter_account).order(id: :desc)
+    scope = @link.organization_reservations.where.not(completed_at: nil).includes(:organization, registrant_user: :discord_account).order(id: :desc)
     render_collection(scope, lambda { |reservation|
       user = reservation.registrant_user
       {
         id: reservation.organization_id, name: reservation.organization.name, created_at: reservation.completed_at,
-        registrant: { id: user.id, email: user.email, x_twitter_username: user.x_twitter_account&.username, display_name: user.safe_display_name }
+        registrant: { id: user.id, email: user.email, discord_username: user.discord_account&.username, display_name: user.safe_display_name }
       }
     })
   end

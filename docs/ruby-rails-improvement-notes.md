@@ -124,7 +124,7 @@ Rails の API ルートと OpenAPI を照合する際、作業開始時の main 
 
 ## 2026-12-27 メールアドレスを任意にするときの Devise と一意制約
 
-- 状況: X（Twitter）で登録した利用者はメールアドレスを持たないため、`users.email` を NULL 可にした。
+- 状況: Discord で登録した利用者はメールアドレスを持たないため、`users.email` を NULL 可にした。
 - 困った点: Devise の `validatable` は `email_required?` で必須を外せるが、アプリ側の `validates :email, uniqueness:` は NULL も `IS NULL` で検索するため、2人目の利用者から検証に失敗する。空文字は DB の一意制約にも違反する。
 - 望ましい改善: `uniqueness` の検証が、DB の一意制約と同じく NULL どうしを重複とみなさない既定だと、制約との食い違いを避けられる。
 - 今回の回避策: `allow_nil: true` を付け、`before_validation` で空文字を NULL にそろえた。メールアドレスの無い利用者を2人作るテストで確かめた。

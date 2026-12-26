@@ -109,12 +109,12 @@ class OrganizationSignupLinksTest < ActionDispatch::IntegrationTest
     assert_equal user.organizations.sole, user.organization
   end
 
-  test "X のみのリンクでは、メールアドレスでの登録を API でも断る" do
-    link = issue!(registration_method: "x_twitter")
-    assert_equal "x_twitter", link["registration_method"]
+  test "Discord のみのリンクでは、メールアドレスでの登録を API でも断る" do
+    link = issue!(registration_method: "discord")
+    assert_equal "discord", link["registration_method"]
     reset!
     get "/api/v1/organization_invitations/#{link["code"]}"
-    assert_equal "x_twitter", response.parsed_body.dig("invitation", "registration_method")
+    assert_equal "discord", response.parsed_body.dig("invitation", "registration_method")
     # 認証方式を選ぶ前の確認では、リンクが使えることだけを答える。
     check!(link, nil)
     # 登録済みのアドレスでも同じ応答にし、アカウントの有無を示さない。
@@ -130,11 +130,11 @@ class OrganizationSignupLinksTest < ActionDispatch::IntegrationTest
     assert_equal "login", EmailAuthentication.where(email: users(:one).email).last.purpose
   end
 
-  test "メールの確認を待つ間に X のみへ変わったら、確定の時点で断る" do
+  test "メールの確認を待つ間に Discord のみへ変わったら、確定の時点で断る" do
     link = issue!
     reset!
     token = register!("waiting-method@example.com", link)
-    OrganizationSignupLink.find(link["id"]).update!(registration_method: "x_twitter")
+    OrganizationSignupLink.find(link["id"]).update!(registration_method: "discord")
     assert_no_difference [ "User.count", "Organization.count" ] do
       post "/api/v1/auth/verify", params: { token: token }, as: :json
     end

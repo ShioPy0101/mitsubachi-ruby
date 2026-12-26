@@ -25,8 +25,8 @@ class User < ApplicationRecord
            dependent: :restrict_with_error
 
   has_many :user_email_changes, dependent: :restrict_with_error
-  # X（Twitter）で登録した利用者だけが持つ。
-  has_one :x_twitter_account, dependent: :destroy, inverse_of: :user
+  # Discord で登録したか、後から連携した利用者だけが持つ。
+  has_one :discord_account, dependent: :destroy, inverse_of: :user
   has_many :created_external_shares,
            class_name: "ExternalShare",
            foreign_key: :created_by_user_id,
@@ -51,7 +51,7 @@ class User < ApplicationRecord
   before_validation :normalize_email
   before_validation :normalize_display_name
 
-  # X で登録した利用者にはメールアドレスが無い（email_required?）。NULL どうしは重複とみなさない。
+  # Discord で登録した利用者にはメールアドレスが無いことがある（email_required?）。NULL どうしは重複とみなさない。
   validates :email, uniqueness: { case_sensitive: false }, allow_nil: true
   validates :display_name,
             length: { maximum: 100 },
@@ -77,9 +77,9 @@ class User < ApplicationRecord
   end
 
   # Devise の validatable が、メールアドレスを必須にするかを尋ねる。ログインの手段を失わせないよう、
-  # 空にできるのは X のアカウントを持つ利用者だけ。
+  # 空にできるのは Discord のアカウントを持つ利用者だけ。
   def email_required?
-    email.present? || x_twitter_account.nil?
+    email.present? || discord_account.nil?
   end
 
   def suspended?

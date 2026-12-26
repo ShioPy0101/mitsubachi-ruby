@@ -6,7 +6,7 @@ class OrganizationSignupLink < ApplicationRecord
   MAXIMUM_USES = 2**31 - 1
   MAXIMUM_CODE_BYTES = 128
   # 登録に使える認証方式。any はどちらでもよい。登録済みの利用者のログインは制限しない。
-  REGISTRATION_METHODS = %w[any email x_twitter].freeze
+  REGISTRATION_METHODS = %w[any email discord].freeze
 
   # 受付を停止している。reason は revoked・expired・exhausted か、認証方式が合わない method_not_allowed。
   class Unavailable < StandardError
@@ -67,7 +67,7 @@ class OrganizationSignupLink < ApplicationRecord
     "active"
   end
 
-  # @param registration_method [String, nil] 登録に使う認証方式（email・x_twitter）。まだ決まっていなければ nil
+  # @param registration_method [String, nil] 登録に使う認証方式（email・discord）。まだ決まっていなければ nil
   # @raise [Unavailable] 新しい登録を受け付けられない
   def ensure_available!(registration_method:, now: Time.current)
     current = status(now)

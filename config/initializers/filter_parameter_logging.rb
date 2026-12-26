@@ -12,5 +12,5 @@ Rails.application.config.filter_parameters += [
 # Inference content is user data. Keep it out of HTTP and SQL logs.
 Rails.application.config.filter_parameters += [ /\A(?:transcription|corrected_transcription|transcription_segments|summary)\z/ ]
 
-# X（Twitter）の OAuth のコールバックで受け取る認可コードと照合値。
+# Discord の OAuth のコールバックで受け取る認可コードと照合値。
 Rails.application.config.filter_parameters += [ /\Acode\z/, /\Astate\z/ ]
