@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_040000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_050000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -358,6 +358,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_040000) do
     t.check_constraint "summary_monthly_requests IS NULL OR summary_monthly_requests >= 0", name: "ai_usage_policies_summary_monthly_requests_non_negative"
     t.check_constraint "transcription_method::text <> 'none'::text OR NOT cloud_correction", name: "ai_usage_policies_correction_needs_transcription"
     t.check_constraint "transcription_method::text = ANY (ARRAY['browser'::character varying, 'whisper'::character varying, 'gemini'::character varying, 'none'::character varying]::text[])", name: "ai_usage_policies_transcription_method"
+  end
+
+  create_table "discord_accounts", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.string "discord_user_id", null: false
+    t.string "username", null: false
+    t.string "display_name", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "discord_user_id" ], name: "index_discord_accounts_on_discord_user_id", unique: true
+    t.index [ "user_id" ], name: "index_discord_accounts_on_user_id", unique: true
   end
 
   create_table "drive_item_access_logs", force: :cascade do |t|
@@ -830,6 +841,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_040000) do
   add_foreign_key "ai_audio_transcription_requests", "organizations", on_delete: :cascade
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
+  add_foreign_key "discord_accounts", "users"
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "organizations"

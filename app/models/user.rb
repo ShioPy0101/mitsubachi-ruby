@@ -27,6 +27,8 @@ class User < ApplicationRecord
   has_many :user_email_changes, dependent: :restrict_with_error
   # X（Twitter）で登録した利用者だけが持つ。
   has_one :x_twitter_account, dependent: :destroy, inverse_of: :user
+  # Discord で登録したか、後から連携した利用者だけが持つ。
+  has_one :discord_account, dependent: :destroy, inverse_of: :user
   has_many :created_external_shares,
            class_name: "ExternalShare",
            foreign_key: :created_by_user_id,
@@ -77,9 +79,9 @@ class User < ApplicationRecord
   end
 
   # Devise の validatable が、メールアドレスを必須にするかを尋ねる。ログインの手段を失わせないよう、
-  # 空にできるのは X のアカウントを持つ利用者だけ。
+  # 空にできるのは X か Discord のアカウントを持つ利用者だけ。
   def email_required?
-    email.present? || x_twitter_account.nil?
+    email.present? || (x_twitter_account.nil? && discord_account.nil?)
   end
 
   def suspended?
