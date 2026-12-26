@@ -20,7 +20,7 @@ class MeControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "requires login to update current user" do
-    sign_out @user
+    reset!
 
     patch api_v1_me_url, params: { display_name: "新しい表示名" }
 
