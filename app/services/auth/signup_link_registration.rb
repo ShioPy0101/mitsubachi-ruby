@@ -7,12 +7,14 @@ module Auth
   # リンクは誰でも手に入るので、メールアドレスを確かめるまで利用者を作ったり変えたりしない。他人のアドレスで申し込んでも、
   # その人の表示名・ログイン・個別の招待には影響しない。
   class SignupLinkRegistration
+    REGISTRATION_METHOD = "email"
+
     # 確認メールに載せるトークンを発行する。
     #
     # @return [MagicLinks::RequestResult, nil] 登録済みの利用者のアドレスなら nil（呼び出し側が登録の有無を応答に出さずに扱う）
     # @raise [Failure]
     def request(link:, email:, display_name:)
-      SignupLinkFailures.ensure_available!(link)
+      SignupLinkFailures.ensure_available!(link, registration_method: REGISTRATION_METHOD)
       user = find_user(email)
       return unless OrganizationSignupLinks::Provisioning.new_user?(user)
 
@@ -35,7 +37,9 @@ module Auth
     # @return [OrganizationReservation]
     # @raise [Failure] 失敗すると呼び出し側のトランザクションごと取り消すので、メールのリンクは使用済みにならない
     def complete(authentication)
-      OrganizationSignupLinks::Provisioning.call(link: authentication.organization_signup_link) { verified_user(authentication) }
+      OrganizationSignupLinks::Provisioning.call(link: authentication.organization_signup_link, registration_method: REGISTRATION_METHOD) do
+        verified_user(authentication)
+      end
     rescue OrganizationSignupLink::Unavailable => error
       raise SignupLinkFailures.unavailable(error.reason)
     rescue OrganizationSignupLinks::Provisioning::NotNewUser

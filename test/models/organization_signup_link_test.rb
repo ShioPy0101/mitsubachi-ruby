@@ -23,6 +23,17 @@ class OrganizationSignupLinkTest < ActiveSupport::TestCase
     assert_equal [ nil, 1 ], [ unlimited.remaining_uses, unlimited.used_count ]
   end
 
+  test "登録方法は既定で両方を許可し、決まった値だけを受け付ける" do
+    link = build(remaining_uses: 1)
+    assert_equal [ true, true ], %w[email x_twitter].map { |method| link.accepts?(method) }
+    link.registration_method = "x_twitter"
+    assert_equal [ false, true ], %w[email x_twitter].map { |method| link.accepts?(method) }
+    link.ensure_available!(registration_method: nil)
+    assert_equal :method_not_allowed, assert_raises(OrganizationSignupLink::Unavailable) { link.ensure_available!(registration_method: "email") }.reason
+    link.registration_method = "password"
+    assert_not link.valid?
+  end
+
   test "残り回数は DB でも負にできない" do
     link = build(remaining_uses: 0)
     assert_raises(ActiveRecord::CheckViolation) do

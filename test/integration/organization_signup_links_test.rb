@@ -109,6 +109,47 @@ class OrganizationSignupLinksTest < ActionDispatch::IntegrationTest
     assert_equal user.organizations.sole, user.organization
   end
 
+  test "X のみのリンクでは、メールアドレスでの登録を API でも断る" do
+    link = issue!(registration_method: "x_twitter")
+    assert_equal "x_twitter", link["registration_method"]
+    reset!
+    get "/api/v1/organization_invitations/#{link["code"]}"
+    assert_equal "x_twitter", response.parsed_body.dig("invitation", "registration_method")
+    # 認証方式を選ぶ前の確認では、リンクが使えることだけを答える。
+    check!(link, nil)
+    # 登録済みのアドレスでも同じ応答にし、アカウントの有無を示さない。
+    [ "new-user@example.com", users(:one).email ].each do |email|
+      assert_no_difference -> { EmailAuthentication.count } do
+        post "/api/v1/auth/create", params: { email: email, invite_code: link["code"] }, as: :json
+      end
+      assert_response :unauthorized
+      assert_equal "invitation_method_not_allowed", response.parsed_body.dig("error", "code")
+    end
+    post "/api/v1/auth/login", params: { email: users(:one).email }, as: :json
+    assert_response :ok
+    assert_equal "login", EmailAuthentication.where(email: users(:one).email).last.purpose
+  end
+
+  test "メールの確認を待つ間に X のみへ変わったら、確定の時点で断る" do
+    link = issue!
+    reset!
+    token = register!("waiting-method@example.com", link)
+    OrganizationSignupLink.find(link["id"]).update!(registration_method: "x_twitter")
+    assert_no_difference [ "User.count", "Organization.count" ] do
+      post "/api/v1/auth/verify", params: { token: token }, as: :json
+    end
+    assert_equal "invitation_method_not_allowed", response.parsed_body.dig("error", "code")
+    assert_equal 0, OrganizationSignupLink.find(link["id"]).used_count
+  end
+
+  test "登録方法は指定が無ければ両方で、発行後は API から変えられない" do
+    link = issue!
+    assert_equal "any", link["registration_method"]
+    patch "#{PATH}/#{link["id"]}", params: { remaining_uses: 3, registration_method: "email", lock_version: link["lock_version"] }, as: :json
+    assert_response :ok
+    assert_equal [ 3, "any" ], data.values_at("remaining_uses", "registration_method")
+  end
+
   test "メールの送り直しは前のリンクだけを無効にし、ほかの人の申し込みには影響しない" do
     link = issue!
     reset!
@@ -129,7 +170,8 @@ class OrganizationSignupLinksTest < ActionDispatch::IntegrationTest
     perform_enqueued_jobs { register!("target@example.com", link, display_name: "http://spam.example") }
     mail = ActionMailer::Base.deliveries.last
     [ mail.text_part, mail.html_part ].each do |part|
-      assert_includes part.decoded, "新しい組織が作成されます"
+      assert_includes part.decoded, "登録すると、自分専用のドライブを利用できます。"
+      assert_not_includes part.decoded, "組織"
       assert_not_includes part.decoded, "spam.example"
     end
     get "/api/v1/organization_invitations/#{link["code"]}"
@@ -258,7 +300,8 @@ class OrganizationSignupLinksTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
     sign_in_with_magic_link(@admin)
     base = { admin_name: "a", ai_usage_policy_id: ai_usage_policies(:gemini).id, remaining_uses: 1 }
-    [ base.merge(admin_name: " "), base.merge(admin_name: "あ" * 101), base.merge(ai_usage_policy_id: 0), base.merge(audio_only_uploads: "yes"), base.except(:remaining_uses),
+    [ base.merge(admin_name: " "), base.merge(admin_name: "あ" * 101), base.merge(ai_usage_policy_id: 0), base.merge(audio_only_uploads: "yes"),
+      base.merge(registration_method: "password"), base.merge(registration_method: nil), base.except(:remaining_uses),
       base.merge(remaining_uses: 0), base.merge(remaining_uses: "3"), base.merge(remaining_uses: 2**31), base.merge(expires_at: 1.day.ago.iso8601),
       base.merge(expires_at: "x") ].each do |input|
       assert_no_difference -> { OrganizationSignupLink.count } do

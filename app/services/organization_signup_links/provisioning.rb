@@ -3,7 +3,7 @@ module OrganizationSignupLinks
   #
   # 受付の判定・重複の防止・初期設定の適用・テナントの作成・残り回数の消費を、1つのトランザクションで行う。
   # 途中で失敗すればすべて取り消され、回数も減らない。本人確認の方法には関わらないので、認証方式ごとの処理は
-  # 利用者を返すブロックだけを渡す。
+  # 使った方式の名前と、利用者を返すブロックだけを渡す。
   #
   # ロックはリンク → 利用者の順に取る。管理者の操作はリンクだけをロックするので、互いに待ち合わない。
   module Provisioning
@@ -13,16 +13,17 @@ module OrganizationSignupLinks
     module_function
 
     # @param link [OrganizationSignupLink]
+    # @param registration_method [String] 本人確認に使った方式。途中でリンクの設定が変わっても、確定する時点の設定に従う
     # @yieldreturn [User] 本人確認を終えた、保存済みの利用者。受付できると確かめた後に呼ぶので、断る場合は利用者を作らない
     # @return [OrganizationReservation] 作成したテナントの記録
-    # @raise [OrganizationSignupLink::Unavailable] 無効化・期限切れ・残り0回
+    # @raise [OrganizationSignupLink::Unavailable] 無効化・期限切れ・残り0回・許可していない認証方式
     # @raise [NotNewUser]
-    def call(link:)
+    def call(link:, registration_method:)
       OrganizationSignupLink.transaction do
         link.lock!
         # ロックを待つ間に期限が過ぎることがあるので、時刻はロックの後に決める。
         now = Time.current
-        link.ensure_available!(now)
+        link.ensure_available!(registration_method: registration_method, now: now)
         user = yield
         user.lock!
         raise NotNewUser unless new_user?(user)

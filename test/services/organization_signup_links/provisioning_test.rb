@@ -9,7 +9,7 @@ module OrganizationSignupLinks
     end
 
     test "ポリシーと音声限定を適用したテナントを作り、組織管理者にして回数を1つ使う" do
-      reservation = Provisioning.call(link: @link) { create_user("丸山") }
+      reservation = Provisioning.call(link: @link, registration_method: "email") { create_user("丸山") }
       organization = reservation.organization
       assert_equal [ "丸山の組織", ai_usage_policies(:gemini), true ], [ organization.name, organization.ai_usage_policy, organization.audio_only_uploads ]
       assert reservation.registrant_user.active_membership_for(organization).organization_admin?
@@ -21,11 +21,20 @@ module OrganizationSignupLinks
       { exhausted: { remaining_uses: 0 }, expired: { expires_at: 1.minute.ago }, revoked: { revoked_at: Time.current } }.each do |reason, attributes|
         link = OrganizationSignupLink.create!(admin_name: "公開", ai_usage_policy: ai_usage_policies(:browser), created_by_user: users(:two), **attributes)
         error = assert_no_difference [ "User.count", "Organization.count" ] do
-          assert_raises(OrganizationSignupLink::Unavailable) { Provisioning.call(link: link) { flunk "利用者を作ろうとしました" } }
+          assert_raises(OrganizationSignupLink::Unavailable) { Provisioning.call(link: link, registration_method: "email") { flunk "利用者を作ろうとしました" } }
         end
         assert_equal reason, error.reason
         assert_equal 0, link.reload.used_count
       end
+    end
+
+    test "許可していない認証方式では、利用者もテナントも作らない" do
+      @link.update!(registration_method: "x_twitter")
+      assert_no_difference [ "User.count", "Organization.count" ] do
+        error = assert_raises(OrganizationSignupLink::Unavailable) { Provisioning.call(link: @link, registration_method: "email") { flunk "利用者を作ろうとしました" } }
+        assert_equal :method_not_allowed, error.reason
+      end
+      assert Provisioning.call(link: @link, registration_method: "x_twitter") { create_user("X") }.organization
     end
 
     test "登録を終えた利用者と停止中の利用者は断り、回数を使わない" do
@@ -33,7 +42,7 @@ module OrganizationSignupLinks
       suspended.update!(suspended_at: Time.current)
       [ users(:one), users(:two), suspended ].each do |user|
         assert_no_difference -> { Organization.count } do
-          assert_raises(Provisioning::NotNewUser) { Provisioning.call(link: @link) { user } }
+          assert_raises(Provisioning::NotNewUser) { Provisioning.call(link: @link, registration_method: "email") { user } }
         end
       end
       assert_equal [ 1, 0 ], [ @link.reload.remaining_uses, @link.used_count ]
@@ -41,10 +50,10 @@ module OrganizationSignupLinks
 
     test "別のリンクを使っても、組織を抜けた後でも、1人が作れるテナントは1つだけ" do
       user = create_user("一度だけ")
-      Provisioning.call(link: @link) { user }
+      Provisioning.call(link: @link, registration_method: "email") { user }
       user.organization_memberships.delete_all
       other = OrganizationSignupLink.create!(admin_name: "別", ai_usage_policy: ai_usage_policies(:browser), created_by_user: users(:two))
-      assert_raises(Provisioning::NotNewUser) { Provisioning.call(link: other) { user } }
+      assert_raises(Provisioning::NotNewUser) { Provisioning.call(link: other, registration_method: "email") { user } }
       assert_raises(ActiveRecord::RecordNotUnique) do
         OrganizationReservation.transaction(requires_new: true) do
           other.organization_reservations.create!(admin_name: "重複", ai_usage_policy: other.ai_usage_policy, created_by_user: users(:two), registrant_user: user)
@@ -58,7 +67,7 @@ module OrganizationSignupLinks
       begin
         assert_no_difference [ "User.count", "Organization.count", "OrganizationReservation.count" ] do
           assert_raises(ActiveRecord::RecordInvalid) do
-            OrganizationSignupLink.transaction(requires_new: true) { Provisioning.call(link: @link) { create_user("失敗") } }
+            OrganizationSignupLink.transaction(requires_new: true) { Provisioning.call(link: @link, registration_method: "email") { create_user("失敗") } }
           end
         end
       ensure

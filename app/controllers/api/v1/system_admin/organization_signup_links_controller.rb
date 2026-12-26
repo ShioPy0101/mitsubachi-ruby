@@ -32,16 +32,18 @@ class Api::V1::SystemAdmin::OrganizationSignupLinksController < Api::V1::SystemA
     policy = AiUsagePolicy.find_by(id: input["ai_usage_policy_id"]) if input["ai_usage_policy_id"].is_a?(Integer)
     return render_validation([ "AI利用ポリシーを選択してください" ]) unless policy
     return render_validation([ "許可するファイル形式を指定してください" ]) unless [ true, false, nil ].include?(input["audio_only_uploads"])
+    registration_method = input.fetch("registration_method", "any")
+    return render_validation([ "登録方法を選択してください" ]) unless OrganizationSignupLink::REGISTRATION_METHODS.include?(registration_method)
     return unless valid_remaining_uses?(input, minimum: 1)
 
     expires_at = link_expiry(input["expires_at"])
     return if performed?
 
     link = OrganizationSignupLink.new(admin_name: input["admin_name"].to_s, ai_usage_policy: policy, audio_only_uploads: input["audio_only_uploads"] == true,
-      remaining_uses: input["remaining_uses"], expires_at: expires_at, created_by_user: current_user)
+      registration_method: registration_method, remaining_uses: input["remaining_uses"], expires_at: expires_at, created_by_user: current_user)
     OrganizationSignupLink.transaction do
       link.save!
-      audit!("organization.signup_link_created", link, changes: link.slice(:admin_name, :ai_usage_policy_id, :audio_only_uploads, :remaining_uses, :expires_at)
+      audit!("organization.signup_link_created", link, changes: link.slice(:admin_name, :ai_usage_policy_id, :audio_only_uploads, :registration_method, :remaining_uses, :expires_at)
         .transform_values { |value| [ nil, value ] })
     end
     render json: { data: link_json(link) }, status: :created
@@ -127,7 +129,7 @@ class Api::V1::SystemAdmin::OrganizationSignupLinksController < Api::V1::SystemA
     {
       id: link.id, code: link.code, admin_name: link.admin_name,
       ai_usage_policy: { id: link.ai_usage_policy_id, name: link.ai_usage_policy.name },
-      audio_only_uploads: link.audio_only_uploads, status: link.status,
+      audio_only_uploads: link.audio_only_uploads, registration_method: link.registration_method, status: link.status,
       remaining_uses: link.remaining_uses, used_count: link.used_count,
       expires_at: link.expires_at, revoked_at: link.revoked_at,
       created_by: { id: link.created_by_user_id, display_name: link.created_by_user.safe_display_name },

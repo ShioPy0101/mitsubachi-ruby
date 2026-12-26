@@ -1,6 +1,6 @@
 <h1>Mitsubachiへのアカウント登録のご案内</h1>
 
-<p><%= @creates_organization ? "登録を完了すると、#{@organization_name ? "組織「#{@organization_name}」" : "新しい組織"}が作成されます。" : "「#{@organization_name}」への招待が届いています。" %></p>
+<p><%= @creates_organization ? (@organization_name ? "登録を完了すると、組織「#{@organization_name}」が作成されます。" : "登録すると、自分専用のドライブを利用できます。") : "「#{@organization_name}」への招待が届いています。" %></p>
 <p>以下のリンクを開いて、アカウント登録を完了してください。</p>
 
 <p>

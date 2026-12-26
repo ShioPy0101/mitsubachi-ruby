@@ -47,6 +47,7 @@ class Api::V1::OrganizationInvitationsController < ApplicationController
     {
       token: link.code,
       kind: "self_service_signup",
+      registration_method: link.registration_method,
       organization: { id: nil, name: nil },
       invited_by: nil,
       email: nil,
