@@ -41,6 +41,8 @@
 - `DrivePermission` - ユーザーとドライブ項目の権限付与
 - `DriveItemAccessLog` - ドライブ項目アクセスの記録
 - `OrganizationInvite` - 組織招待と stand-by 状態の管理
+- `OrganizationReservation` - テナント作成の予約。1件につき1テナント。セルフサービス型招待リンクから作ったテナントの記録にも使う
+- `OrganizationSignupLink` - 公開して配布するセルフサービス型招待リンク。残り回数・累計・期限・無効化を管理する
 - `EmailAuthentication` - メール認証トークンと有効期限の管理
 - `ApplicationRecord` - Active Record 共通ベース
 
@@ -57,6 +59,20 @@
 - 登録用 verify では OrganizationInvite もロックし、使用済み、有効期限、stand-by user と認証対象 User の一致を再検証する
 - User が token 発行後に停止された場合、セッションを作成せず、token は使用済み扱いにする
 - token は SHA-256 hash を DB に保存し、平文 token はメール送信用にのみ扱う
+
+## Self-service Signup
+- `OrganizationSignupLink` は同じ URL を複数の新規利用者が使い、それぞれ独立したテナントを作る。個別の招待と予約の「1件で1人・1テナント」の制約は変えない
+- 責務は次のように分ける。別の認証方式（OAuth など）を加えるときは、認証の処理と利用者を返すブロックだけを足す
+  - `OrganizationSignupLink` - 受付の可否、残り回数と累計、無効化
+  - `OrganizationSignupLinks::Provisioning` - 認証を終えた新規利用者のテナント作成。ロック・重複の防止・設定の適用・回数の消費を1つのトランザクションで行う
+  - `OrganizationReservations::TenantCreation` - 組織と組織管理者の作成。個別の予約と共通
+  - `Auth::SignupLinkRegistration` - メールアドレスの確認
+- 回数はテナントの作成が確定したときだけ減る。URL を開く・メールを送るだけでは減らず、枠の確保もしない。確認の時点で枠が無ければ断り、メールのリンクは使用済みにしない
+- ロックはリンク → 利用者の順に取る。登録と残り回数の変更はリンクの行で直列になり、管理者が見ていない消費は `lock_version` で検出する
+- 残り0回（枯渇）は回数を足すと再開する。`revoked_at`（無効化）は元に戻せない
+- `organization_reservations.registrant_user_id` の一意制約で、1人が複数のテナントを作ることを DB でも防ぐ
+- リンクは誰でも手に入るため、メールアドレスを確かめるまで `users` を作らず変更もしない。登録済みのアドレスにはログイン用のリンクを送り、応答を変えない
+- 登録メールには、申し込んだ人が決められる文字列（組織名）を載せない。発行者の名前とメールアドレスも公開しない
 
 ## Admin Authorization
 - 管理 API と組織設定の更新は、アカウントに付与された `system_admin` に限る。
