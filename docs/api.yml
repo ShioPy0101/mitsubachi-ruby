@@ -451,6 +451,95 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/Error"
+  /api/v1/auth/x_twitter:
+    get:
+      operationId: getXTwitterAuthentication
+      tags: [Session]
+      summary: Tell whether sign-up and login with X (Twitter) are configured.
+      security: []
+      responses:
+        "200":
+          description: Availability.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled]
+                properties:
+                  enabled: { type: boolean }
+    post:
+      operationId: startXTwitterAuthentication
+      tags: [Session]
+      summary: Start OAuth 2.0 with X and return the authorization URL. The state and the PKCE verifier stay in the session.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                invite_code: { type: string, description: "Code of a self-service signup link. Without it, only registered X accounts can log in." }
+      responses:
+        "200":
+          description: The URL to open.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url]
+                properties:
+                  authorization_url: { type: string, format: uri }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/x_twitter/callback:
+    post:
+      operationId: completeXTwitterAuthentication
+      tags: [Session]
+      summary: Exchange the authorization code and create a session.
+      description: >-
+        A registered X account logs in: no organization is created and no use of the signup link is consumed.
+        An unregistered one is registered with an organization when the flow started from a signup link, and is
+        refused with x_twitter_account_not_registered otherwise. The access token is not stored.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, state]
+              properties:
+                code: { type: string }
+                state: { type: string }
+      responses:
+        "200":
+          description: Session created. user.email is null for accounts registered with X.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, user]
+                properties:
+                  message: { type: string }
+                  user:
+                    type: object
+                    properties:
+                      id: { type: integer }
+                      email: { type: string, format: email, nullable: true }
+                      display_name: { type: string, nullable: true }
+                  created_organization:
+                    type: object
+                    nullable: true
+                    properties:
+                      id: { type: integer }
+                      name: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/auth/login:
     post:
       operationId: postApiV1AuthLogin
@@ -2735,7 +2824,7 @@ paths:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
       responses:
-        "200": { description: "Organizations: id, name, created_at, registrant {id, email, display_name}, and meta." }
+        "200": { description: "Organizations: id, name, created_at, registrant {id, email (nullable), x_twitter_username, display_name}, and meta." }
         "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/system_admin/ai_usage_policies:
     get:
@@ -5279,6 +5368,11 @@ components:
         email:
           type: string
           format: email
+          nullable: true
+          description: Null for users registered with X (Twitter) until they add an address.
+        x_twitter_username:
+          type: string
+          nullable: true
         pending_email:
           type: string
           format: email
