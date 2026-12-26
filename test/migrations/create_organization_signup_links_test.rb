@@ -1,7 +1,11 @@
 require "test_helper"
 require Rails.root.join("db/migrate/20261227010000_create_organization_signup_links")
 
+require Rails.root.join("db/migrate/20261227030000_create_x_twitter_authentication_requests")
+
 class CreateOrganizationSignupLinksTest < ActiveSupport::TestCase
+  # このテーブルに依存する後の migration も、新しい順に戻してから古い順にやり直す。
+  MIGRATIONS = [ CreateOrganizationSignupLinks, CreateXTwitterAuthenticationRequests ].freeze
   TABLES = %w[organization_signup_links organization_reservations email_authentications].freeze
 
   # テスト DB は schema.rb から作るので、戻してやり直した結果と比べると、migration と schema.rb の食い違いが分かる。
@@ -24,7 +28,8 @@ class CreateOrganizationSignupLinksTest < ActiveSupport::TestCase
   end
 
   def migrate(direction)
-    ActiveRecord::Migration.suppress_messages { CreateOrganizationSignupLinks.new.migrate(direction) }
+    migrations = direction == :down ? MIGRATIONS.reverse : MIGRATIONS
+    ActiveRecord::Migration.suppress_messages { migrations.each { |migration| migration.new.migrate(direction) } }
     connection.schema_cache.clear!
     reset_columns
   end
