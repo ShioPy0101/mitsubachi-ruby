@@ -25,6 +25,22 @@ IPアドレス、User-Agent、ファイル名、非可逆なメール識別子�
 
 Organization管理者は管理対象Organizationだけ、system adminは全Organizationを閲覧できる。一般ユーザーは管理APIを利用できない。Organization管理者向けSystemEventはsummaryと識別情報だけを返し、error_message、job/trace情報、内部metadataはsystem adminだけに返す。
 
+### システム管理者によるファイルアクセス
+
+system_admin のファイルアクセスも省略せず記録し、閲覧だけを system_admin に限定する。
+
+- 実行者の権限は、アクセス時点の値を `drive_item_access_logs.actor_system_admin` に保存する。後の権限変更では書き換えない。
+- 閲覧者の権限は、取得時点の値で判定する。`/api/v1/organization_management/organizations/:organization_id/drive_item_access_logs` は、system_admin 以外には `true` の履歴を返さず、件数とページ数にも含めない。
+- `NULL` は権限を保存する前の履歴で、当時の権限が不明であることを表す。現在の role から推測せず、従来どおり表示する。
+- フォルダのダウンロードは操作履歴（`drive_item.download_folder`）にも残るため、`metadata.actor_system_admin` を保存して同じ公開範囲にする。それ以外の操作履歴の公開範囲は変えない。
+
+過去のアクセス履歴のうち、操作履歴の role 変更（`user.updated`）が前後ともそろい、その間 system_admin だったと分かるものは次のタスクで印を付けられる。既定は件数の表示だけで、判定できない履歴は変更しない。操作履歴に残らない role 変更（コンソール等）は検出できないため、該当する変更があった場合は実行前に確認する。
+
+```sh
+bin/rails audit_logs:backfill_access_actor_roles
+DRY_RUN=false bin/rails audit_logs:backfill_access_actor_roles
+```
+
 ## 保持期間
 
 `OPERATION_LOG_RETENTION_DAYS`、`DRIVE_ITEM_ACCESS_LOG_RETENTION_DAYS`、severity別の `SYSTEM_EVENT_*_RETENTION_DAYS` で個別設定する。未設定なら削除しない。削除は小さいbatchで行い、完了件数をSystemEventに残すため、SystemEvent自身の保持後に完了イベントが1件追加される。
