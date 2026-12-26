@@ -6,39 +6,38 @@ module Auth
   #
   # 同じメールアドレスや表示名を手がかりに、既存の利用者と結び付けることはしない。本人だと確かめられないため。
   class XTwitterAuthentication
-    PENDING_TTL = 10.minutes
-
     Result = Data.define(:user, :reservation)
 
     def initialize(client: XTwitter::Client.new)
       @client = client
     end
 
-    # 認可画面の URL と、戻ってきたときに照合する値を作る。
+    # 認可画面の URL を作り、戻ってきたときに照合する状態をサーバー側に保存する。
     #
-    # pending は始めたブラウザのセッションにだけ置く。別のブラウザで得た認可コードを使わせて、他人のアカウントで
+    # request_token は始めたブラウザの Cookie にだけ置く。別のブラウザで得た認可コードを使わせて、他人のアカウントで
     # ログインさせる攻撃を防ぐ。
     #
-    # @return [Array(String, Hash)]
+    # @return [Array(String, String)] 認可画面の URL と request_token
     # @raise [Failure] 招待リンクが受け付けられない
     def start(invite_code: nil)
       link = signup_link!(invite_code) if invite_code.present?
       state = SecureRandom.urlsafe_base64(32)
       code_verifier = SecureRandom.urlsafe_base64(64)
-      pending = { "state" => state, "code_verifier" => code_verifier, "signup_link_id" => link&.id, "expires_at" => PENDING_TTL.from_now.to_i }
-      [ @client.authorization_url(state: state, code_verifier: code_verifier, redirect_uri: redirect_uri), pending ]
+      request_token = XTwitterAuthenticationRequest.issue!(state: state, code_verifier: code_verifier, organization_signup_link: link)
+      [ @client.authorization_url(state: state, code_verifier: code_verifier, redirect_uri: redirect_uri), request_token ]
     end
 
-    # @param pending [Hash, nil] start で作った値。呼び出し側は、成否に関わらず一度しか渡さないこと
+    # @param request_token [String, nil] start で作った値。成否に関わらず一度しか使えない
     # @return [Result] reservation は、この認証で作ったテナントの記録。ログインでは nil
     # @raise [Failure]
-    def complete(pending:, state:, code:)
-      validate_pending!(pending, state)
-      raise authorization_failed if code.blank? || !code.is_a?(String)
+    def complete(request_token:, state:, code:)
+      # X と通信する前に使用済みにする。同時に届いた2つ目は、ここで断る。
+      request = XTwitterAuthenticationRequest.consume!(token: request_token, state: state)
+      raise authorization_failed if request.nil? || code.blank? || !code.is_a?(String)
 
       # 外部との通信は、行をロックするトランザクションの外で済ませる。
-      profile = fetch_profile(code, pending["code_verifier"])
-      login(profile) || register(profile, pending["signup_link_id"])
+      profile = fetch_profile(code, request.code_verifier)
+      login(profile) || register(profile, request.organization_signup_link_id)
     end
 
     private
@@ -49,12 +48,6 @@ module Auth
 
       SignupLinkFailures.ensure_available!(link)
       link
-    end
-
-    def validate_pending!(pending, state)
-      valid = pending.is_a?(Hash) && state.is_a?(String) && pending["expires_at"].to_i > Time.current.to_i &&
-        ActiveSupport::SecurityUtils.secure_compare(pending["state"].to_s, state)
-      raise authorization_failed unless valid
     end
 
     def fetch_profile(code, code_verifier)

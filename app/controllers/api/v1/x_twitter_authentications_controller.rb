@@ -1,7 +1,7 @@
 # X（Twitter）による登録とログイン。
 #
 # X からはフロントエンドの画面に戻り、その画面が認可コードを callback へ送る。メールのリンクと同じく、CSRF 対策の効いた POST で
-# セッションを作れる。照合する値は、暗号化された既存の Cookie セッションに置く。
+# セッションを作れる。途中の状態はサーバー側（XTwitterAuthenticationRequest）にあり、Cookie セッションには識別用のランダムな ID だけを置く。
 class Api::V1::XTwitterAuthenticationsController < ApplicationController
   include AuthenticatedSessionResponse
 
@@ -29,9 +29,9 @@ class Api::V1::XTwitterAuthenticationsController < ApplicationController
   end
 
   def callback
-    # 失敗しても残さず、同じ照合値を二度使わせない。
-    pending = session.delete(SESSION_KEY)
-    result = authentication.complete(pending: pending, state: params[:state], code: params[:code])
+    # Cookie から消すのは後片付け。一度しか使えないことは、サーバー側で使用済みにすることで保証する。
+    request_token = session.delete(SESSION_KEY)
+    result = authentication.complete(request_token: request_token, state: params[:state], code: params[:code])
     render_authenticated_user(result.user, reservation: result.reservation, metadata: { provider: PROVIDER },
       operation_type: result.reservation ? "auth.registration_verified" : "auth.login_succeeded")
   end

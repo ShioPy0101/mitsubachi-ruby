@@ -130,6 +130,39 @@ class XTwitterAuthenticationTest < ActionDispatch::IntegrationTest
     assert_equal 0, @link.reload.used_count
   end
 
+  test "確定した後に、確定する前の Cookie を送り直しても使えない" do
+    calls = 0
+    stub_x_twitter { calls += 1; @profile }
+    state = start!(invite_code: @link.code)
+    before = cookies["_mitsubachi_ruby_session"]
+    callback!(state)
+    assert_response :ok
+    request = XTwitterAuthenticationRequest.sole
+    assert request.used_at
+    assert_nil request.code_verifier_ciphertext
+
+    cookies["_mitsubachi_ruby_session"] = before
+    callback!(state)
+    assert_failure :unauthorized, "x_twitter_authorization_failed"
+    assert_equal [ 1, 1 ], [ calls, @link.reload.used_count ]
+  end
+
+  test "Cookie と DB のどちらにも、照合する値をそのまま残さない" do
+    state = start!(invite_code: @link.code)
+    row = XTwitterAuthenticationRequest.sole
+    token = session[:x_twitter_authentication]
+    assert_kind_of String, token
+    [ state, token ].each { |value| assert_not_includes row.attributes.to_json, value }
+  end
+
+  test "期限を過ぎた途中の状態だけを消す" do
+    start!
+    XTwitterAuthenticationRequest.sole.update!(expires_at: 1.minute.ago)
+    start!
+    XTwitterAuthenticationRequestCleanupJob.perform_now
+    assert XTwitterAuthenticationRequest.sole.expires_at.future?
+  end
+
   test "X が認可コードを断った場合と、X と通信できない場合を区別する" do
     stub_x_twitter { raise XTwitter::Client::Rejected }
     authenticate!(invite_code: @link.code)

@@ -470,7 +470,7 @@ paths:
     post:
       operationId: startXTwitterAuthentication
       tags: [Session]
-      summary: Start OAuth 2.0 with X and return the authorization URL. The state and the PKCE verifier stay in the session.
+      summary: Start OAuth 2.0 with X and return the authorization URL. The state and the PKCE verifier are kept on the server, and the session only holds a random id that works once.
       security: []
       requestBody:
         content:
