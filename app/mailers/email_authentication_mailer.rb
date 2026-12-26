@@ -1,7 +1,7 @@
 class EmailAuthenticationMailer < ApplicationMailer
   def registration_link
-    # organization は、更新前にキューに入ったメールのために残す。
-    @organization_name = params[:organization_name] || params.fetch(:organization).name
+    # organization は、更新前にキューに入ったメールのために残す。公開の招待リンクでは名前を載せない（nil）。
+    @organization_name = params[:organization_name] || params[:organization]&.name
     @creates_organization = params[:creates_organization]
     assign_authentication_mail_values
 
