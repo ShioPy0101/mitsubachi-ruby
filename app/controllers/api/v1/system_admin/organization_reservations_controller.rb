@@ -15,7 +15,7 @@ class Api::V1::SystemAdmin::OrganizationReservationsController < Api::V1::System
 
   def index
     response.headers["Cache-Control"] = "private, no-store"
-    scope = OrganizationReservation.includes(:ai_usage_policy, :organization, :organization_invites).order(id: :desc)
+    scope = OrganizationReservation.individual.includes(:ai_usage_policy, :organization, :organization_invites).order(id: :desc)
     filter = STATUS_SCOPES[params[:status]]
     render_collection(filter ? filter.call(scope) : scope, method(:reservation_json))
   end
@@ -64,7 +64,7 @@ class Api::V1::SystemAdmin::OrganizationReservationsController < Api::V1::System
   private
 
   def set_reservation
-    @reservation = OrganizationReservation.find_by(id: params[:id])
+    @reservation = OrganizationReservation.individual.find_by(id: params[:id])
     render_not_found unless @reservation
   end
 
