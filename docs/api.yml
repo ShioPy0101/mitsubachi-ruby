@@ -2739,7 +2739,7 @@ paths:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
       responses:
-        "200": { description: "Organizations: id, name, created_at, registrant {id, email (nullable), x_twitter_username, display_name}, and meta." }
+        "200": { description: "Organizations: id, name, created_at, registrant {id, email (nullable), discord_username, display_name}, and meta." }
         "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/system_admin/ai_usage_policies:
     get:
@@ -5285,8 +5285,8 @@ components:
           type: string
           format: email
           nullable: true
-          description: Null for users registered with X (Twitter) until they add an address.
-        x_twitter_username:
+          description: Null for users registered with Discord until they add an address.
+        discord_username:
           type: string
           nullable: true
         pending_email:

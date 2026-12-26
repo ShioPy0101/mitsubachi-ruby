@@ -7,7 +7,7 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
   }.freeze
 
   def index
-    scope = scoped_users.includes(:organization, :x_twitter_account)
+    scope = scoped_users.includes(:organization, :discord_account)
     scope = apply_filters(scope)
     scope = scope.order(sort_column => sort_direction, id: :asc)
 
@@ -80,9 +80,9 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
   def apply_filters(scope)
     if params[:q].present?
       query = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q].to_s)}%"
-      # X で登録した利用者は名前とメールアドレスが無いので、表示名と X のユーザー名でも探せるようにする。
+      # Discord で登録した利用者は名前とメールアドレスが無いので、表示名と Discord のユーザー名でも探せるようにする。
       scope = scope.where("users.name ILIKE :query OR users.email ILIKE :query OR users.display_name ILIKE :query", query: query)
-                   .or(scope.where(id: XTwitterAccount.where("username ILIKE ?", query).select(:user_id)))
+                   .or(scope.where(id: DiscordAccount.where("username ILIKE ?", query).select(:user_id)))
     end
 
     case params[:role]
@@ -132,7 +132,7 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
       organization_id: user.organization_id,
       organization_name: user.organization&.name,
       email: user.email,
-      x_twitter_username: user.x_twitter_account&.username,
+      discord_username: user.discord_account&.username,
       name: user.name,
       display_name: user.display_name,
       role: user.system_admin? ? "system_admin" : "member",

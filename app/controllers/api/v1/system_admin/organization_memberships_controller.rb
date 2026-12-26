@@ -4,7 +4,7 @@ class Api::V1::SystemAdmin::OrganizationMembershipsController < Api::V1::SystemA
   before_action :set_organization
 
   def index
-    memberships = @organization.organization_memberships.includes(user: :x_twitter_account).order(:id)
+    memberships = @organization.organization_memberships.includes(user: :discord_account).order(:id)
     render_collection(memberships, method(:membership_json))
   end
 
@@ -50,7 +50,7 @@ class Api::V1::SystemAdmin::OrganizationMembershipsController < Api::V1::SystemA
     {
       id: membership.id, user_id: membership.user_id,
       display_name: membership.user.safe_display_name, email: membership.user.email,
-      x_twitter_username: membership.user.x_twitter_account&.username,
+      discord_username: membership.user.discord_account&.username,
       role: membership.role, status: membership.status, joined_at: membership.joined_at
     }
   end

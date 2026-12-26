@@ -97,7 +97,7 @@ class ApplicationController < ActionController::API
   end
 
   # 盗んだセッションから別のログイン手段を登録されると、セッションが切れた後も使われ続ける。
-  # 今の認証手段（メールか X）でログインし直した直後だけ許可する。
+  # 今の認証手段（メールか Discord）でログインし直した直後だけ許可する。
   def require_recent_authentication!
     return if session[:authenticated_at].to_i > RECENT_AUTHENTICATION_PERIOD.ago.to_i
 

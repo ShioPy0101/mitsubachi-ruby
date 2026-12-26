@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_070000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_080000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -804,31 +804,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_070000) do
     t.index [ "suspended_at" ], name: "index_users_on_suspended_at"
   end
 
-  create_table "x_twitter_accounts", force: :cascade do |t|
-    t.bigint "user_id", null: false
-    t.string "x_twitter_user_id", null: false
-    t.string "username", null: false
-    t.string "display_name", null: false
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.index [ "user_id" ], name: "index_x_twitter_accounts_on_user_id", unique: true
-    t.index [ "x_twitter_user_id" ], name: "index_x_twitter_accounts_on_x_twitter_user_id", unique: true
-  end
-
-  create_table "x_twitter_authentication_requests", force: :cascade do |t|
-    t.string "token_digest", null: false
-    t.string "state_digest", null: false
-    t.text "code_verifier_ciphertext"
-    t.bigint "organization_signup_link_id"
-    t.datetime "expires_at", null: false
-    t.datetime "used_at"
-    t.datetime "created_at", null: false
-    t.index [ "expires_at" ], name: "index_x_twitter_authentication_requests_on_expires_at"
-    t.index [ "organization_signup_link_id" ], name: "index_x_twitter_authentication_requests_on_signup_link_id"
-    t.index [ "token_digest" ], name: "index_x_twitter_authentication_requests_on_token_digest", unique: true
-    t.check_constraint "(used_at IS NULL) = (code_verifier_ciphertext IS NOT NULL)", name: "x_twitter_authentication_requests_verifier_until_used"
-  end
-
   add_foreign_key "ai_audio_analyses", "ai_audio_segments"
   add_foreign_key "ai_audio_analysis_usages", "ai_audio_analyses"
   add_foreign_key "ai_audio_analysis_usages", "organization_memberships"
@@ -909,6 +884,4 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_070000) do
   add_foreign_key "upload_metrics", "users"
   add_foreign_key "user_email_changes", "users"
   add_foreign_key "users", "organizations"
-  add_foreign_key "x_twitter_accounts", "users"
-  add_foreign_key "x_twitter_authentication_requests", "organization_signup_links", on_delete: :cascade
 end
