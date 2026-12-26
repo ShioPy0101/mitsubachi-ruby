@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -451,16 +451,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_000000) do
   create_table "email_authentications", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.text "delivery_token_ciphertext"
+    t.string "display_name"
     t.string "email"
     t.datetime "expires_at"
     t.bigint "organization_invite_id"
+    t.bigint "organization_signup_link_id"
     t.string "purpose", default: "login", null: false
     t.string "token"
     t.datetime "updated_at", null: false
     t.datetime "used_at"
     t.index [ "organization_invite_id" ], name: "index_email_authentications_on_organization_invite_id"
+    t.index [ "organization_signup_link_id" ], name: "index_email_authentications_on_organization_signup_link_id"
     t.index [ "purpose" ], name: "index_email_authentications_on_purpose"
     t.index [ "token" ], name: "index_email_authentications_on_token", unique: true
+    t.check_constraint "num_nonnulls(organization_invite_id, organization_signup_link_id) <= 1", name: "email_authentications_single_registration_source"
   end
 
   create_table "external_share_items", force: :cascade do |t|
@@ -573,11 +577,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_000000) do
     t.datetime "cancelled_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "organization_signup_link_id"
+    t.bigint "registrant_user_id"
     t.index [ "ai_usage_policy_id" ], name: "index_organization_reservations_on_ai_usage_policy_id"
     t.index [ "created_by_user_id" ], name: "index_organization_reservations_on_created_by_user_id"
     t.index [ "organization_id" ], name: "index_organization_reservations_on_organization_id", unique: true
+    t.index [ "organization_signup_link_id" ], name: "index_organization_reservations_on_organization_signup_link_id"
+    t.index [ "registrant_user_id" ], name: "index_organization_reservations_on_registrant_user_id", unique: true
     t.check_constraint "(organization_id IS NULL) = (completed_at IS NULL)", name: "organization_reservations_completion"
+    t.check_constraint "(organization_signup_link_id IS NULL) = (registrant_user_id IS NULL)", name: "organization_reservations_signup_registrant"
     t.check_constraint "completed_at IS NULL OR cancelled_at IS NULL", name: "organization_reservations_single_outcome"
+  end
+
+  create_table "organization_signup_links", force: :cascade do |t|
+    t.string "code", null: false
+    t.string "admin_name", null: false
+    t.bigint "ai_usage_policy_id", null: false
+    t.boolean "audio_only_uploads", default: false, null: false
+    t.integer "remaining_uses"
+    t.integer "used_count", default: 0, null: false
+    t.datetime "expires_at"
+    t.datetime "revoked_at"
+    t.bigint "created_by_user_id", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_usage_policy_id" ], name: "index_organization_signup_links_on_ai_usage_policy_id"
+    t.index [ "code" ], name: "index_organization_signup_links_on_code", unique: true
+    t.index [ "created_by_user_id" ], name: "index_organization_signup_links_on_created_by_user_id"
+    t.check_constraint "remaining_uses IS NULL OR remaining_uses >= 0", name: "organization_signup_links_remaining_uses_non_negative"
+    t.check_constraint "used_count >= 0", name: "organization_signup_links_used_count_non_negative"
   end
 
   create_table "organizations", force: :cascade do |t|
@@ -789,6 +818,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_000000) do
   add_foreign_key "drive_permissions", "drive_items"
   add_foreign_key "drive_permissions", "users"
   add_foreign_key "email_authentications", "organization_invites"
+  add_foreign_key "email_authentications", "organization_signup_links"
   add_foreign_key "external_share_items", "drive_items"
   add_foreign_key "external_share_items", "external_shares"
   add_foreign_key "external_shares", "organizations"
@@ -806,6 +836,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_000000) do
   add_foreign_key "organization_reservations", "ai_usage_policies", on_delete: :restrict
   add_foreign_key "organization_reservations", "organizations"
   add_foreign_key "organization_reservations", "users", column: "created_by_user_id"
+  add_foreign_key "organization_reservations", "organization_signup_links"
+  add_foreign_key "organization_reservations", "users", column: "registrant_user_id"
+  add_foreign_key "organization_signup_links", "ai_usage_policies", on_delete: :restrict
+  add_foreign_key "organization_signup_links", "users", column: "created_by_user_id"
   add_foreign_key "organizations", "ai_usage_policies", on_delete: :restrict
   add_foreign_key "system_events", "organizations"
   add_foreign_key "system_events", "users", column: "related_user_id"
