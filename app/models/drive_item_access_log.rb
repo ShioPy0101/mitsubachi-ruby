@@ -8,10 +8,16 @@ class DriveItemAccessLog < ApplicationRecord
   belongs_to :drive_item, optional: true
 
   scope :for_organization, ->(organization) { where(organization: organization) }
-  scope :recent_stream_for, lambda { |organization:, user:, drive_item:, since:|
+  scope :recent_stream_for, lambda { |organization:, user:, drive_item:, actor_system_admin:, since:|
     for_organization(organization)
-      .where(user: user, drive_item: drive_item, action: "stream")
+      .where(user: user, drive_item: drive_item, action: "stream", actor_system_admin: actor_system_admin)
       .where("occurred_at >= ?", since)
+  }
+
+  # 閲覧者の現在の権限で見せてよい履歴に絞る。組織の境界は呼び出し側で別に限定する。
+  # 権限を保存する前の履歴（NULL）は当時の権限が不明なので、現在の role から推測せず従来どおり見せる。
+  scope :visible_to, lambda { |viewer|
+    viewer&.system_admin? ? all : where(actor_system_admin: [ false, nil ])
   }
 
   validates :action, inclusion: { in: ACTIONS }

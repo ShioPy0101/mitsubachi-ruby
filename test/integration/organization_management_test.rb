@@ -131,18 +131,89 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     assert_equal item.filename, row["filename"]
   end
 
+  test "システム管理者によるファイルアクセスは、件数とページを含めてシステム管理者だけに見せる" do
+    item = drive_items(:child_file)
+    actor = create_system_admin("actor")
+    hidden = DriveItemAccessLog::ACTIONS.map { |action| create_access(@organization, item, actor, action: action, actor_system_admin: true) }
+    # 当時の権限が不明な履歴は、現在の role が system_admin でも推測で隠さない。
+    unknown = create_access(@organization, item, actor)
+    member_access = create_access(@organization, item, @user, actor_system_admin: false)
+    share = @organization.external_shares.create!(created_by_user: @user, name: "共有", token_digest: SecureRandom.hex(32))
+    shared = @organization.drive_item_access_logs.create!(
+      actor_kind: "external_share", external_share: share, drive_item: item, action: "download", actor_system_admin: false,
+      occurred_at: Time.current, ip_address: "203.0.113.31", request_id: "shared"
+    )
+    other_tenant = create_access(@other, drive_items(:two), actor, actor_system_admin: true)
+    visible = [ unknown, member_access, shared, drive_item_access_logs(:one) ].map(&:id)
+
+    sign_in_with_magic_link(@user)
+    ids = [ 1, 2 ].flat_map do |page|
+      get "#{@path}/drive_item_access_logs", params: { page: page, per_page: 3 }
+      assert_response :ok
+      assert_equal [ 4, 2 ], response.parsed_body.fetch("meta").values_at("total_count", "total_pages")
+      response.parsed_body.fetch("data").pluck("id")
+    end
+    assert_equal visible.sort, ids.sort
+
+    # 実行者の降格は過去の履歴の公開範囲を変えない。
+    actor.update!(role: :member)
+    get "#{@path}/drive_item_access_logs"
+    assert_equal visible.sort, response.parsed_body.fetch("data").pluck("id").sort
+
+    # 閲覧者の権限は、同じセッションのまま取得時点の値で判定する。
+    @user.update!(role: :system_admin)
+    get "#{@path}/drive_item_access_logs"
+    all_ids = visible + hidden.map(&:id)
+    assert_equal all_ids.sort, response.parsed_body.fetch("data").pluck("id").sort
+    assert_equal all_ids.size, response.parsed_body.dig("meta", "total_count")
+    get api_v1_admin_drive_item_access_logs_url, params: { per_page: 100 }
+    assert_empty (all_ids + [ other_tenant.id ]) - response.parsed_body.fetch("data").pluck("id")
+
+    @user.update!(role: :member)
+    get "#{@path}/drive_item_access_logs"
+    assert_equal visible.sort, response.parsed_body.fetch("data").pluck("id").sort
+
+    @membership.update!(role: :member)
+    get "#{@path}/drive_item_access_logs"
+    assert_response :not_found
+  end
+
+  test "操作履歴でもシステム管理者のフォルダダウンロードだけをシステム管理者に限定する" do
+    item = drive_items(:one)
+    actor = create_system_admin("operation-actor")
+    hidden = create_operation(@organization, "drive_item.download_folder", item, actor: actor, metadata: { actor_system_admin: true })
+    visible = [
+      create_operation(@organization, "drive_item.download_folder", item, metadata: { actor_system_admin: false }),
+      create_operation(@organization, "drive_item.download_folder", item, actor: actor),
+      create_operation(@organization, "drive_item.deleted", item, actor: actor)
+    ].map(&:id)
+
+    sign_in_with_magic_link(@user)
+    get "#{@path}/operation_logs"
+    assert_equal visible.sort, response.parsed_body.fetch("data").pluck("id").sort
+    assert_equal visible.size, response.parsed_body.dig("meta", "total_count")
+
+    @user.update!(role: :system_admin)
+    get "#{@path}/operation_logs"
+    assert_equal [ *visible, hidden.id ].sort, response.parsed_body.fetch("data").pluck("id").sort
+  end
+
   private
 
-  def create_operation(organization, type, target, actor: @user)
+  def create_system_admin(name)
+    User.create!(email: "#{name}@example.test", display_name: name, password: "password123", role: :system_admin)
+  end
+
+  def create_operation(organization, type, target, actor: @user, metadata: { internal: "private" })
     OperationLogs::Recorder.record!(
       organization: organization, operation_type: type, target: target, actor_user: actor,
-      metadata: { internal: "private" }, changes: { email: [ "private@example.test", nil ] }
+      metadata: metadata, changes: { email: [ "private@example.test", nil ] }
     )
   end
 
-  def create_access(organization, item, actor)
+  def create_access(organization, item, actor, action: "download", actor_system_admin: nil)
     organization.drive_item_access_logs.create!(
-      user: actor, drive_item: item, occurred_at: Time.current, action: "download",
+      user: actor, drive_item: item, occurred_at: Time.current, action: action, actor_system_admin: actor_system_admin,
       ip_address: "203.0.113.30", request_id: "private", metadata: { internal: "private" }
     )
   end

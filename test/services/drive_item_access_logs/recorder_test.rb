@@ -27,6 +27,39 @@ class DriveItemAccessLogs::RecorderTest < ActiveSupport::TestCase
     end
   end
 
+  test "すべてのアクセス種別でアクセス時点の権限を保存し、後の権限変更で書き換えない" do
+    @user.update!(role: :system_admin)
+    DriveItemAccessLog::ACTIONS.each { |action| assert build_recorder(action).call.success? }
+    logs = DriveItemAccessLog.last(DriveItemAccessLog::ACTIONS.size)
+    assert_equal DriveItemAccessLog::ACTIONS.sort, logs.map(&:action).sort
+
+    @user.update!(role: :member)
+    assert logs.all? { |log| log.reload.actor_system_admin }
+
+    build_recorder("preview").call
+    assert_equal false, DriveItemAccessLog.order(:id).last.actor_system_admin
+  end
+
+  test "stream の重複抑止は権限変更の前後をまとめない" do
+    @user.update!(role: :system_admin)
+    build_recorder("stream").call
+    @user.update!(role: :member)
+
+    assert_difference "DriveItemAccessLog.where(action: 'stream', actor_system_admin: false).count", 1 do
+      2.times { build_recorder("stream").call }
+    end
+  end
+
+  test "一括記録もアクセス時点の権限を保存し、利用者のいないアクセスは system_admin として扱わない" do
+    @user.update!(role: :system_admin)
+    [ [ @user, true ], [ nil, false ] ].each do |user, expected|
+      assert DriveItemAccessLogs::BulkRecorder.new(
+        organization: @organization, drive_items: [ @drive_item ], action: :bulk_download, request: @request, user: user
+      ).call
+      assert_equal expected, DriveItemAccessLog.order(:id).last.actor_system_admin
+    end
+  end
+
   private
 
   def build_recorder(action)

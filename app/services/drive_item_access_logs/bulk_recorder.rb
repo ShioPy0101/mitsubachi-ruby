@@ -21,6 +21,7 @@ module DriveItemAccessLogs
       rows = @drive_items.map do |drive_item|
         {
           actor_kind: actor_kind,
+          actor_system_admin: actor_system_admin?,
           organization_id: @organization.id,
           user_id: @user&.id,
           external_share_id: @external_share&.id,
@@ -53,6 +54,11 @@ module DriveItemAccessLogs
       return "external_share" if @external_share.present?
 
       "anonymous"
+    end
+
+    # users.role は後から変わるため、履歴の公開範囲を決める権限はアクセス時点の値を保存する。
+    def actor_system_admin?
+      @user.present? && @user.system_admin?
     end
 
     def file_metadata(drive_item)

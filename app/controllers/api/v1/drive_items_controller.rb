@@ -1607,7 +1607,8 @@ class Api::V1::DriveItemsController < ApplicationController
     record_operation!(
       operation_type: "drive_item.download_folder",
       target: @drive_item,
-      metadata: archive_metadata(result)
+      # 操作履歴はアクセス履歴より長く残ることがあるため、公開範囲の判定に使う権限をこちらにも保存する。
+      metadata: archive_metadata(result).merge(actor_system_admin: current_user.system_admin?)
     )
 
     send_zip_file(result)

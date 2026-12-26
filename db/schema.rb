@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_26_010200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_000000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -363,6 +363,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_26_010200) do
   create_table "drive_item_access_logs", force: :cascade do |t|
     t.string "action"
     t.string "actor_kind", default: "user", null: false
+    t.boolean "actor_system_admin"
     t.string "batch_id"
     t.datetime "created_at", null: false
     t.bigint "drive_item_id"
