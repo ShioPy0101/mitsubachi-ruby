@@ -17,3 +17,6 @@ production:
     class: UploadMetrics::MaintenanceJob
     queue: default
     schedule: every hour at minute 20
+  clean_up_discord_authentication_requests:
+    class: DiscordAuthenticationRequestCleanupJob
+    schedule: every hour at minute 35

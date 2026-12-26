@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_050000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -369,6 +369,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_050000) do
     t.datetime "updated_at", null: false
     t.index [ "discord_user_id" ], name: "index_discord_accounts_on_discord_user_id", unique: true
     t.index [ "user_id" ], name: "index_discord_accounts_on_user_id", unique: true
+  end
+
+  create_table "discord_authentication_requests", force: :cascade do |t|
+    t.string "token_digest", null: false
+    t.string "state_digest", null: false
+    t.text "code_verifier_ciphertext"
+    t.bigint "organization_signup_link_id"
+    t.bigint "user_id"
+    t.datetime "expires_at", null: false
+    t.datetime "used_at"
+    t.datetime "created_at", null: false
+    t.index [ "expires_at" ], name: "index_discord_authentication_requests_on_expires_at"
+    t.index [ "organization_signup_link_id" ], name: "index_discord_authentication_requests_on_signup_link_id"
+    t.index [ "token_digest" ], name: "index_discord_authentication_requests_on_token_digest", unique: true
+    t.index [ "user_id" ], name: "index_discord_authentication_requests_on_user_id"
+    t.check_constraint "(used_at IS NULL) = (code_verifier_ciphertext IS NOT NULL)", name: "discord_authentication_requests_verifier_until_used"
+    t.check_constraint "organization_signup_link_id IS NULL OR user_id IS NULL", name: "discord_authentication_requests_single_purpose"
   end
 
   create_table "drive_item_access_logs", force: :cascade do |t|
@@ -842,6 +859,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_050000) do
   add_foreign_key "ai_audit_events", "organizations"
   add_foreign_key "ai_audit_events", "users", column: "actor_user_id", on_delete: :nullify
   add_foreign_key "discord_accounts", "users"
+  add_foreign_key "discord_authentication_requests", "organization_signup_links", on_delete: :cascade
+  add_foreign_key "discord_authentication_requests", "users", on_delete: :cascade
   add_foreign_key "drive_item_access_logs", "drive_items", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "external_shares", on_delete: :nullify
   add_foreign_key "drive_item_access_logs", "organizations"
