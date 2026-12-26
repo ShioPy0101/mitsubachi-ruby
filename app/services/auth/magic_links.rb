@@ -3,16 +3,7 @@ module Auth
     REGISTRATION_STAND_BY_WINDOW = 15.minutes
     AUTHENTICATION_TOKEN_TTL = 15.minutes
 
-    Failure = Class.new(StandardError) do
-      attr_reader :message, :status, :code
-
-      def initialize(message, status, code: :authentication_failed)
-        @message = message
-        @status = status
-        @code = code
-        super(message)
-      end
-    end
+    Failure = Auth::Failure
 
     # reservation は、この認証で作ったテナントの記録。テナントを作らない認証では nil。
     VerificationResult = Data.define(:user, :organization_invite, :purpose, :reservation)
@@ -63,7 +54,7 @@ module Auth
 
     def check_registration_invite!(code)
       link = OrganizationSignupLink.with_code(code)
-      return SignupLinkRegistration.ensure_available!(link) if link
+      return SignupLinkFailures.ensure_available!(link) if link
 
       invite = OrganizationInvite.find_by(code: code) if code.is_a?(String) && code.bytesize <= 128
       validate_invite_available!(invite, Time.current)
@@ -292,8 +283,7 @@ module Auth
     end
 
     def reject_user_without_active_membership!(user)
-      return if user.system_admin?
-      return if user.organization_memberships.active.exists?
+      return if user.organization_access?
 
       raise Failure.new("所属する組織がありません", :forbidden, code: :organization_membership_required)
     end
