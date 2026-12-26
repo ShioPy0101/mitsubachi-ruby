@@ -7,7 +7,7 @@ class XTwitterAuthenticationConcurrencyTest < ActiveSupport::TestCase
   self.use_transactional_tests = false
 
   FakeClient = Struct.new(:profile) do
-    def authorization_url(**) = "https://x.example"
+    def authorization_url(state:, **) = state
     def fetch_profile(**) = profile
   end
 
@@ -31,6 +31,7 @@ class XTwitterAuthenticationConcurrencyTest < ActiveSupport::TestCase
     accounts.delete_all
     User.where(id: user_ids).delete_all
     Organization.where(id: organization_ids).delete_all
+    XTwitterAuthenticationRequest.where(organization_signup_link: @links).delete_all
     @links.each(&:delete)
   end
 
@@ -39,6 +40,15 @@ class XTwitterAuthenticationConcurrencyTest < ActiveSupport::TestCase
     assert_equal first.user, second.user
     assert first.reservation
     assert_nil second.reservation
+    assert_equal [ 0, 1 ], [ @links.first.reload.remaining_uses, @links.first.used_count ]
+  end
+
+  test "同じ認証を同時に確定しても、X と通信するのは1件だけ" do
+    task = authenticate(@links.first)
+    request = XTwitterAuthenticationRequest.find_by!(organization_signup_link: @links.first)
+    won, lost = race_behind(-> { request.lock! }, task, task)
+    assert won.reservation
+    assert_equal :x_twitter_authorization_failed, lost.code
     assert_equal [ 0, 1 ], [ @links.first.reload.remaining_uses, @links.first.used_count ]
   end
 
@@ -54,7 +64,7 @@ class XTwitterAuthenticationConcurrencyTest < ActiveSupport::TestCase
 
   def authenticate(link)
     service = Auth::XTwitterAuthentication.new(client: FakeClient.new(XTwitter::Client::Profile.new(id: @id, username: "race", display_name: "競合#{@id}")))
-    _url, pending = service.start(invite_code: link.code)
-    -> { service.complete(pending: pending, state: pending["state"], code: "code") }
+    state, request_token = service.start(invite_code: link.code)
+    -> { service.complete(request_token: request_token, state: state, code: "code") }
   end
 end
