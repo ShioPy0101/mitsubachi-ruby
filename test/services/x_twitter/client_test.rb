@@ -9,7 +9,7 @@ module XTwitter
       attr_reader :requests
 
       def initialize(*responses)
-        super(client_id: "client")
+        super(client_id: "client", client_secret: "secret")
         @responses = responses
         @requests = []
       end
@@ -38,8 +38,8 @@ module XTwitter
       assert_equal({ id: "42", username: "maru", display_name: "丸 山" }, profile.to_h)
       token, me = client.requests
       assert_equal "https://api.x.com/2/oauth2/token", token.uri.to_s
-      assert_nil token["Authorization"]
-      assert_equal({ "grant_type" => "authorization_code", "client_id" => "client", "code" => "code", "code_verifier" => "verifier", "redirect_uri" => "https://front.example/cb" },
+      assert_equal "Basic #{[ "client:secret" ].pack("m0")}", token["Authorization"]
+      assert_equal({ "grant_type" => "authorization_code", "code" => "code", "code_verifier" => "verifier", "redirect_uri" => "https://front.example/cb" },
         URI.decode_www_form(token.body).to_h)
       assert_equal [ "https://api.x.com/2/users/me", "Bearer AT" ], [ me.uri.to_s, me["Authorization"] ]
     end

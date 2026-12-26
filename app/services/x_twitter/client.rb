@@ -3,9 +3,6 @@ require "net/http"
 module XTwitter
   # X の OAuth 2.0（Authorization Code Flow with PKCE）で、認可した本人の ID・ユーザー名・表示名を取得する。
   #
-  # Client Secret を持たない public client として呼び出す。本番サーバーに秘密情報を置かずに済む。認可コードの横取りは、
-  # 認証ごとに作る PKCE の verifier と、X に登録したコールバック URL の完全一致で防ぐ。
-  #
   # アクセストークンは本人の情報を1回読むためだけに使い、このクラスの外へ返さない。保存もログ出力もしない。
   # https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code
   class Client
@@ -27,11 +24,12 @@ module XTwitter
     Profile = Data.define(:id, :username, :display_name)
 
     def self.configured?
-      ENV["X_TWITTER_CLIENT_ID"].present?
+      ENV["X_TWITTER_CLIENT_ID"].present? && ENV["X_TWITTER_CLIENT_SECRET"].present?
     end
 
-    def initialize(client_id: ENV.fetch("X_TWITTER_CLIENT_ID"))
+    def initialize(client_id: ENV.fetch("X_TWITTER_CLIENT_ID"), client_secret: ENV.fetch("X_TWITTER_CLIENT_SECRET"))
       @client_id = client_id
+      @client_secret = client_secret
     end
 
     def authorization_url(state:, code_verifier:, redirect_uri:)
@@ -52,10 +50,10 @@ module XTwitter
 
     def exchange(code, code_verifier, redirect_uri)
       request = Net::HTTP::Post.new(URI(TOKEN_URL))
-      # public client は Authorization ヘッダーの代わりに、本文の client_id で名乗る。
-      request.set_form_data(grant_type: "authorization_code", client_id: @client_id, code: code, code_verifier: code_verifier, redirect_uri: redirect_uri)
+      request.basic_auth(@client_id, @client_secret)
+      request.set_form_data(grant_type: "authorization_code", code: code, code_verifier: code_verifier, redirect_uri: redirect_uri)
       response = perform(request)
-      # 400 だけが認可コードの問題。401 はクライアントの設定（X のアプリの種類が confidential client のままなど）、403・429 は利用枠など運営側の問題。
+      # 400 だけが認可コードの問題。401 はクライアントの設定、403・429 は利用枠など運営側の問題。
       raise Rejected, "token status=400" if response.code.to_i == 400
 
       parse(response, "token")["access_token"].presence || raise(Unavailable, "token response has no access_token")
