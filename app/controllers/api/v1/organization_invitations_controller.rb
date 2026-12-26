@@ -3,6 +3,9 @@ class Api::V1::OrganizationInvitationsController < ApplicationController
   before_action :authenticate_user!, only: :accept
 
   def show
+    signup_link = OrganizationSignupLink.with_code(params[:token])
+    return render json: { invitation: signup_link_json(signup_link) }, status: :ok if signup_link
+
     invite = OrganizationInvite.includes(:organization, :invited_by_user, organization_reservation: :organization).find_by(code: params[:token])
     return render_api_error(:invalid_invitation, "招待が見つかりません", status: :not_found) if invite.nil?
 
@@ -38,6 +41,21 @@ class Api::V1::OrganizationInvitationsController < ApplicationController
   end
 
   private
+
+  # 公開して配るリンクなので、発行した管理者の名前とメールアドレスは返さない。残り回数も管理者だけに見せる。
+  def signup_link_json(link)
+    {
+      token: link.code,
+      kind: "self_service_signup",
+      organization: { id: nil, name: nil },
+      invited_by: nil,
+      email: nil,
+      role: "organization_admin",
+      expires_at: link.expires_at,
+      accepted_at: nil,
+      revoked_at: link.revoked_at
+    }
+  end
 
   def invitation_json(invite)
     {
