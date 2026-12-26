@@ -67,7 +67,7 @@
   - `OrganizationSignupLinks::Provisioning` - 認証を終えた新規利用者のテナント作成。ロック・重複の防止・設定の適用・回数の消費を1つのトランザクションで行う
   - `OrganizationReservations::TenantCreation` - 組織と組織管理者の作成。個別の予約と共通
   - `Auth::SignupLinkRegistration` - メールアドレスの確認
-- 登録に使える認証方式をリンクごとに制限できる（`registration_method`：any・email・x_twitter）。申し込みと確定の両方で確かめ、確定ではリンクをロックした後の設定に従う。登録済みの利用者のログインは制限しない
+- 登録に使える認証方式をリンクごとに制限できる（`registration_method`：any・email・discord）。申し込みと確定の両方で確かめ、確定ではリンクをロックした後の設定に従う。登録済みの利用者のログインは制限しない
 - 画面とメールでは、公開の招待リンクから登録する人に「組織」「管理者」を説明しない。LP と同じく「自分専用のドライブ」と案内する
 - 回数はテナントの作成が確定したときだけ減る。URL を開く・メールを送るだけでは減らず、枠の確保もしない。確認の時点で枠が無ければ断り、メールのリンクは使用済みにしない
 - ロックはリンク → 利用者の順に取る。登録と残り回数の変更はリンクの行で直列になり、管理者が見ていない消費は `lock_version` で検出する
@@ -76,25 +76,30 @@
 - リンクは誰でも手に入るため、メールアドレスを確かめるまで `users` を作らず変更もしない。登録済みのアドレスにはログイン用のリンクを送り、応答を変えない
 - 登録メールには、申し込んだ人が決められる文字列（組織名）を載せない。発行者の名前とメールアドレスも公開しない
 
-## X (Twitter) Authentication
-- `XTwitter::Client` が OAuth 2.0（Authorization Code Flow with PKCE）で本人の ID・ユーザー名・表示名を取得する。アクセストークンはこのクラスの外へ出さず、保存しない
-- `Auth::XTwitterAuthentication` は、登録済みの X アカウントならログイン、未登録ならセルフサービス型招待リンクから始めた場合だけ `OrganizationSignupLinks::Provisioning` でテナントを作る
-- 識別には X のユーザー ID（`x_twitter_accounts.x_twitter_user_id`）だけを使う。username は変更・再取得できるので使わない
-- 途中の状態は `x_twitter_authentication_requests` に置き、Cookie セッションにはランダムな ID だけを置く。CookieStore だけでは、削除する前の Cookie の再送を使用済みと判断できないため
-- `XTwitterAuthenticationRequest.consume!` が行をロックして使用済みにし、X との通信はその後に行う。失敗した場合も再利用できず、最初からやり直す。期限は10分で、過ぎた行は定期ジョブで消す
-- X からはフロントエンドの `/auth/x_twitter/callback` に戻り、画面が CSRF トークン付きの POST で認可コードを送る。認可コードの期限は30秒
-- メールアドレスや表示名を手がかりに、既存の利用者と X アカウントを自動で結び付けない
-- コード内のサービス名は `x_twitter`（Ruby の定数は `XTwitter`）に統一する
+## Discord Authentication
+- `Discord::Client` が OAuth 2.0（Authorization Code Flow、Confidential Client + PKCE の S256）で本人の ID・ユーザー名・表示名を取得する。求める権限は `identify` だけ。アクセストークンはこのクラスの外へ出さず、リフレッシュトークンは読み取らない。どちらも保存しない
+- `Auth::DiscordAuthentication` は、登録済みの Discord アカウントならログイン、未登録ならセルフサービス型招待リンクから始めた場合だけ `OrganizationSignupLinks::Provisioning` でテナントを作る
+- 識別には Discord のユーザー ID（`discord_accounts.discord_user_id`）だけを使う。username は変更・再取得できるので使わない
+- 途中の状態は `discord_authentication_requests` に置き、Cookie セッションにはランダムな ID だけを置く。CookieStore だけでは、削除する前の Cookie の再送を使用済みと判断できないため
+- `DiscordAuthenticationRequest.consume!` が行をロックして使用済みにし、Discord との通信はその後に行う。失敗した場合も再利用できず、最初からやり直す。期限は10分で、過ぎた行は定期ジョブで消す
+- Discord からはフロントエンドの `/auth/discord/callback` に戻り、画面が CSRF トークン付きの POST で認可コードを送る
+
+### アカウント連携
+- ログイン中の利用者は、Discord アカウントを連携・解除できる（`Auth::DiscordAccountLinking`）。1人が持てる Discord アカウントは1つ
+- 登録・ログイン・連携は同じ callback で確定する。どれなのかはブラウザに指定させず、始めたときに保存した `discord_authentication_requests.user_id` で決める。確定する時点でも同じ利用者がログインしていることを求める
+- メールアドレスや名前を手がかりに、既存の利用者と Discord アカウントを自動で結び付けない。別の利用者が使っている Discord アカウントは断り、2人の利用者をまとめない
+- 最後のログイン手段は解除できない。利用者の行をロックし、`users.email` があるときだけ解除する。確認待ちの変更予定のアドレスは数えない
+- 連携も解除も所属には触れない
 
 ### メールアドレスの無い利用者
-- X はメールアドレスを返さないので、X で登録した利用者の `users.email` は NULL になる。架空のアドレスは作らない
-- 空にできるのは `x_twitter_account` を持つ利用者だけ（`User#email_required?`）。利用者設定からアドレスを登録すると、メールでもログインできる
-- 宛先を指定した個別の招待は、アドレスが一致しないので承諾できない。宛先の無い招待は承諾できる
+- Discord からメールアドレスを取得しないので、Discord で登録した利用者の `users.email` は NULL になる。架空のアドレスは作らない
+- 空にできるのは `discord_account` を持つ利用者だけ（`User#email_required?`）。利用者設定からアドレスを登録すると、メールでもログインできる
+- 別の組織へは、ログインしてから個別の招待を承諾して参加する。宛先を指定した招待は、アドレスが一致しないので承諾できない
 - 監査ログの `actor_email` は残らない。利用者 ID と表示名で追跡する
 
 ## Recent Authentication
-- メールアドレスの登録・変更はログインの手段を増やすので、10分以内のログインを求める（`require_recent_authentication!`）。盗まれたセッションから別のログイン手段を登録され、使われ続けることを防ぐ
-- ログインの時刻は Cookie セッションの `authenticated_at` に置く。認証方式ごとの再認証は設けず、メールか X でログインし直すと新しくなる
+- メールアドレスの登録・変更と、Discord の連携・解除はログインの手段を変えるので、10分以内のログインを求める（`require_recent_authentication!`）。盗まれたセッションから別のログイン手段を登録され、使われ続けることを防ぐ
+- ログインの時刻は Cookie セッションの `authenticated_at` に置く。認証方式ごとの再認証は設けず、メールか Discord でログインし直すと新しくなる
 - 盗まれた Cookie の時刻は、本人がログインし直しても新しくならない。ログインから10分以内に盗まれた場合は防げない
 
 ## Admin Authorization
