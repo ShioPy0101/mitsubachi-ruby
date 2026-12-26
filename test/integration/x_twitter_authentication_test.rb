@@ -2,7 +2,7 @@ require "test_helper"
 
 class XTwitterAuthenticationTest < ActionDispatch::IntegrationTest
   PATH = "/api/v1/auth/x_twitter"
-  SETTINGS = { "X_TWITTER_CLIENT_ID" => "client", "X_TWITTER_CLIENT_SECRET" => "secret", "FRONTEND_URL" => "https://front.example" }.freeze
+  SETTINGS = { "X_TWITTER_CLIENT_ID" => "client", "FRONTEND_URL" => "https://front.example" }.freeze
 
   setup do
     Rails.cache.clear
@@ -152,7 +152,7 @@ class XTwitterAuthenticationTest < ActionDispatch::IntegrationTest
   test "認証情報が無い環境では無効だと伝える" do
     get PATH
     assert_equal({ "enabled" => true }, response.parsed_body)
-    ENV["X_TWITTER_CLIENT_SECRET"] = ""
+    ENV["X_TWITTER_CLIENT_ID"] = ""
     get PATH
     assert_equal({ "enabled" => false }, response.parsed_body)
     post PATH, as: :json

@@ -76,6 +76,7 @@
 
 ## X (Twitter) Authentication
 - `XTwitter::Client` が OAuth 2.0（Authorization Code Flow with PKCE）で本人の ID・ユーザー名・表示名を取得する。アクセストークンはこのクラスの外へ出さず、保存しない
+- Client Secret を持たない public client（X のアプリの種類は Single Page App）として動く。サーバーに秘密情報を置かないため。X は呼び出し元のサーバーを確認できないが、PKCE とコールバック URL の完全一致で認可コードの悪用を防ぐ
 - `Auth::XTwitterAuthentication` は、登録済みの X アカウントならログイン、未登録ならセルフサービス型招待リンクから始めた場合だけ `OrganizationSignupLinks::Provisioning` でテナントを作る
 - 識別には X のユーザー ID（`x_twitter_accounts.x_twitter_user_id`）だけを使う。username は変更・再取得できるので使わない
 - 照合値（state）と PKCE の verifier は、認証を始めたブラウザの Cookie セッションに置き、成否に関わらず一度で捨てる
