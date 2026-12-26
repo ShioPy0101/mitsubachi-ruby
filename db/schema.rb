@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_020000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -754,7 +754,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_010000) do
   create_table "users", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.string "display_name"
-    t.string "email", null: false
+    t.string "email"
     t.string "encrypted_password", default: "", null: false
     t.datetime "last_sign_in_at"
     t.string "name"
@@ -772,6 +772,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_010000) do
     t.index [ "reset_password_token" ], name: "index_users_on_reset_password_token", unique: true
     t.index [ "role" ], name: "index_users_on_role"
     t.index [ "suspended_at" ], name: "index_users_on_suspended_at"
+  end
+
+  create_table "x_twitter_accounts", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.string "x_twitter_user_id", null: false
+    t.string "username", null: false
+    t.string "display_name", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "user_id" ], name: "index_x_twitter_accounts_on_user_id", unique: true
+    t.index [ "x_twitter_user_id" ], name: "index_x_twitter_accounts_on_x_twitter_user_id", unique: true
   end
 
   add_foreign_key "ai_audio_analyses", "ai_audio_segments"
@@ -851,4 +862,5 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_010000) do
   add_foreign_key "upload_metrics", "users"
   add_foreign_key "user_email_changes", "users"
   add_foreign_key "users", "organizations"
+  add_foreign_key "x_twitter_accounts", "users"
 end

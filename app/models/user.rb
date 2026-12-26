@@ -25,6 +25,8 @@ class User < ApplicationRecord
            dependent: :restrict_with_error
 
   has_many :user_email_changes, dependent: :restrict_with_error
+  # X（Twitter）で登録した利用者だけが持つ。
+  has_one :x_twitter_account, dependent: :destroy, inverse_of: :user
   has_many :created_external_shares,
            class_name: "ExternalShare",
            foreign_key: :created_by_user_id,
@@ -49,7 +51,8 @@ class User < ApplicationRecord
   before_validation :normalize_email
   before_validation :normalize_display_name
 
-  validates :email, uniqueness: { case_sensitive: false }
+  # X で登録した利用者にはメールアドレスが無い（email_required?）。NULL どうしは重複とみなさない。
+  validates :email, uniqueness: { case_sensitive: false }, allow_nil: true
   validates :display_name,
             length: { maximum: 100 },
             # 表示名の重複は組織の中でだけ確かめる。組織がまだ無い登録途中の利用者どうしは比べない。
@@ -68,6 +71,17 @@ class User < ApplicationRecord
     organization_memberships.active.find_by(organization: organization)
   end
 
+  # ログインして使える組織があるか。システム管理者は所属が無くても全組織を管理できる。
+  def organization_access?
+    system_admin? || organization_memberships.active.exists?
+  end
+
+  # Devise の validatable が、メールアドレスを必須にするかを尋ねる。ログインの手段を失わせないよう、
+  # 空にできるのは X のアカウントを持つ利用者だけ。
+  def email_required?
+    email.present? || x_twitter_account.nil?
+  end
+
   def suspended?
     suspended_at.present?
   end
@@ -75,7 +89,8 @@ class User < ApplicationRecord
   private
 
   def normalize_email
-    self.email = email.to_s.strip.downcase if email.present?
+    # 空文字を残すと、一意制約で2人目から保存できなくなる。
+    self.email = email.to_s.strip.downcase.presence
   end
 
   def normalize_display_name
