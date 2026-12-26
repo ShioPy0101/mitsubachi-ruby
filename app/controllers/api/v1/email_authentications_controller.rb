@@ -1,4 +1,6 @@
 class Api::V1::EmailAuthenticationsController < ApplicationController
+  include AuthenticatedSessionResponse
+
   AUTH_REQUEST_IP_LIMIT = 20
   AUTH_REQUEST_IP_PERIOD = 10.minutes
   AUTH_REQUEST_EMAIL_LIMIT = 5
@@ -102,32 +104,8 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   end
 
   def render_verified_user(result)
-    create_authenticated_session!(result.user)
-    record_tenant_created!(result.reservation, result.user) if result.reservation
-    record_operation!(
-      operation_type: result.purpose == "login" ? "auth.login_succeeded" : "auth.registration_verified",
-      actor_user: result.user,
-      organization: result.reservation&.organization || result.organization_invite&.destination_organization || login_organization_for(result.user),
-      target: result.user
-    )
-
-    render json: {
-      message: "ログインに成功しました",
-      user: {
-        id: result.user.id,
-        email: result.user.email,
-        display_name: result.user.display_name
-      },
-      # 複数の組織に所属する利用者でも、作成した組織を選んだ状態で始められるようにする。
-      created_organization: result.reservation&.organization&.slice(:id, :name)
-    }, status: :ok
-  end
-
-  def record_tenant_created!(reservation, user)
-    organization = reservation.organization
-    record_operation!(operation_type: "organization.created", actor_user: user, organization: organization, target: organization,
-      changes: { name: [ nil, organization.name ] },
-      metadata: { organization_reservation_id: reservation.id, organization_signup_link_id: reservation.organization_signup_link_id }.compact)
+    render_authenticated_user(result.user, reservation: result.reservation, organization: result.organization_invite&.destination_organization,
+      operation_type: result.purpose == "login" ? "auth.login_succeeded" : "auth.registration_verified")
   end
 
   def render_error(error)
@@ -164,10 +142,6 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
 
   def auth_magic_links
     @auth_magic_links ||= Auth::MagicLinks.new
-  end
-
-  def login_organization_for(user)
-    user.organization_memberships.active.includes(:organization).order(:organization_id).first&.organization
   end
 
   def rate_limit_auth_request!

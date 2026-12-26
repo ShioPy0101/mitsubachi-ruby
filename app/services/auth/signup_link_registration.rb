@@ -7,28 +7,12 @@ module Auth
   # リンクは誰でも手に入るので、メールアドレスを確かめるまで利用者を作ったり変えたりしない。他人のアドレスで申し込んでも、
   # その人の表示名・ログイン・個別の招待には影響しない。
   class SignupLinkRegistration
-    # リンクが受け付けられるかを確かめる。回数は減らさない。
-    def self.ensure_available!(link)
-      link.ensure_available!
-    rescue OrganizationSignupLink::Unavailable => error
-      raise unavailable_failure(error.reason)
-    end
-
-    def self.unavailable_failure(reason)
-      message, code = {
-        revoked: [ "この招待リンクは無効になっています", :invitation_revoked ],
-        expired: [ "招待リンクの有効期限が切れています", :invitation_expired ],
-        exhausted: [ "この招待リンクは利用可能回数の上限に達しました", :invitation_exhausted ]
-      }.fetch(reason)
-      MagicLinks::Failure.new(message, :unauthorized, code: code)
-    end
-
     # 確認メールに載せるトークンを発行する。
     #
     # @return [MagicLinks::RequestResult, nil] 登録済みの利用者のアドレスなら nil（呼び出し側が登録の有無を応答に出さずに扱う）
-    # @raise [MagicLinks::Failure]
+    # @raise [Failure]
     def request(link:, email:, display_name:)
-      self.class.ensure_available!(link)
+      SignupLinkFailures.ensure_available!(link)
       user = find_user(email)
       return unless OrganizationSignupLinks::Provisioning.new_user?(user)
 
@@ -49,16 +33,15 @@ module Auth
     # メールアドレスを確かめた利用者にテナントを作る。authentication の行をロックしたトランザクションの中で呼ぶ。
     #
     # @return [OrganizationReservation]
-    # @raise [MagicLinks::Failure] 失敗すると呼び出し側のトランザクションごと取り消すので、メールのリンクは使用済みにならない
+    # @raise [Failure] 失敗すると呼び出し側のトランザクションごと取り消すので、メールのリンクは使用済みにならない
     def complete(authentication)
       OrganizationSignupLinks::Provisioning.call(link: authentication.organization_signup_link) { verified_user(authentication) }
     rescue OrganizationSignupLink::Unavailable => error
-      raise self.class.unavailable_failure(error.reason)
+      raise SignupLinkFailures.unavailable(error.reason)
     rescue OrganizationSignupLinks::Provisioning::NotNewUser
-      raise MagicLinks::Failure.new("この招待リンクは新規登録専用です。登録済みの方はログインしてください", :conflict, code: :new_users_only)
+      raise SignupLinkFailures.new_users_only
     rescue ActiveRecord::RecordNotUnique
-      # 別のリンクやメールで、同じ人の登録が同時に終わった。
-      raise MagicLinks::Failure.new("登録を完了できませんでした。登録済みの場合はログインしてください", :conflict, code: :registration_conflict)
+      raise SignupLinkFailures.registration_conflict
     end
 
     private
@@ -88,7 +71,7 @@ module Auth
       user.display_name = display_name if display_name.present?
       return if user.valid?
 
-      raise MagicLinks::Failure.new("メールアドレスと表示名を確認してください", :bad_request)
+      raise Failure.new("メールアドレスと表示名を確認してください", :bad_request)
     end
   end
 end

@@ -77,7 +77,7 @@ module OrganizationInvitations
 
     def validate_email!(invite)
       return if invite.email.blank?
-      return if invite.email == user.email.downcase
+      return if invite.email == user.email&.downcase
 
       raise_failure(:email_mismatch, "招待先メールアドレスとログイン中のアカウントが一致しません", :forbidden)
     end

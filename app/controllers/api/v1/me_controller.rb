@@ -120,6 +120,7 @@ class Api::V1::MeController < ApplicationController
       organization_id: user.organization_id,
       organization_name: user.organization&.name,
       email: user.email,
+      x_twitter_username: user.x_twitter_account&.username,
       pending_email: pending_email_change&.new_email,
       name: user.name,
       display_name: user.display_name,
