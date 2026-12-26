@@ -1,14 +1,18 @@
 module Auth
-  # Discord の OAuth 2.0 による登録とログイン。
+  # Discord の OAuth 2.0 による登録・ログインと、ログイン中の利用者への連携。
   #
   # Discord のユーザー ID が登録済みならログインし、招待リンクにもテナントにも触れない。未登録なら、セルフサービス型招待リンクから
   # 始めた場合だけ、テナントを1つ作って登録する。受付の判定・回数・テナントの作成は OrganizationSignupLinks::Provisioning に任せる。
+  #
+  # 連携では、始めた利用者をサーバー側に保存し、確定する時点でも同じ利用者がログインしていることを求める（DiscordAccountLinking）。
   #
   # 同じメールアドレスや表示名を手がかりに、既存の利用者と結び付けることはしない。本人だと確かめられないため。
   class DiscordAuthentication
     REGISTRATION_METHOD = "discord"
 
-    Result = Data.define(:user, :reservation)
+    Result = Data.define(:user, :reservation, :linked) do
+      def initialize(user:, reservation: nil, linked: false) = super
+    end
 
     def initialize(client: Discord::Client.new)
       @client = client
@@ -19,30 +23,42 @@ module Auth
     # request_token は始めたブラウザの Cookie にだけ置く。別のブラウザで得た認可コードを使わせて、他人のアカウントで
     # ログインさせる攻撃を防ぐ。
     #
+    # @param link_to [User, nil] 連携するログイン中の利用者。登録とログインでは nil
     # @return [Array(String, String)] 認可画面の URL と request_token
-    # @raise [Failure] 招待リンクが受け付けられない
-    def start(invite_code: nil)
+    # @raise [Failure] 招待リンクが受け付けられないか、すでに連携している
+    def start(invite_code: nil, link_to: nil)
+      DiscordAccountLinking.ensure_linkable!(link_to) if link_to
       link = signup_link!(invite_code) if invite_code.present?
       state = SecureRandom.urlsafe_base64(32)
       code_verifier = SecureRandom.urlsafe_base64(64)
-      request_token = DiscordAuthenticationRequest.issue!(state: state, code_verifier: code_verifier, organization_signup_link: link)
+      request_token = DiscordAuthenticationRequest.issue!(state: state, code_verifier: code_verifier, organization_signup_link: link, user: link_to)
       [ @client.authorization_url(state: state, code_verifier: code_verifier, redirect_uri: redirect_uri), request_token ]
     end
 
     # @param request_token [String, nil] start で作った値。成否に関わらず一度しか使えない
-    # @return [Result] reservation は、この認証で作ったテナントの記録。ログインでは nil
+    # @param current_user [User, nil] ログイン中の利用者
+    # @return [Result] reservation は、この認証で作ったテナントの記録。ログインと連携では nil
     # @raise [Failure]
-    def complete(request_token:, state:, code:)
+    def complete(request_token:, state:, code:, current_user: nil)
       # Discord と通信する前に使用済みにする。同時に届いた2つ目は、ここで断る。
       request = DiscordAuthenticationRequest.consume!(token: request_token, state: state)
       raise authorization_failed if request.nil? || code.blank? || !code.is_a?(String)
+      # 連携を始めた後にログアウトしたり、別の利用者でログインし直したりしていれば、その利用者には連携しない。
+      raise authorization_failed if request.user_id && request.user_id != current_user&.id
 
       # 外部との通信は、行をロックするトランザクションの外で済ませる。
       profile = fetch_profile(code, request.code_verifier)
+      return link_account(current_user, profile) if request.user_id
+
       login(profile) || register(profile, request.organization_signup_link_id)
     end
 
     private
+
+    def link_account(user, profile)
+      DiscordAccountLinking.link!(user, profile)
+      Result.new(user: user, linked: true)
+    end
 
     def signup_link!(invite_code)
       link = OrganizationSignupLink.with_code(invite_code)
@@ -72,7 +88,7 @@ module Auth
 
       # users.display_name はサービスの中で本人が変えられる名前なので、Discord の変更では上書きしない。
       account.update!(username: profile.username, display_name: profile.display_name)
-      Result.new(user, nil)
+      Result.new(user: user)
     end
 
     def register(profile, signup_link_id)
@@ -80,7 +96,7 @@ module Auth
       raise Failure.new("このDiscordアカウントは登録されていません。招待リンクから新規登録してください", :unauthorized, code: :discord_account_not_registered) unless link
 
       reservation = OrganizationSignupLinks::Provisioning.call(link: link, registration_method: REGISTRATION_METHOD) { find_or_create_user(profile) }
-      Result.new(reservation.registrant_user, reservation)
+      Result.new(user: reservation.registrant_user, reservation: reservation)
     rescue OrganizationSignupLink::Unavailable, OrganizationSignupLinks::Provisioning::NotNewUser, ActiveRecord::RecordNotUnique => error
       # 同じ人が別の画面で先に登録を終えていれば、2つ目のテナントは作らずログインにする。
       login(profile) || raise(registration_failure(error))

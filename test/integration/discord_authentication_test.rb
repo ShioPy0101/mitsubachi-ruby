@@ -1,22 +1,14 @@
 require "test_helper"
+require "test_helpers/discord_authentication_helper"
 
 class DiscordAuthenticationTest < ActionDispatch::IntegrationTest
-  PATH = "/api/v1/auth/discord"
-  SETTINGS = { "DISCORD_CLIENT_ID" => "client", "DISCORD_CLIENT_SECRET" => "secret", "FRONTEND_URL" => "https://front.example" }.freeze
+  include DiscordAuthenticationHelper
+
+  PATH = AUTH_PATH
 
   setup do
-    Rails.cache.clear
-    @environment = ENV.to_h.slice(*SETTINGS.keys)
-    ENV.update(SETTINGS)
     @link = OrganizationSignupLink.create!(admin_name: "公開", ai_usage_policy: ai_usage_policies(:gemini), audio_only_uploads: true, remaining_uses: 2,
       created_by_user: users(:two))
-    @profile = Discord::Client::Profile.new(id: "42", username: "maru", display_name: "丸山")
-    stub_discord { @profile }
-  end
-
-  teardown do
-    Discord::Client.define_method(:fetch_profile, @original)
-    SETTINGS.each_key { |key| ENV[key] = @environment[key] }
   end
 
   test "招待リンクから初めて認証すると、テナントを作って Cookie セッションを始める" do
@@ -254,34 +246,5 @@ class DiscordAuthenticationTest < ActionDispatch::IntegrationTest
     assert_equal "maru", response.parsed_body.dig("data", 0, "discord_username")
     get "/api/v1/admin/dashboard"
     assert_response :ok
-  end
-
-  private
-
-  # 外部と通信しない。URL の組み立てと応答の解釈は Discord::ClientTest で確かめる。
-  def stub_discord(&profile)
-    @original ||= Discord::Client.instance_method(:fetch_profile)
-    Discord::Client.define_method(:fetch_profile) { |**| profile.call }
-  end
-
-  def start!(invite_code: nil)
-    post PATH, params: { invite_code: invite_code }.compact, as: :json
-    assert_response :ok
-    query = URI.decode_www_form(URI(response.parsed_body.fetch("authorization_url")).query).to_h
-    assert_equal "https://front.example/auth/discord/callback", query["redirect_uri"]
-    query.fetch("state")
-  end
-
-  def callback!(state, code: "code")
-    post "#{PATH}/callback", params: { state: state, code: code }, as: :json
-  end
-
-  def authenticate!(**options)
-    callback!(start!(**options))
-  end
-
-  def assert_failure(status, code)
-    assert_response status
-    assert_equal code, response.parsed_body.dig("error", "code")
   end
 end

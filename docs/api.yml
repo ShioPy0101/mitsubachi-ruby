@@ -305,6 +305,41 @@ paths:
           $ref: "#/components/responses/Message"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/me/discord_account:
+    post:
+      operationId: startDiscordAccountLinking
+      tags: [Session]
+      summary: Start linking a Discord account to the authenticated user and return the authorization URL.
+      description: >-
+        Requires a login within the last 10 minutes. The flow is completed by POST /api/v1/auth/discord/callback, and only while the same user is logged in.
+      responses:
+        "200":
+          description: The URL to open.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url]
+                properties:
+                  authorization_url: { type: string, format: uri }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: unlinkDiscordAccount
+      tags: [Session]
+      summary: Unlink the Discord account of the authenticated user.
+      description: Requires a login within the last 10 minutes. Returns 409 with last_login_method while the user has no email address to log in with.
+      responses:
+        "204":
+          description: Unlinked.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /api/v1/me/email_change/verify:
     post:
       operationId: postApiV1MeEmailChangeVerify
@@ -504,7 +539,8 @@ paths:
       description: >-
         A registered Discord account logs in: no organization is created and no use of the signup link is consumed.
         An unregistered one is registered with an organization when the flow started from a signup link, and is
-        refused with discord_account_not_registered otherwise. Neither the access token nor the refresh token is stored.
+        refused with discord_account_not_registered otherwise. When the flow started from POST /api/v1/me/discord_account,
+        the account is linked to the user who started it and the session is kept. Neither the access token nor the refresh token is stored.
       security: []
       requestBody:
         required: true
@@ -518,7 +554,7 @@ paths:
                 state: { type: string }
       responses:
         "200":
-          description: Session created. user.email is null for accounts registered with Discord.
+          description: Session created, or an account linked. user.email is null for accounts registered with Discord until they add an address.
           content:
             application/json:
               schema:
@@ -526,6 +562,7 @@ paths:
                 required: [message, user]
                 properties:
                   message: { type: string }
+                  linked: { type: boolean, description: True only when the account was linked to the logged-in user. }
                   user:
                     type: object
                     properties:

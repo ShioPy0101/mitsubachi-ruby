@@ -12,6 +12,7 @@ Rails.application.routes.draw do
         post "email_change", action: :request_email_change
         post "email_change/verify", action: :verify_email_change
         delete "email_change", action: :cancel_email_change
+        resource :discord_account, only: %i[create destroy]
       end
       resource :group, only: %i[show update], controller: :groups
       post "upload_metrics", to: "upload_metrics#create"

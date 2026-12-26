@@ -31,8 +31,14 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
     end
     return render_error(:forbidden, "最後の system_admin は変更できません", :forbidden) if demotes_last_system_admin?(user, attributes)
 
-    before = user.slice("name", "email", "role")
-    if user.update(attributes)
+    # 本人が Discord の連携を解除するのと同時にメールアドレスを空にすると、ログインの手段が無くなる。
+    # 行をロックして読み直し、今の連携の状態で検証する。
+    before = nil
+    updated = user.with_lock do
+      before = user.slice("name", "email", "role")
+      user.update(attributes)
+    end
+    if updated
       record_admin_operation!(
         operation_type: "user.updated",
         target: user,
