@@ -23,7 +23,8 @@ class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationMan
   end
 
   def file_accesses
-    rows, meta = log_page(@managed_organization.drive_item_access_logs)
+    # 件数とページ数からも存在が分からないよう、ページ分割の前に閲覧可能な履歴へ絞る。
+    rows, meta = log_page(@managed_organization.drive_item_access_logs.visible_to(current_user))
     names = member_names(rows.map(&:user_id))
     filenames = file_names(rows.map(&:drive_item_id))
     render json: { data: rows.map { |log|
