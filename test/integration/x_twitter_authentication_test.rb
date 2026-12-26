@@ -69,6 +69,34 @@ class XTwitterAuthenticationTest < ActionDispatch::IntegrationTest
     assert_failure :unauthorized, "x_twitter_account_not_registered"
   end
 
+  test "メールアドレスのみのリンクでは、X での登録を開始でも確定でも断る" do
+    state = start!(invite_code: @link.code)
+    @link.update!(registration_method: "email")
+    assert_no_difference [ "User.count", "Organization.count" ] do
+      callback!(state)
+    end
+    assert_failure :unauthorized, "invitation_method_not_allowed"
+    post PATH, params: { invite_code: @link.code }, as: :json
+    assert_failure :unauthorized, "invitation_method_not_allowed"
+    assert_equal 0, @link.reload.used_count
+  end
+
+  test "X のみのリンクで登録でき、その後にリンクの設定が変わってもログインできる" do
+    @link.update!(registration_method: "x_twitter")
+    authenticate!(invite_code: @link.code)
+    assert_response :ok
+    user_id = response.parsed_body.dig("user", "id")
+    # 認可画面へ移動した後に設定が変わっても、登録済みなら通常のログインになる。
+    reset!
+    state = start!(invite_code: @link.code)
+    @link.reload.update!(registration_method: "email")
+    callback!(state)
+    assert_equal user_id, response.parsed_body.dig("user", "id")
+    reset!
+    authenticate!
+    assert_response :ok
+  end
+
   test "招待リンクを使わない未登録のアカウントは、登録せずに断る" do
     assert_no_difference [ "User.count", "Organization.count", "XTwitterAccount.count" ] do
       authenticate!
