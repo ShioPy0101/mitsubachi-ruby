@@ -14,15 +14,21 @@ module Auth
       end
     end
 
-    VerificationResult = Data.define(:user, :organization_invite, :purpose)
-    RequestResult = Data.define(:email, :token, :user, :organization, :organizations, :organization_invite, :authentication) do
-      # 登録の案内に載せる参加先。テナントを作る招待では、まだ組織が無い。
+    # reservation は、この認証で作ったテナントの記録。テナントを作らない認証では nil。
+    VerificationResult = Data.define(:user, :organization_invite, :purpose, :reservation)
+    RequestResult = Data.define(:email, :token, :user, :organization, :organizations, :organization_invite, :authentication, :organization_signup_link) do
+      def initialize(organization_signup_link: nil, **attributes)
+        super(organization_signup_link: organization_signup_link, **attributes)
+      end
+
+      # 登録の案内に載せる参加先。テナントを作る招待では、まだ組織が無い。公開の招待リンクでは nil にする。
+      # 組織名は申し込んだ人の表示名から決まるので、載せると任意の文章を他人のアドレスへ送れてしまう。
       def destination_name
         organization_invite&.destination_name(user)
       end
 
       def creates_organization?
-        !!organization_invite&.tenant_creation?
+        organization_signup_link.present? || !!organization_invite&.tenant_creation?
       end
     end
 
@@ -42,6 +48,9 @@ module Auth
       raise Failure.new("invite_code は必須です", :bad_request) if invite_code.blank?
       raise Failure.new("表示名は100文字以内で入力してください", :bad_request) if display_name&.length.to_i > 100
 
+      link = OrganizationSignupLink.with_code(invite_code)
+      return request_signup_link_registration(link:, email:, display_name:) if link
+
       build_registration_request!(email:, invite_code:, display_name:)
     end
 
@@ -53,6 +62,9 @@ module Auth
     end
 
     def check_registration_invite!(code)
+      link = OrganizationSignupLink.with_code(code)
+      return SignupLinkRegistration.ensure_available!(link) if link
+
       invite = OrganizationInvite.find_by(code: code) if code.is_a?(String) && code.bytesize <= 128
       validate_invite_available!(invite, Time.current)
     end
@@ -64,6 +76,16 @@ module Auth
     end
 
     private
+
+    # 登録済みの利用者には、テナントを作らずログイン用のリンクを送る。公開のリンクからアカウントの有無を調べられないよう、
+    # 送れない場合（停止中など）も含めて失敗にしない。送るものが無ければ nil を返す。
+    def request_signup_link_registration(link:, email:, display_name:)
+      SignupLinkRegistration.new.request(link:, email:, display_name:) || begin
+        request_login(email:)
+      rescue Failure
+        nil
+      end
+    end
 
     def build_registration_request!(email:, invite_code:, display_name:)
       raw_token = SecureRandom.urlsafe_base64(32)
@@ -161,6 +183,7 @@ module Auth
       verified_user = nil
       failure = nil
       authentication = nil
+      reservation = nil
 
       ActiveRecord::Base.transaction do
         # Registration requests also take the invite lock before replacing its pending links.
@@ -169,6 +192,13 @@ module Auth
         authentication = EmailAuthentication.lock.find_by(token: hashed_token)
         validate_authentication!(authentication, now)
         validate_authentication_purpose!(authentication, expected_purpose) if expected_purpose.present?
+
+        if authentication.organization_signup_link_id
+          reservation = SignupLinkRegistration.new.complete(authentication)
+          mark_authentication_used!(authentication, now)
+          verified_user = reservation.registrant_user
+          next
+        end
 
         user = find_user_by_email(authentication.email)
         validate_user_presence!(user)
@@ -199,6 +229,7 @@ module Auth
         validate_invite_for_verification!(invite, user, now)
         if invite.tenant_creation?
           create_tenant_from_invite!(invite, user, now)
+          reservation = invite.organization_reservation
         else
           create_membership_from_invite!(invite, user, now)
         end
@@ -209,7 +240,7 @@ module Auth
 
       raise failure if failure
 
-      VerificationResult.new(verified_user, authentication.organization_invite, authentication.purpose)
+      VerificationResult.new(verified_user, authentication.organization_invite, authentication.purpose, reservation)
     end
 
     def validate_invite_available!(invite, now)

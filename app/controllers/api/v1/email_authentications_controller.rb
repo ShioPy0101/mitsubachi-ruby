@@ -6,6 +6,9 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   # 1つの招待コードから何度でも送り直せるので、多数の宛先への大量送信に使われないよう招待ごとにも制限する。
   AUTH_REQUEST_INVITE_LIMIT = 10
   AUTH_REQUEST_INVITE_PERIOD = 15.minutes
+  # 公開して多数の人に配る招待リンクは、個別の招待コードとは別の枠で、リンクごとに制限する。
+  AUTH_REQUEST_SIGNUP_LINK_LIMIT = 60
+  AUTH_REQUEST_SIGNUP_LINK_PERIOD = 15.minutes
   VERIFY_REQUEST_IP_LIMIT = 60
   VERIFY_REQUEST_IP_PERIOD = 10.minutes
   LOGIN_REQUEST_MESSAGE = "登録済みの場合は認証リンクを送信しました".freeze
@@ -27,13 +30,15 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
       invite_code: params[:invite_code],
       display_name: params[:display_name]
     )
-    deliver_magic_link(result)
+    # 公開の招待リンクに登録済みのアドレスが入力されると、ログイン用のリンクか、送るものが無い（nil）結果になる。
+    # 応答は登録の案内と変えない。
+    deliver_magic_link(result) if result
     record_operation!(
       operation_type: "auth.registration_link_requested",
-      actor_user: result.user,
-      organization: result.organization,
-      target: result.organization_invite,
-      metadata: { email_identifier: OperationLogs::EmailIdentifier.call(result.email) }
+      actor_user: result&.user,
+      organization: result&.organization,
+      target: result&.organization_invite || signup_link,
+      metadata: { email_identifier: OperationLogs::EmailIdentifier.call(normalize_email(params[:email])), sent_link: result&.authentication&.purpose }
     )
 
     render json: { message: "認証リンクを送信しました" }, status: :ok
@@ -98,11 +103,11 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
 
   def render_verified_user(result)
     create_authenticated_session!(result.user)
-    record_tenant_created!(result.organization_invite, result.user) if result.organization_invite&.tenant_creation?
+    record_tenant_created!(result.reservation, result.user) if result.reservation
     record_operation!(
       operation_type: result.purpose == "login" ? "auth.login_succeeded" : "auth.registration_verified",
       actor_user: result.user,
-      organization: result.organization_invite&.destination_organization || login_organization_for(result.user),
+      organization: result.reservation&.organization || result.organization_invite&.destination_organization || login_organization_for(result.user),
       target: result.user
     )
 
@@ -114,18 +119,15 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
         display_name: result.user.display_name
       },
       # 複数の組織に所属する利用者でも、作成した組織を選んだ状態で始められるようにする。
-      created_organization: created_organization_json(result.organization_invite)
+      created_organization: result.reservation&.organization&.slice(:id, :name)
     }, status: :ok
   end
 
-  def created_organization_json(invite)
-    invite.destination_organization.slice(:id, :name) if invite&.tenant_creation?
-  end
-
-  def record_tenant_created!(invite, user)
-    organization = invite.destination_organization
+  def record_tenant_created!(reservation, user)
+    organization = reservation.organization
     record_operation!(operation_type: "organization.created", actor_user: user, organization: organization, target: organization,
-      changes: { name: [ nil, organization.name ] }, metadata: { organization_reservation_id: invite.organization_reservation_id })
+      changes: { name: [ nil, organization.name ] },
+      metadata: { organization_reservation_id: reservation.id, organization_signup_link_id: reservation.organization_signup_link_id }.compact)
   end
 
   def render_error(error)
@@ -153,6 +155,13 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
     Auth::MagicLinks.normalize_email(email)
   end
 
+  # 申し込みに使われた公開の招待リンク。個別の招待コードなら nil。
+  def signup_link
+    return @signup_link if defined?(@signup_link)
+
+    @signup_link = OrganizationSignupLink.with_code(params[:invite_code])
+  end
+
   def auth_magic_links
     @auth_magic_links ||= Auth::MagicLinks.new
   end
@@ -167,7 +176,14 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
     ]
     normalized_email = normalize_email(params[:email])
     checks << rate_limit_result("auth-email", normalized_email, AUTH_REQUEST_EMAIL_LIMIT, AUTH_REQUEST_EMAIL_PERIOD) if normalized_email.present?
-    checks << rate_limit_result("auth-invite", params[:invite_code], AUTH_REQUEST_INVITE_LIMIT, AUTH_REQUEST_INVITE_PERIOD) if action_name == "create" && params[:invite_code].present?
+    if action_name == "create" && params[:invite_code].present?
+      if signup_link.nil?
+        checks << rate_limit_result("auth-invite", params[:invite_code], AUTH_REQUEST_INVITE_LIMIT, AUTH_REQUEST_INVITE_PERIOD)
+      elsif checks.all?(&:allowed?)
+        # 個人の制限を超えた申し込みまで数えると、1人の連打で全員の枠が尽きる。
+        checks << rate_limit_result("auth-signup-link", signup_link.id, AUTH_REQUEST_SIGNUP_LINK_LIMIT, AUTH_REQUEST_SIGNUP_LINK_PERIOD)
+      end
+    end
 
     reject_rate_limited_request!(checks)
   end
