@@ -3,6 +3,6 @@
 class XTwitterAccount < ApplicationRecord
   belongs_to :user, inverse_of: :x_twitter_account
 
-  validates :x_twitter_user_id, presence: true, uniqueness: true
-  validates :username, :display_name, presence: true
+  # 重複は DB の一意制約だけで防ぐ。検証でも調べると、同時の登録で起きる例外が2種類になり、扱いを誤りやすい。
+  validates :x_twitter_user_id, :username, :display_name, presence: true
 end
