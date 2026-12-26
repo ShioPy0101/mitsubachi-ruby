@@ -69,18 +69,6 @@ class XTwitterAuthenticationTest < ActionDispatch::IntegrationTest
     assert_failure :unauthorized, "x_twitter_account_not_registered"
   end
 
-  test "X で登録した利用者のメールアドレスの初回登録にも、直前の X での認証を求める" do
-    authenticate!(invite_code: @link.code)
-    travel 11.minutes do
-      post "/api/v1/me/email_change", params: { email: "first@example.com" }, as: :json
-      assert_failure :forbidden, "reauthentication_required"
-      authenticate!
-      assert_response :ok
-      post "/api/v1/me/email_change", params: { email: "first@example.com" }, as: :json
-      assert_response :ok
-    end
-  end
-
   test "招待リンクを使わない未登録のアカウントは、登録せずに断る" do
     assert_no_difference [ "User.count", "Organization.count", "XTwitterAccount.count" ] do
       authenticate!
@@ -169,6 +157,18 @@ class XTwitterAuthenticationTest < ActionDispatch::IntegrationTest
     assert_equal({ "enabled" => false }, response.parsed_body)
     post PATH, as: :json
     assert_failure :service_unavailable, "x_twitter_unavailable"
+  end
+
+  test "X で登録した利用者のメールアドレスの初回登録にも、直前の X での認証を求める" do
+    authenticate!(invite_code: @link.code)
+    travel 11.minutes do
+      post "/api/v1/me/email_change", params: { email: "first@example.com" }, as: :json
+      assert_failure :forbidden, "reauthentication_required"
+      authenticate!
+      assert_response :ok
+      post "/api/v1/me/email_change", params: { email: "first@example.com" }, as: :json
+      assert_response :ok
+    end
   end
 
   test "IP ごとに制限する" do
