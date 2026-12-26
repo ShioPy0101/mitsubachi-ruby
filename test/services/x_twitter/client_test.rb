@@ -25,10 +25,10 @@ module XTwitter
     test "認可画面の URL に PKCE と必要最小限の権限を付ける" do
       url = URI(FakeClient.new.authorization_url(state: "st", code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", redirect_uri: "https://front.example/auth/x_twitter/callback"))
       assert_equal "https://x.com/i/oauth2/authorize", "#{url.scheme}://#{url.host}#{url.path}"
-      assert_includes url.query, "scope=users.read%20tweet.read"
+      assert_includes url.query, "scope=users.read&"
       # RFC 7636 の付録 B の例。
       assert_equal({ "response_type" => "code", "client_id" => "client", "redirect_uri" => "https://front.example/auth/x_twitter/callback",
-        "scope" => "users.read tweet.read", "state" => "st", "code_challenge" => "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "code_challenge_method" => "S256" },
+        "scope" => "users.read", "state" => "st", "code_challenge" => "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "code_challenge_method" => "S256" },
         URI.decode_www_form(url.query).to_h)
     end
 
