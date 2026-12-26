@@ -195,7 +195,7 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
 
     @user.update!(role: :system_admin)
     get "#{@path}/operation_logs"
-    assert_equal (visible + [ hidden.id ]).sort, response.parsed_body.fetch("data").pluck("id").sort
+    assert_equal [ *visible, hidden.id ].sort, response.parsed_body.fetch("data").pluck("id").sort
   end
 
   private
