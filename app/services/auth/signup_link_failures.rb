@@ -4,16 +4,18 @@ module Auth
     UNAVAILABLE = {
       revoked: [ "この招待リンクは無効になっています", :invitation_revoked ],
       expired: [ "招待リンクの有効期限が切れています", :invitation_expired ],
-      exhausted: [ "この招待リンクは利用可能回数の上限に達しました", :invitation_exhausted ]
+      exhausted: [ "この招待リンクは利用可能回数の上限に達しました", :invitation_exhausted ],
+      method_not_allowed: [ "この招待リンクでは、選んだ方法で登録できません", :invitation_method_not_allowed ]
     }.freeze
 
     module_function
 
     # リンクが受け付けられるかを確かめる。回数は減らさない。
     #
+    # @param registration_method [String, nil] 認証方式を選ぶ前の確認では nil
     # @raise [Failure]
-    def ensure_available!(link)
-      link.ensure_available!
+    def ensure_available!(link, registration_method: nil)
+      link.ensure_available!(registration_method: registration_method)
     rescue OrganizationSignupLink::Unavailable => error
       raise unavailable(error.reason)
     end

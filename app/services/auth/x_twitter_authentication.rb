@@ -6,6 +6,8 @@ module Auth
   #
   # 同じメールアドレスや表示名を手がかりに、既存の利用者と結び付けることはしない。本人だと確かめられないため。
   class XTwitterAuthentication
+    REGISTRATION_METHOD = "x_twitter"
+
     Result = Data.define(:user, :reservation)
 
     def initialize(client: XTwitter::Client.new)
@@ -46,7 +48,7 @@ module Auth
       link = OrganizationSignupLink.with_code(invite_code)
       raise Failure.new("この招待コードでは、Xで登録できません", :unauthorized, code: :invalid_invitation) unless link
 
-      SignupLinkFailures.ensure_available!(link)
+      SignupLinkFailures.ensure_available!(link, registration_method: REGISTRATION_METHOD)
       link
     end
 
@@ -77,7 +79,7 @@ module Auth
       link = OrganizationSignupLink.find_by(id: signup_link_id) if signup_link_id
       raise Failure.new("このXアカウントは登録されていません。招待リンクから新規登録してください", :unauthorized, code: :x_twitter_account_not_registered) unless link
 
-      reservation = OrganizationSignupLinks::Provisioning.call(link: link) { find_or_create_user(profile) }
+      reservation = OrganizationSignupLinks::Provisioning.call(link: link, registration_method: REGISTRATION_METHOD) { find_or_create_user(profile) }
       Result.new(reservation.registrant_user, reservation)
     rescue OrganizationSignupLink::Unavailable, OrganizationSignupLinks::Provisioning::NotNewUser, ActiveRecord::RecordNotUnique => error
       # 同じ人が別の画面で先に登録を終えていれば、2つ目のテナントは作らずログインにする。
