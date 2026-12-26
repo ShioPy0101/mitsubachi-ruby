@@ -8,7 +8,8 @@ class MeControllerTest < ActionDispatch::IntegrationTest
     @user = users(:one)
     @frontend_url = ENV["FRONTEND_URL"]
     ENV["FRONTEND_URL"] = "https://front.example"
-    sign_in @user
+    # メールアドレスの変更は直前のログインを求めるので、本物のログインでセッションを作る。
+    sign_in_with_magic_link(@user)
     Rails.cache.clear
     ActionMailer::Base.deliveries.clear
   end
@@ -19,7 +20,7 @@ class MeControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "requires login to update current user" do
-    sign_out @user
+    reset!
 
     patch api_v1_me_url, params: { display_name: "新しい表示名" }
 
@@ -101,6 +102,36 @@ class MeControllerTest < ActionDispatch::IntegrationTest
     assert_equal "newemail@example.com", response.parsed_body.fetch("pending_email")
     assert_equal 1, ActionMailer::Base.deliveries.size
     refute_includes @user.pending_email_change.token_digest, "NewEmail"
+  end
+
+  test "メールアドレスの変更は、ログインから10分を過ぎると断り、ログインし直すと受け付ける" do
+    stolen = cookies["_mitsubachi_ruby_session"]
+    travel 11.minutes do
+      assert_no_difference "UserEmailChange.count" do
+        post email_change_api_v1_me_url, params: { email: "attacker@example.com" }
+      end
+      assert_response :forbidden
+      assert_equal "reauthentication_required", response.parsed_body.dig("error", "code")
+      # ほかの操作には影響しない。
+      patch api_v1_me_url, params: { display_name: "変更できる" }
+      assert_response :ok
+
+      sign_in_with_magic_link(@user)
+      post email_change_api_v1_me_url, params: { email: "owner@example.com" }
+      assert_response :ok
+
+      # 本人がログインし直しても、前に盗まれた Cookie では変更できない。
+      cookies["_mitsubachi_ruby_session"] = stolen
+      post email_change_api_v1_me_url, params: { email: "attacker@example.com" }
+      assert_response :forbidden
+    end
+  end
+
+  test "ログインの時刻が無い以前のセッションでは、メールアドレスを変更できない" do
+    reset!
+    sign_in @user
+    post email_change_api_v1_me_url, params: { email: "attacker@example.com" }
+    assert_response :forbidden
   end
 
   test "rejects duplicate email change request" do

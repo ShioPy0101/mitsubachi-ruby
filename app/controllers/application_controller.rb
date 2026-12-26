@@ -1,4 +1,7 @@
 class ApplicationController < ActionController::API
+  # ログインの手段を変える操作で、本人が直前に認証したとみなす時間。
+  RECENT_AUTHENTICATION_PERIOD = 10.minutes
+
   include ActionController::Cookies
   include ActionController::RequestForgeryProtection
 
@@ -89,6 +92,16 @@ class ApplicationController < ActionController::API
     reset_session
     # Warden が同じ利用者をリクエスト内に保持していても、新しいセッションに書き込む。
     sign_in(user, force: true)
+    # Cookie を盗まれても、盗んだ時点の値しか使えない。本人がログインし直すと、新しい値は本人の Cookie にだけ入る。
+    session[:authenticated_at] = Time.current.to_i
+  end
+
+  # 盗んだセッションから別のログイン手段を登録されると、セッションが切れた後も使われ続ける。
+  # 今の認証手段（メールか X）でログインし直した直後だけ許可する。
+  def require_recent_authentication!
+    return if session[:authenticated_at].to_i > RECENT_AUTHENTICATION_PERIOD.ago.to_i
+
+    render_api_error(:reauthentication_required, "安全のため、もう一度ログインしてからやり直してください", status: :forbidden)
   end
 
   def destroy_authenticated_session!

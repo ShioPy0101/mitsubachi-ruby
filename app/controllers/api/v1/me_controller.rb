@@ -4,6 +4,7 @@ class Api::V1::MeController < ApplicationController
   EMAIL_CHANGE_REQUEST_PERIOD = 15.minutes
 
   before_action :authenticate_user!, except: :verify_email_change
+  before_action :require_recent_authentication!, only: :request_email_change
   before_action :rate_limit_email_change_request!, only: :request_email_change
 
   def show
