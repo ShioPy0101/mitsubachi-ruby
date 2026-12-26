@@ -178,16 +178,36 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "操作履歴でもシステム管理者のフォルダダウンロードだけをシステム管理者に限定する" do
+    item = drive_items(:one)
+    actor = create_system_admin("operation-actor")
+    hidden = create_operation(@organization, "drive_item.download_folder", item, actor: actor, metadata: { actor_system_admin: true })
+    visible = [
+      create_operation(@organization, "drive_item.download_folder", item, metadata: { actor_system_admin: false }),
+      create_operation(@organization, "drive_item.download_folder", item, actor: actor),
+      create_operation(@organization, "drive_item.deleted", item, actor: actor)
+    ].map(&:id)
+
+    sign_in_with_magic_link(@user)
+    get "#{@path}/operation_logs"
+    assert_equal visible.sort, response.parsed_body.fetch("data").pluck("id").sort
+    assert_equal visible.size, response.parsed_body.dig("meta", "total_count")
+
+    @user.update!(role: :system_admin)
+    get "#{@path}/operation_logs"
+    assert_equal (visible + [ hidden.id ]).sort, response.parsed_body.fetch("data").pluck("id").sort
+  end
+
   private
 
   def create_system_admin(name)
     User.create!(email: "#{name}@example.test", display_name: name, password: "password123", role: :system_admin)
   end
 
-  def create_operation(organization, type, target, actor: @user)
+  def create_operation(organization, type, target, actor: @user, metadata: { internal: "private" })
     OperationLogs::Recorder.record!(
       organization: organization, operation_type: type, target: target, actor_user: actor,
-      metadata: { internal: "private" }, changes: { email: [ "private@example.test", nil ] }
+      metadata: metadata, changes: { email: [ "private@example.test", nil ] }
     )
   end
 

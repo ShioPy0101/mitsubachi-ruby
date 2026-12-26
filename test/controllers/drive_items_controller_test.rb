@@ -1769,6 +1769,20 @@ class DriveItemsControllerTest < ActionDispatch::IntegrationTest
     assert_equal folder, DriveItem.find(operation.target_id)
     assert_equal folder.filename, operation.metadata["target_name"]
     assert_equal 2, operation.metadata["file_count"]
+    assert_equal [ false, false ], [ log.actor_system_admin, operation.metadata["actor_system_admin"] ]
+  end
+
+  test "システム管理者のフォルダダウンロードは両方の履歴に権限を残して記録する" do
+    @user.update!(role: :system_admin)
+    sign_in @user
+    folder = create_directory(name: "管理者が取得")
+
+    get download_api_v1_drive_item_url(folder)
+
+    assert_response :ok
+    log = DriveItemAccessLog.where(action: "download_folder", drive_item: folder).sole
+    operation = OperationLog.where(operation_type: "drive_item.download_folder", target_id: folder.id).sole
+    assert_equal [ true, true ], [ log.actor_system_admin, operation.metadata["actor_system_admin"] ]
   end
 
   test "空のフォルダも有効なZIPとして取得できる" do

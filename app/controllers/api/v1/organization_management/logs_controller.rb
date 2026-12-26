@@ -11,6 +11,7 @@ class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationMan
 
   def operations
     scope = @managed_organization.operation_logs.where(operation_type: OPERATIONS)
+                                 .with_file_accesses_visible_to(current_user)
     rows, meta = log_page(scope)
     names = member_names(rows.map(&:actor_user_id))
     filenames = file_names(rows.filter_map { |log| log.target_id if log.target_type == "DriveItem" })
