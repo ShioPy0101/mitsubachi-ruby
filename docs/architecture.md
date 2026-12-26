@@ -74,6 +74,21 @@
 - リンクは誰でも手に入るため、メールアドレスを確かめるまで `users` を作らず変更もしない。登録済みのアドレスにはログイン用のリンクを送り、応答を変えない
 - 登録メールには、申し込んだ人が決められる文字列（組織名）を載せない。発行者の名前とメールアドレスも公開しない
 
+## X (Twitter) Authentication
+- `XTwitter::Client` が OAuth 2.0（Authorization Code Flow with PKCE）で本人の ID・ユーザー名・表示名を取得する。アクセストークンはこのクラスの外へ出さず、保存しない
+- `Auth::XTwitterAuthentication` は、登録済みの X アカウントならログイン、未登録ならセルフサービス型招待リンクから始めた場合だけ `OrganizationSignupLinks::Provisioning` でテナントを作る
+- 識別には X のユーザー ID（`x_twitter_accounts.x_twitter_user_id`）だけを使う。username は変更・再取得できるので使わない
+- 照合値（state）と PKCE の verifier は、認証を始めたブラウザの Cookie セッションに置き、成否に関わらず一度で捨てる
+- X からはフロントエンドの `/auth/x_twitter/callback` に戻り、画面が CSRF トークン付きの POST で認可コードを送る。認可コードの期限は30秒
+- メールアドレスや表示名を手がかりに、既存の利用者と X アカウントを自動で結び付けない
+- コード内のサービス名は `x_twitter`（Ruby の定数は `XTwitter`）に統一する
+
+### メールアドレスの無い利用者
+- X はメールアドレスを返さないので、X で登録した利用者の `users.email` は NULL になる。架空のアドレスは作らない
+- 空にできるのは `x_twitter_account` を持つ利用者だけ（`User#email_required?`）。利用者設定からアドレスを登録すると、メールでもログインできる
+- 宛先を指定した個別の招待は、アドレスが一致しないので承諾できない。宛先の無い招待は承諾できる
+- 監査ログの `actor_email` は残らない。利用者 ID と表示名で追跡する
+
 ## Admin Authorization
 - 管理 API と組織設定の更新は、アカウントに付与された `system_admin` に限る。
 - 従来の `organization_admin` の値は段階リリースとロールバックのため保存する。認可では一般ユーザーとして扱う。
