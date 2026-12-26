@@ -194,6 +194,9 @@ Rails.application.routes.draw do
       post "auth/verify", to: "email_authentications#verify"
       post "auth/registration/verify", to: "email_authentications#verify_registration"
       post "auth/login/verify", to: "email_authentications#verify_login"
+      get "auth/discord", to: "discord_authentications#show"
+      post "auth/discord", to: "discord_authentications#create"
+      post "auth/discord/callback", to: "discord_authentications#callback"
       delete "logout", to: "sessions#destroy"
       get "organization_invitations/:token",
           to: "organization_invitations#show",
