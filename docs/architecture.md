@@ -78,7 +78,8 @@
 - `XTwitter::Client` が OAuth 2.0（Authorization Code Flow with PKCE）で本人の ID・ユーザー名・表示名を取得する。アクセストークンはこのクラスの外へ出さず、保存しない
 - `Auth::XTwitterAuthentication` は、登録済みの X アカウントならログイン、未登録ならセルフサービス型招待リンクから始めた場合だけ `OrganizationSignupLinks::Provisioning` でテナントを作る
 - 識別には X のユーザー ID（`x_twitter_accounts.x_twitter_user_id`）だけを使う。username は変更・再取得できるので使わない
-- 照合値（state）と PKCE の verifier は、認証を始めたブラウザの Cookie セッションに置き、成否に関わらず一度で捨てる
+- 途中の状態は `x_twitter_authentication_requests` に置き、Cookie セッションにはランダムな ID だけを置く。CookieStore だけでは、削除する前の Cookie の再送を使用済みと判断できないため
+- `XTwitterAuthenticationRequest.consume!` が行をロックして使用済みにし、X との通信はその後に行う。失敗した場合も再利用できず、最初からやり直す。期限は10分で、過ぎた行は定期ジョブで消す
 - X からはフロントエンドの `/auth/x_twitter/callback` に戻り、画面が CSRF トークン付きの POST で認可コードを送る。認可コードの期限は30秒
 - メールアドレスや表示名を手がかりに、既存の利用者と X アカウントを自動で結び付けない
 - コード内のサービス名は `x_twitter`（Ruby の定数は `XTwitter`）に統一する
