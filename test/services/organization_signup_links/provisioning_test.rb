@@ -29,12 +29,12 @@ module OrganizationSignupLinks
     end
 
     test "許可していない認証方式では、利用者もテナントも作らない" do
-      @link.update!(registration_method: "x_twitter")
+      @link.update!(registration_method: "discord")
       assert_no_difference [ "User.count", "Organization.count" ] do
         error = assert_raises(OrganizationSignupLink::Unavailable) { Provisioning.call(link: @link, registration_method: "email") { flunk "利用者を作ろうとしました" } }
         assert_equal :method_not_allowed, error.reason
       end
-      assert Provisioning.call(link: @link, registration_method: "x_twitter") { create_user("X") }.organization
+      assert Provisioning.call(link: @link, registration_method: "discord") { create_user("D") }.organization
     end
 
     test "登録を終えた利用者と停止中の利用者は断り、回数を使わない" do

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_060000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_070000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -634,7 +634,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_060000) do
     t.index [ "ai_usage_policy_id" ], name: "index_organization_signup_links_on_ai_usage_policy_id"
     t.index [ "code" ], name: "index_organization_signup_links_on_code", unique: true
     t.index [ "created_by_user_id" ], name: "index_organization_signup_links_on_created_by_user_id"
-    t.check_constraint "registration_method IN ('any', 'email', 'x_twitter')", name: "organization_signup_links_registration_method"
+    t.check_constraint "registration_method IN ('any', 'email', 'discord')", name: "organization_signup_links_registration_method"
     t.check_constraint "remaining_uses IS NULL OR remaining_uses >= 0", name: "organization_signup_links_remaining_uses_non_negative"
     t.check_constraint "used_count >= 0", name: "organization_signup_links_used_count_non_negative"
   end

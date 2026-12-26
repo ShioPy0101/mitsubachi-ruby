@@ -2685,7 +2685,7 @@ paths:
                 admin_name: { type: string, maxLength: 100, description: Shown to system administrators only. }
                 ai_usage_policy_id: { type: integer, description: Applied by reference. Its limits are not copied. }
                 audio_only_uploads: { type: boolean, default: false }
-                registration_method: { type: string, enum: [any, email, x_twitter], default: any, description: "How new users may register. It does not limit the login of registered users, and cannot be changed later." }
+                registration_method: { type: string, enum: [any, email, discord], default: any, description: "How new users may register. It does not limit the login of registered users, and cannot be changed later." }
                 remaining_uses: { type: integer, nullable: true, minimum: 1, maximum: 2147483647, description: "null is unlimited. The key is required." }
                 expires_at: { type: string, format: date-time, nullable: true, description: Never expires when omitted. }
       responses:
@@ -5214,7 +5214,7 @@ components:
         token:
           type: string
         kind: { type: string, enum: [membership, tenant_creation, self_service_signup], description: "tenant_creation: accepting creates the named tenant with the user as its organization_admin. self_service_signup: a shared link for new users; it cannot be accepted." }
-        registration_method: { type: string, enum: [any, email, x_twitter], description: Only for self_service_signup. How new users may register. }
+        registration_method: { type: string, enum: [any, email, discord], description: Only for self_service_signup. How new users may register. }
         organization:
           type: object
           properties:
