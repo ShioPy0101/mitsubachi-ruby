@@ -32,6 +32,7 @@ module DriveItemAccessLogs
       DriveItemAccessLog.create!(
         organization: @organization,
         actor_kind: actor_kind,
+        actor_system_admin: actor_system_admin?,
         user: @user,
         external_share: @external_share,
         drive_item: @drive_item,
@@ -62,10 +63,12 @@ module DriveItemAccessLogs
       # ブラウザや動画プレイヤーは同じ動画に対して短時間に複数の Range request を送る。
       # それぞれを成功アクセスとして保存すると監査ログが転送チャンク数に比例して増えるため、
       # 同一 organization / user / drive_item の stream は短い時間窓で代表ログだけを残す。
+      # 閲覧できる相手は記録時の権限で変わるため、権限変更の前後は別のアクセスとして残す。
       DriveItemAccessLog.recent_stream_for(
         organization: @organization,
         user: @user,
         drive_item: @drive_item,
+        actor_system_admin: actor_system_admin?,
         since: STREAM_DEDUP_WINDOW.ago
       ).exists?
     end
@@ -75,6 +78,11 @@ module DriveItemAccessLogs
       return "external_share" if @external_share.present?
 
       "anonymous"
+    end
+
+    # users.role は後から変わるため、履歴の公開範囲を決める権限はアクセス時点の値を保存する。
+    def actor_system_admin?
+      @user.present? && @user.system_admin?
     end
 
     def metadata

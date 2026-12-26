@@ -8,9 +8,9 @@ class DriveItemAccessLog < ApplicationRecord
   belongs_to :drive_item, optional: true
 
   scope :for_organization, ->(organization) { where(organization: organization) }
-  scope :recent_stream_for, lambda { |organization:, user:, drive_item:, since:|
+  scope :recent_stream_for, lambda { |organization:, user:, drive_item:, actor_system_admin:, since:|
     for_organization(organization)
-      .where(user: user, drive_item: drive_item, action: "stream")
+      .where(user: user, drive_item: drive_item, action: "stream", actor_system_admin: actor_system_admin)
       .where("occurred_at >= ?", since)
   }
 
