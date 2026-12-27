@@ -40,9 +40,9 @@ class AiTenantAccessTest < ActionDispatch::IntegrationTest
     listed = response.parsed_body.fetch("data").sole
     assert_equal [ @submission.submission_id, 1 ], listed.values_at("submission_id", "material_count")
     assert_equal origin, listed.slice(*origin.keys)
-    get "#{@base}/ai_audio_submissions/#{@submission.submission_id}"
+    get "#{@base}/ai_audio_submissions/#{@submission.id}"
     assert_equal origin, response.parsed_body.dig("data", "jobs", 0).slice(*origin.keys)
-    get "#{@base}/ai_audio_submissions/#{@submission.submission_id}/materials", params: { job_id: @job.id }
+    get "#{@base}/ai_audio_submissions/#{@submission.id}/materials", params: { job_id: @job.id }
     assert_equal [ @material.id ], response.parsed_body.fetch("data").pluck("drive_item_id")
     get "#{@base}/ai_audio_jobs/#{@job.id}/analyses"
     assert_equal [ false ], response.parsed_body.fetch("available").values.uniq
@@ -51,28 +51,27 @@ class AiTenantAccessTest < ActionDispatch::IntegrationTest
   test "閲覧できる設定を返しても、所属の無いシステム管理者には操作の設定を渡さない" do
     sign_in_system_admin
     get "#{@base}/audio_preferences"
-    assert_equal({ "enabled" => true, "can_operate" => false, "audio_only_uploads" => false, "audio_organizing" => nil,
+    assert_equal({ "enabled" => true, "can_operate" => false, "operation_blockers" => [ "not_member" ], "audio_only_uploads" => false, "audio_organizing" => nil,
       "processing_modes" => { "drive" => false, "batch" => false }, "batch_max_sources" => nil, "limits" => nil },
       response.parsed_body.fetch("data"))
 
     join(@admin)
     get "#{@base}/audio_preferences"
     assert_equal [ true, true, true ], response.parsed_body.fetch("data").values_at("enabled", "can_operate", "audio_organizing").map(&:present?)
+    assert_empty response.parsed_body.dig("data", "operation_blockers")
   end
 
-  test "所属の無いシステム管理者は、閲覧できる処理でも開始・再試行・編集・切り出しをできない" do
+  test "所属の無いシステム管理者は、閲覧できる処理でも開始・再試行・編集をできない" do
     @job.update!(state: "failed", error_code: "split_failed")
     sign_in_system_admin
     before = @job.reload.attributes
 
-    assert_no_difference [ "AiAudioJob.count", "AiAudioSubmission.count", "AiAudioTranscriptRevision.count", "AiAudioExportRequest.count",
+    assert_no_difference [ "AiAudioJob.count", "AiAudioSubmission.count", "AiAudioTranscriptRevision.count",
                            "DriveItem.count", "AiAuditEvent.count", "OrganizationMembership.count" ] do
       operations.each do |path, body|
         post path, params: body, as: :json
         assert_response :forbidden, path
       end
-      get "#{@base}/drive_items/#{@source.id}/audio_exports/#{'a' * 64}/download"
-      assert_response :forbidden
     end
     assert_equal before, @job.reload.attributes
   end
@@ -118,7 +117,8 @@ class AiTenantAccessTest < ActionDispatch::IntegrationTest
       assert_empty response.parsed_body.fetch("data"), role
       get "#{@base}/ai_audio_jobs", params: { scope: "organization" }
       assert_empty response.parsed_body.fetch("data"), role
-      [ "ai_audio_submissions/#{@submission.submission_id}", "ai_audio_submissions/#{@submission.submission_id}/materials?job_id=#{@job.id}",
+      [ "ai_audio_submissions/#{@submission.id}", "ai_audio_submissions/#{@submission.id}/materials?job_id=#{@job.id}",
+        "ai_audio_submissions/#{@submission.submission_id}",
         "ai_audio_jobs/#{@job.id}", "ai_audio_jobs/#{@job.id}/analyses" ].each do |path|
         get "#{@base}/#{path}"
         assert_response :not_found, "#{role} #{path}"
@@ -155,17 +155,81 @@ class AiTenantAccessTest < ActionDispatch::IntegrationTest
     assert_views :unauthorized
   end
 
-  test "AI の利用を止めた組織の結果は、所属によらず閲覧できず、再開すると再び閲覧できる" do
+  test "AI の利用を止めた組織でも、システム管理者は所属によらず結果と履歴を閲覧でき、操作はできない" do
     @organization.ai_usage_policy.update!(ai_enabled: false)
     sign_in_system_admin
-    assert_views :forbidden
-    get "#{@base}/audio_preferences"
-    assert_equal [ false, false ], response.parsed_body.fetch("data").values_at("enabled", "can_operate")
-    join(@admin)
-    assert_views :forbidden
+    [ [ "ai_disabled", "not_member" ], [ "ai_disabled" ] ].each do |blockers|
+      assert_views :ok
+      get "#{@base}/audio_preferences"
+      data = response.parsed_body.fetch("data")
+      assert_equal [ true, false, blockers, nil ], data.values_at("enabled", "can_operate", "operation_blockers", "audio_organizing")
+      assert_equal [ false ], data.fetch("processing_modes").values.uniq
+      get "#{@base}/ai_audio_submissions"
+      assert_equal [ [ @submission.id, false ] ], response.parsed_body.fetch("data").map { |row| row.values_at("id", "operable") }
+      assert_no_difference [ "AiAudioJob.count", "AiAudioSubmission.count", "AiAudioTranscriptRevision.count", "DriveItem.count", "AiAuditEvent.count" ] do
+        operations.each do |path, body|
+          post path, params: body, as: :json
+          assert_response :forbidden, path
+        end
+      end
+      # 2回目は、有効な所属のあるシステム管理者として確かめる。
+      join(@admin) unless @admin.active_membership_for(@organization)
+    end
+  end
 
+  test "AI の利用を止めた組織では、一般メンバーと組織管理者は従来どおり閲覧できない" do
+    @organization.ai_usage_policy.update!(ai_enabled: false)
+    sign_in_with_magic_link(@owner)
+    %i[member organization_admin].each do |role|
+      @membership.update!(role: role)
+      assert_views :forbidden
+      get "#{@base}/audio_preferences"
+      assert_equal [ false, false, [ "ai_disabled" ] ], response.parsed_body.fetch("data").values_at("enabled", "can_operate", "operation_blockers")
+    end
     @organization.ai_usage_policy.update!(ai_enabled: true)
     assert_views :ok
+  end
+
+  test "別のメンバーが同じ送信IDで始めた処理を、一覧・詳細・素材・ジョブで取り違えない" do
+    other_source = create_audio("別のメンバーの音声")
+    other_material = create_audio("別のメンバーの素材")
+    other_membership = join(User.create!(organization: @organization, email: "another@example.com", password: SecureRandom.hex(16)))
+    same, same_job = create_batch(other_membership, other_source, submission_id: @submission.submission_id)
+    same_job.ai_audio_segments.create!(drive_item: other_material, position: 1, start_ms: 0, end_ms: 1000)
+    expected = { @submission.id => [ @job.id, @material.id ], same.id => [ same_job.id, other_material.id ] }
+
+    sign_in_system_admin
+    get "#{@base}/ai_audio_submissions"
+    rows = response.parsed_body.fetch("data")
+    assert_equal expected.keys.sort.reverse, rows.pluck("id")
+    assert_equal 1, rows.pluck("submission_id").uniq.size
+    expected.each do |id, (job_id, item_id)|
+      get "#{@base}/ai_audio_submissions/#{id}"
+      assert_equal [ id, [ job_id ] ], [ response.parsed_body.dig("data", "id"), response.parsed_body.dig("data", "jobs").pluck("id") ]
+      get "#{@base}/ai_audio_submissions/#{id}/materials", params: { job_id: job_id }
+      assert_equal [ item_id ], response.parsed_body.fetch("data").pluck("drive_item_id")
+      get "#{@base}/ai_audio_submissions/#{id}/materials", params: { job_id: (expected.values.map(&:first) - [ job_id ]).sole }
+      assert_response :not_found
+    end
+    # 送信IDでは1つに決まらないので、どちらかを選んで返すことも、2人のジョブを混ぜることもしない。
+    get "#{@base}/ai_audio_submissions/#{@submission.submission_id}"
+    assert_response :not_found
+    get "#{@base}/ai_audio_jobs", params: { scope: "organization", submission_id: @submission.submission_id }
+    assert_empty response.parsed_body.fetch("data")
+
+    # 始めた本人は、更新前の画面が使う送信IDでも、自分の処理だけを開ける。
+    reset!
+    sign_in_with_magic_link(@owner)
+    [ @submission.id, @submission.submission_id ].each do |id|
+      get "#{@base}/ai_audio_submissions/#{id}"
+      assert_equal @submission.id, response.parsed_body.dig("data", "id")
+    end
+    get "#{@base}/ai_audio_submissions/#{same.id}"
+    assert_response :not_found
+    [ "0", "-1", "1x", "9" * 30 ].each do |id|
+      get "#{@base}/ai_audio_submissions/#{id}"
+      assert_response :not_found, id
+    end
   end
 
   test "選んだ組織の外の処理は、システム管理者にも返さない" do
@@ -244,8 +308,8 @@ class AiTenantAccessTest < ActionDispatch::IntegrationTest
       "drive_items/transcript_search?#{{ q: "渋谷", scope: "organization" }.to_query}", "drive_items/#{@material.id}/transcript_matches?#{{ q: "渋谷" }.to_query}",
       "drive_items/#{@material.id}/ai_analysis", "drive_items/#{@source.id}/audio_transcripts",
       "drive_items/#{@source.id}/audio_transcripts/#{@job.id}/spans?view=materials",
-      "ai_audio_submissions", "ai_audio_submissions/#{@submission.submission_id}",
-      "ai_audio_submissions/#{@submission.submission_id}/materials?job_id=#{@job.id}",
+      "ai_audio_submissions", "ai_audio_submissions/#{@submission.id}",
+      "ai_audio_submissions/#{@submission.id}/materials?job_id=#{@job.id}",
       "ai_audio_jobs", "ai_audio_jobs/#{@job.id}", "ai_audio_jobs/#{@job.id}/analyses"
     ].map { |path| "#{@base}/#{path}" } << revisions_path
   end
@@ -268,13 +332,12 @@ class AiTenantAccessTest < ActionDispatch::IntegrationTest
       [ "#{@base}/ai_audio_uploads", {} ],
       [ "#{@base}/ai_audio_jobs/#{@job.id}/browser_run", { transition: "resume", browser_lease: SecureRandom.uuid } ],
       [ "#{@base}/ai_audio_jobs/#{@job.id}/analyses", { segment_id: @job.ai_audio_segments.sole.id, operation: "summary" } ],
-      [ "#{@base}/drive_items/#{@source.id}/audio_transcripts/#{@job.id}/exports", { span_ids: [ 1 ] } ],
       [ revisions_path, { text: "修正", base_revision: 0 } ]
     ]
   end
 
-  def create_batch(membership, source)
-    submission = AiAudioSubmission.create!(organization: @organization, organization_membership: membership, submission_id: SecureRandom.uuid,
+  def create_batch(membership, source, submission_id: SecureRandom.uuid)
+    submission = AiAudioSubmission.create!(organization: @organization, organization_membership: membership, submission_id: submission_id,
       processing_mode: "batch", started_at: Time.current, request_max_audio_ms: 1, request_max_recordings: 1, preparation_timeout_ms: 1)
     job = AiAudioJob.create!(organization: @organization, organization_membership: membership, ai_audio_submission: submission, source: source,
       submission_id: submission.submission_id, state: "completed", source_sha256: "a" * 64, source_duration_ms: 90_000,
