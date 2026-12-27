@@ -3,6 +3,14 @@
     {
       "fingerprint": "c5955a1468dab608f765b9ba0e08cf8e06d217956cc2e24620a34ce98148481d",
       "note": "storage_key は UUID 系の形式で生成し、DriveItem.valid_storage_key? で /, \\, .., NUL を拒否してから cleanup しているため false positive"
+    },
+    {
+      "fingerprint": "3176c59d270abde56070acaf84588b6491d09c5e878449c1a94c88e1c55f765e",
+      "note": "検索の値はすべてバインド変数で渡す。SQL に埋め込むのは固定の条件文と、Integer() を通した件数・位置だけのため false positive"
+    },
+    {
+      "fingerprint": "a529a1cce537b18c7be3f5bdf4d55b66512b219ad6350913a77e36b72a3023d6",
+      "note": "検索の値はすべてバインド変数で渡す。SQL に埋め込むのは固定の条件文と、Integer() を通した件数・位置だけのため false positive"
     }
   ]
 }
