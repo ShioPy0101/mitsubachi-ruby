@@ -18,7 +18,9 @@ module AiMaterials
 
       # Gateway がどの検査で採用しなかったか。記録を始める前の要求では nil。
       def validation
-        @report.exchange(@row)["validation"] || @report.events_for(@row).lazy.filter_map { |event| event["facts"]["validation"] }.first
+        return @report.facts(@row)["validation"] if @report.recorded_call?(@row) || !@report.last_call?(@row)
+
+        @report.facts(@row)["validation"] || @report.events_for(@row).lazy.filter_map { |event| event["facts"]["validation"] }.first
       end
 
       # 送った音声の構成。音声そのものは保存していない（本番の Worker は送った音声を残さない）。

@@ -22,9 +22,27 @@ module AiMaterials
         @rows.map { |row| summary(row, limit: JOBS_IN_LIST) }
       end
 
+      # 1つの Gateway リクエストの中の、最後の呼び出しか。イベントに残る失敗の理由・使用量・採用の結果は
+      # Gateway リクエスト全体のものなので、それより前の呼び出しには当てはめない。
+      def last_call?(row)
+        row["call_index"] == row["call_count"] - 1 || row["source"] != "post"
+      end
+
+      # 呼び出しごとの記録があるか。あるものは、イベントから理由や使用量を補わない。
+      def recorded_call?(row)
+        row["source"] == "post" && facts(row).key?("verdict")
+      end
+
+      # 呼び出しそのものに残る記録（文字起こしでは exchange、文章系では POST から本文を除いたもの）。
+      def facts(row)
+        row["facts"] || {}
+      end
+
       # @param limit [Integer, nil] 並べるジョブの上限。nil ならすべて
       def summary(row, limit: nil)
-        events = events_for(row)
+        events = last_call?(row) ? events_for(row) : []
+        # 呼び出しごとの記録がある行と、Mitsubachi の側の失敗（保存できなかったなど）では、イベントの理由を提供元のものとして出さない。
+        failures = recorded_call?(row) ? [] : events.select { |event| %w[gemini workers_ai gateway].include?(event["facts"]["failure_source"]) }
         jobs = job_ids(row).filter_map { |id| @jobs[id] }
         organization = @organizations[row["organization_id"]]
         {
@@ -36,10 +54,13 @@ module AiMaterials
           input_tokens: tokens(row, events, "input_tokens"), output_tokens: tokens(row, events, "output_tokens"),
           statuses: {
             provider_http: row["provider_status"], provider_state: row["provider_state"],
-            gateway_http: exchange(row)["gateway_status"] || detail(events, "gateway_status"),
-            gateway_verdict: row["verdict"], failure_code: row["failure_code"] || detail(events, "failure_code"),
-            failure_class: detail(events, "failure_class"), adoption: adoption(row, events)
+            # 応答に状態の項目が無かったことと、状態を記録していないことを区別する。
+            provider_state_absent: facts(row)["provider_state_absent"] == true || nil,
+            gateway_http: facts(row)["gateway_status"] || detail(events_for(row), "gateway_status"),
+            gateway_verdict: row["verdict"], failure_code: row["failure_code"] || detail(failures, "failure_code"),
+            failure_class: (detail(events, "failure_class") unless recorded_call?(row) && row["failure_code"].nil?), adoption: adoption(row, events)
           },
+          gateway_call: ({ position: row["call_index"] + 1, count: row["call_count"] } if row["source"] == "post"),
           job_count: jobs.size, jobs: (limit ? jobs.first(limit) : jobs).map { |job| job_json(job) }
         }
       end
@@ -55,10 +76,6 @@ module AiMaterials
         @events.fetch(row["gateway_request_id"], [])
       end
 
-      def exchange(row)
-        @exchanges.fetch(row["source_id"], nil).then { |value| row["source"] == "request" && value || {} }
-      end
-
       private
 
       def load_batches
@@ -67,8 +84,6 @@ module AiMaterials
         @batches = ids.empty? ? {} : AiAudioTranscriptionBatch.where(id: ids)
           .select(:id, :ai_audio_job_id, :position, :state, :attempts, :parts, :duration_ms, :segment_ids, :retryable,
             :ai_audio_transcription_request_id, "COALESCE(results ? 'rejected_result', false) AS result_rejected").index_by(&:id)
-        requests = @rows.select { |row| row["source"] == "request" }.map { |row| row["source_id"] }
-        @exchanges = requests.empty? ? {} : AiAudioTranscriptionRequest.where(id: requests).pluck(:id, :exchange).to_h
       end
 
       # 本文を持つイベント（outline のある行）は details を読まずに outline だけを使う。
@@ -100,7 +115,9 @@ module AiMaterials
 
       # まとめた要求の使用量は最初の1件にだけ記録される。数える側の都合で足さず、記録された値をそのまま出す。
       def tokens(row, events, key)
-        exchange(row)[key] || detail(events, key)
+        return facts(row)[key] if recorded_call?(row)
+
+        facts(row)[key] || detail(events, key)
       end
 
       def provider(row, events)
@@ -127,6 +144,9 @@ module AiMaterials
       #   saved … 結果として保存した、partly_saved … 一部の録音だけ、not_saved … 保存していない（使わなかった）、
       #   rejected … 受け取った結果を Rails が受け付けなかった、pending … 処理中。記録が無ければ nil
       def adoption(row, events)
+        # 使える応答を得ていない呼び出しからは、何も保存しない。同じ Gateway リクエストの別の呼び出しや、
+        # 応答なしで進めた処理の結果が保存されていても、この呼び出しの採用とはしない。
+        return "not_saved" if %w[unusable provider_error no_answer].include?(row["verdict"])
         if row["source"] == "request"
           states = batches_for(row).map { |batch| batch_adoption(batch, row["source_id"]) }.uniq
           return if states.empty?
