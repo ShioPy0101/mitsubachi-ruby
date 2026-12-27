@@ -67,7 +67,7 @@ module AiMaterials
         elsif states.include?("queued") then [ ended? ? "cancelled" : "waiting", waiting_reason ]
         elsif states.include?("failed") then @analyses.any? { |row| row[:error] == QuotaWaitCancel::CODE } ? [ "cancelled", QuotaWaitCancel::CODE ] : [ "failed", last_failure(TRANSCRIPTIONS) ]
         elsif states.size < @segment_count || states.include?("idle") then ended? ? [ "cancelled" ] : [ "waiting", "browser" ]
-        else [ "succeeded" ]
+        else [ "succeeded", ("transcript_partially_missing" if TranscriptRecovery.missing_ranges(@job).any?) ]
         end
         { status: status, reason: reason, counts: counts, **(status.in?(%w[running waiting]) ? times.except(:finished_at) : times) }
       end
