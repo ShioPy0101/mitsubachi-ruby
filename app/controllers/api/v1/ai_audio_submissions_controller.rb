@@ -79,19 +79,15 @@ class Api::V1::AiAudioSubmissionsController < ApplicationController
     readable_history(AiAudioSubmission.batch)
   end
 
-  # 送信IDの一意性はメンバーごとなので、複数のメンバーの履歴を読むシステム管理者には同じIDが2件あり得る。
-  # 本人のものを優先し、一覧から開いた処理と違うものを返す順序が毎回変わらないようにする。
+  # 処理の識別子は AiAudioSubmission#id。送信ID（submission_id）は、利用者の端末が二重に始めないために付ける値で、
+  # 一意なのはメンバーの中だけなので、複数のメンバーの履歴を読むシステム管理者には処理を1つに決められない。
+  # 送信IDの URL は更新前の画面のために残すが、本人の処理だけを探し、別のメンバーの処理とは取り違えない。
   def requested_submission
-    id = requested_id
-    submissions.find_by(submission_id: id, organization_membership: current_membership) || submissions.order(:id).find_by!(submission_id: id)
-  end
+    id = params[:id].to_s
+    return submissions.find(id) if id.match?(/\A[1-9][0-9]*\z/) && AiMaterials::StartSubmission.valid_id?(id.to_i)
+    raise ActiveRecord::RecordNotFound unless current_membership && AiMaterials::StartSubmission.valid_token?(id)
 
-  # uuid の列に不正な文字列を渡さず、存在しない送信IDとして扱う。
-  def requested_id
-    id = params[:submission_id]
-    raise ActiveRecord::RecordNotFound unless AiMaterials::StartSubmission.valid_token?(id)
-
-    id
+    submissions.find_by!(submission_id: id, organization_membership: current_membership)
   end
 
   def quota
@@ -99,6 +95,6 @@ class Api::V1::AiAudioSubmissionsController < ApplicationController
   end
 
   def submission_json(record, progress)
-    { submission_id: record.submission_id, processing_mode: record.processing_mode, started_at: record.started_at, **progress.fetch(record.id), **history_origin(record) }
+    { id: record.id, submission_id: record.submission_id, processing_mode: record.processing_mode, started_at: record.started_at, **progress.fetch(record.id), **history_origin(record) }
   end
 end

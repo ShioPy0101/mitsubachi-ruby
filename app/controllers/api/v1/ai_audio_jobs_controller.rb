@@ -31,11 +31,13 @@ class Api::V1::AiAudioJobsController < ApplicationController
     end
 
     response.headers["Cache-Control"] = "private, no-store"
-    jobs = organization_history? ? readable_jobs : jobs_for_membership
+    # 送信IDは本人が始めた処理の照合に使う。一意なのはメンバーの中だけなので、全員のジョブからは探さない。
+    history = organization_history? && submission.blank?
+    jobs = history ? readable_jobs : jobs_for_membership
     # 2つの画面が互いの進捗を混ぜないように、方式で絞れる。指定がなければ従来どおりすべて返す。
     mode = params[:processing_mode]
     jobs = jobs.processed_by(mode) if AiUsagePolicy::PROCESSING_MODES.include?(mode)
-    return render_organization_history(jobs) if organization_history? && submission.blank?
+    return render_organization_history(jobs) if history
 
     jobs = submission.present? ? jobs.where(submission_id: submission).order(:id) : recoverable_jobs(jobs, max_sources_for(mode))
     render json: { data: jobs.includes(*JOB_STATUS_INCLUDES).map { |job| job.status_json.merge(history_origin(job)) } }
