@@ -40,7 +40,7 @@ module AiMaterials
       prepare!
       @membership.with_lock { existing_jobs || create_jobs! }
     rescue SubmissionQuota::Exceeded => error
-      raise Rejected.new(:batch_submission_limit, "本日の一括処理の実行回数が上限に達しました", :too_many_requests, details: error.details)
+      raise Rejected.new(:batch_submission_limit, SubmissionQuota::MESSAGE, :too_many_requests, details: error.details)
     end
 
     private

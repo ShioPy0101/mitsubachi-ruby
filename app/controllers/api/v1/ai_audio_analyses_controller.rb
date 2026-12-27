@@ -9,6 +9,9 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
   rescue_from AiMaterials::SegmentAnalyses::Rejected, with: ->(error) {
     render_api_error(:analysis_rejected, error.message, status: :unprocessable_content)
   }
+  rescue_from AiMaterials::SubmissionQuota::Exceeded, with: ->(error) {
+    render_api_error(:batch_submission_limit, AiMaterials::SubmissionQuota::MESSAGE, status: :too_many_requests, details: error.details)
+  }
   rescue_from AiMaterials::UsageBudget::Limit, with: -> {
     render_api_error(:analysis_limit, "AI利用上限に達しました", status: :too_many_requests)
   }
