@@ -1,5 +1,5 @@
 require "test_helper"
-require Rails.root.join("db/migrate/20261227090000_add_user_to_email_authentications")
+require Rails.root.join("db/migrate/20261227100000_add_user_to_email_authentications")
 
 class AddUserToEmailAuthenticationsTest < ActiveSupport::TestCase
   test "戻してやり直しても schema.rb と同じ構造になり、既存のログイン用のリンクを残す" do
