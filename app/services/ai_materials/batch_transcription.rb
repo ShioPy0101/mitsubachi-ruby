@@ -274,7 +274,7 @@ module AiMaterials
           analysis.with_lock { save_segment!(analysis, related) }
         end
         TranscriptSentences.rebuild!(batch.ai_audio_job)
-        audit(batch, "completed", **metrics(payload))
+        audit(batch, "completed", **metrics(payload), **TranscriptRecovery.facts(results["recovery"]))
         AudioMetrics.transcription_finished!(batch.ai_audio_job)
       end
     rescue TranscriptWords::Invalid
@@ -295,9 +295,12 @@ module AiMaterials
         delay = (retry_at - now).ceil
         code = payload["reason"]
         code = "transcription_failed" unless code.is_a?(String) && code.match?(/\A[a-z0-9_]{1,64}\z/)
-        details = metrics(payload).merge(failure_details(payload, code))
+        recovery = TranscriptRecovery.batch(payload["recovery"])
+        details = metrics(payload).merge(failure_details(payload, code), TranscriptRecovery.facts(recovery))
         maximum = payload["maximum_audio_ms"]
         keep_superseded!(batch, payload)
+        # 使える文字起こしが無かった理由。無音として完了させずに失敗とし、どこが欠けたかを残す。
+        batch.update!(results: (batch.results || {}).merge("recovery" => recovery)) if recovery
         if (request = TranscriptionRequests.link(batch, payload))
           batch.update!(ai_audio_transcription_request_id: request)
         end
@@ -672,7 +675,7 @@ module AiMaterials
       model = AnalysisWorker.model_name(payload["model"])
       { "timeline" => timeline.map { |segment| segment.slice(*TIMELINE_KEYS) }, "request_ms" => request_ms,
         "quiet" => quiet == true, "no_speech" => no_speech == true, "provider_times" => payload["provider_times"] || "provider",
-        "model" => model, "superseded" => superseded(payload) }.compact
+        "model" => model, "superseded" => superseded(payload), "recovery" => TranscriptRecovery.batch(payload["recovery"]) }.compact
     end
 
     TIMELINE_KEYS = %w[sent_start_ms sent_end_ms source_start_ms source_end_ms].freeze

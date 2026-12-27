@@ -6,13 +6,14 @@ module AiMaterials
     #   raw     … 提供元から受け取ったままの応答
     #   parsed  … Gateway が解析・変換した応答
     #   text    … 応答に含まれる文章
+    #   recovery … 応答から除いた異常反復と、バッチごとの採用の結果（反復した文を含む）
     #
     # 送信本文と生の応答は期限で消える（ContentRetention）。消したことと、保存していなかったことは別の理由で返す。
     #
     # 残っていない段階は、別の段階で埋めずに、残っていない理由を返す。解析済みのデータを生の応答として見せると、
     # 解析で失われたものに気づけないため。
     class RequestContent
-      PARTS = %w[request raw parsed text].freeze
+      PARTS = %w[request raw parsed text recovery].freeze
 
       # @param row [Hash] RequestIndex の行
       def initialize(row)
@@ -27,6 +28,7 @@ module AiMaterials
         when "raw" then raw
         when "parsed" then parsed
         when "text" then text
+        when "recovery" then recovery
         else raise ArgumentError
         end
       end
@@ -36,7 +38,8 @@ module AiMaterials
         { "request" => post&.key?("body") ? { available: true, expires_at: expires_at(nil) } : request_body,
           "raw" => raw_availability,
           "parsed" => record&.response ? { available: true } : parsed,
-          "text" => record&.response || raw_body ? { available: true } : text }
+          "text" => record&.response || raw_body ? { available: true } : text,
+          "recovery" => record&.recovery ? { available: true } : recovery }
       end
 
       private
@@ -62,6 +65,13 @@ module AiMaterials
 
         # 補正・意思決定・要約の解析結果は、採用した分だけが処理の記録に入る。変換後の応答そのものは残していない。
         missing("only_adopted_result_stored")
+      end
+
+      # 検出しなかったことと、検出を始める前の要求であることは、記録からは区別できない。
+      def recovery
+        return missing("nothing_removed") unless record&.recovery
+
+        json(record.recovery)
       end
 
       def text

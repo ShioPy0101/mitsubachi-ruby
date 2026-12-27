@@ -10,7 +10,7 @@ module AiMaterials
       end
 
       def to_h
-        { **@report.summary(@row), validation: validation, content: RequestContent.new(@row).availability,
+        { **@report.summary(@row), validation: validation, content: RequestContent.new(@row).availability, recovery: recovery,
           audio: audio, dispatch: dispatch, attempts: attempts, events: events }
       end
 
@@ -21,6 +21,14 @@ module AiMaterials
         return @report.facts(@row)["validation"] if @report.recorded_call?(@row) || !@report.last_call?(@row)
 
         @report.facts(@row)["validation"] || @report.events_for(@row).lazy.filter_map { |event| event["facts"]["validation"] }.first
+      end
+
+      # 異常反復の除去と、途中で終わった応答の扱い。反復した文は本文なので含めず、閲覧を記録する RequestContent で返す。
+      def recovery
+        return unless @row["source"] == "request"
+
+        value = AiAudioTranscriptionRequest.where(id: @row["source_id"]).pick(:recovery)
+        value&.merge("repetitions" => value["repetitions"].map { |item| item.except("pattern").merge("pattern_words" => item["pattern"].size) })
       end
 
       # 送った音声の構成。音声そのものは保存していない（本番の Worker は送った音声を残さない）。

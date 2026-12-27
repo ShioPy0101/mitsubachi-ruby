@@ -3799,17 +3799,17 @@ paths:
       operationId: readAiRequest
       summary: Read one call, the recordings it carried, and which of its contents are stored.
       responses:
-        "200": { description: "Statuses, validation, audio layout, attempts, and content availability with the reason when something is not stored." }
+        "200": { description: "Statuses, validation, audio layout, attempts, and content availability with the reason when something is not stored. recovery tells which runaway repetitions were taken out of the answer and what was used of it for each batch (complete, partial, missing); null when the answer was used whole." }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: The call was not found. }
   /api/v1/system_admin/ai_requests/{id}/content/{part}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
-      - { name: part, in: path, required: true, schema: { type: string, enum: [request, raw, parsed, text] } }
+      - { name: part, in: path, required: true, schema: { type: string, enum: [request, raw, parsed, text, recovery] } }
     get:
       operationId: readAiRequestContent
       summary: Read one stored content of a call. The access is recorded in operation_logs.
-      description: raw is the provider's answer as received. When it is not stored, the reason is returned instead of a parsed form.
+      description: raw is the provider's answer as received. When it is not stored, the reason is returned instead of a parsed form. recovery holds the repeated sequences taken out, with their place in parsed.
       parameters:
         - { name: download, in: query, schema: { type: string, enum: ["1"] }, description: "Return the content as an attachment." }
       responses:

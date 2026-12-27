@@ -111,6 +111,39 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     assert_equal [ "東京", "gateway_pieces" ], response.parsed_body["data"].values_at("content", "basis")
   end
 
+  test "応答から除いた異常反復は範囲と根拠を詳細に示し、反復した文は閲覧を記録して返す" do
+    job = create_job!
+    job.ai_audio_segments.sole.ai_audio_analysis.update!(transcription: "")
+    batch = batch!(job, state: "completed")
+    pattern = %w[次は 終点 です]
+    repetition = { first_index: 1, last_index: 90, pattern: pattern, repeats: 30, removed_words: 90, timed_words: 90, short_words: 89,
+      reasons: [ "short_words" ], provider_start_ms: 100, provider_end_ms: 190, batch_ids: [ batch.id ] }
+    share = { status: "partial", reasons: [ "repetition" ], missing: [ [ 100, 1000 ] ] }
+    request = request!([ batch ], outcome: "answered", response: { pieces: [ { text: "東京" } ], no_speech: false, provider_times: "provider", provider_state: "incomplete" },
+      recovery: { provider_state: "incomplete", pieces_before: 91, pieces_after: 1, repetitions: [ repetition ], batches: [ { batch_id: batch.id, words: 1, **share } ] })
+    batch.update!(ai_audio_transcription_request: request, results: { recovery: { **share, gaps: [] } })
+
+    get "#{REQUESTS}/t#{request.id}"
+    assert_response :ok
+    refute_includes response.body, pattern.first, "詳細に本文を含めない"
+    detail = response.parsed_body["data"]
+    assert_equal repetition.except(:pattern).merge(pattern_words: 3).as_json, detail.dig("recovery", "repetitions").sole
+    assert_equal [ [ batch.id, "partial" ] ], detail.dig("recovery", "batches").map { it.values_at("batch_id", "status") }
+    assert_equal({ "available" => true }, detail.dig("content", "recovery"))
+    get "#{REQUESTS}/t#{request.id}/content/recovery"
+    assert_equal pattern, JSON.parse(response.parsed_body.dig("data", "content")).dig("repetitions", 0, "pattern")
+    assert_equal [ "recovery" ], OperationLog.where(operation_type: "ai_request.content_viewed").map { it.metadata["part"] }
+
+    get "#{JOBS}/#{job.id}"
+    assert_equal [ "succeeded", "transcript_partially_missing" ], stage(response.parsed_body["data"], "transcription").values_at("status", "reason")
+    get "#{JOBS}/#{job.id}/transcripts"
+    assert_equal [ true, "" ], response.parsed_body["data"].sole.values_at("transcript_missing", "assigned"), "空の文を無音と示さない"
+
+    whole = request!([ batch ], outcome: "answered", response: { pieces: [], no_speech: true, provider_times: "provider" })
+    get "#{REQUESTS}/t#{whole.id}"
+    assert_equal [ nil, "nothing_removed" ], response.parsed_body["data"].then { [ it["recovery"], it.dig("content", "recovery", "reason") ] }
+  end
+
   test "まとめて送った文章補正は1回の呼び出しとして数え、運んだすべてのジョブからたどれる" do
     first, second = create_job!, create_job!
     gateway = SecureRandom.uuid

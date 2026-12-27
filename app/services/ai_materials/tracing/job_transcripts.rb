@@ -16,6 +16,7 @@ module AiMaterials
         rows = segments.offset((number - 1) * PER_PAGE).limit(PER_PAGE).includes(:ai_audio_analysis).to_a
         delivered = delivered_sentences(rows)
         changes = changes_by_segment(rows)
+        @missing = TranscriptRecovery.missing_ranges(@job)
         { data: rows.map { |segment| segment_json(segment, delivered[segment.id] || [], changes[segment.id] || []) },
           unassigned: unassigned, meta: { current_page: number, per_page: PER_PAGE, total_count: total, total_pages: [ (total.to_f / PER_PAGE).ceil, 1 ].max } }
       end
@@ -27,6 +28,8 @@ module AiMaterials
         assigned = analysis&.transcription if analysis&.transcription_state == "succeeded"
         # 無い段階は nil のままにする。前の段階の文を写して、補正が行われたように見せない。
         { id: segment.id, position: segment.position, start_ms: segment.start_ms, end_ms: segment.end_ms,
+          # 文が空でも、欠けている素材は発話が無かったのではない。
+          transcript_missing: TranscriptRecovery.missing?(segment, @missing),
           assigned: assigned, text_model: analysis&.text_model_transcription,
           corrected: analysis&.summary&.fetch("corrected_transcription", nil),
           correction_status: analysis&.summary&.fetch("correction_status", nil),

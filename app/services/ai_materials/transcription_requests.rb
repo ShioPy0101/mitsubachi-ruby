@@ -84,7 +84,7 @@ module AiMaterials
       response, unusable = payload.values_at("response", "unusable")
       if response.is_a?(Hash) && unusable.nil?
         common.merge(outcome: "answered", response: response!(response), unplaced: unplaced!(payload["unplaced"], ids),
-          exchange: exchange(payload["exchange"]).presence)
+          exchange: exchange(payload["exchange"]).presence, recovery: TranscriptRecovery.request(payload["recovery"], ids))
       elsif unusable.is_a?(Hash) && response.nil?
         unusable = unusable!(unusable)
         common.merge(outcome: "unusable", unusable: unusable, exchange: unusable_exchange(payload["exchange"], unusable))
@@ -97,7 +97,10 @@ module AiMaterials
       pieces, no_speech, times = response.values_at("pieces", "no_speech", "provider_times")
       invalid! unless pieces.is_a?(Array) && pieces.size <= TranscriptWords::MAX_WORDS && [ true, false ].include?(no_speech) &&
         %w[provider gateway].include?(times) && pieces.all? { |piece| piece.is_a?(Hash) && piece["text"].is_a?(String) }
-      { "pieces" => pieces.map { |piece| piece.slice(*PIECE_KEYS) }, "no_speech" => no_speech, "provider_times" => times }
+      # 途中で終わった応答（incomplete）を貸し出し直したバッチが使うとき、Go が同じ判定をするために要る。
+      state = response["provider_state"]
+      { "pieces" => pieces.map { |piece| piece.slice(*PIECE_KEYS) }, "no_speech" => no_speech, "provider_times" => times,
+        "provider_state" => (state if state.is_a?(String) && state.match?(ProviderAnswer::STATE)) }.compact
     end
 
     def unplaced!(words, ids)

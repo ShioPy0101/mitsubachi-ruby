@@ -1038,6 +1038,64 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal 1, request.unplaced.size
   end
 
+  test "途中で終わった応答は状態と加工の記録を応答と分けて残し、欠けたバッチだけを無音にせず失敗にする" do
+    scheduler = AiMaterials::BatchTranscription.new
+    partial = enqueue_dispatch_batch!(scheduler, ranges: [ [ 0, 2_000 ], [ 2_100, 4_700 ] ])
+    missing = enqueue_dispatch_batch!(scheduler)
+    leases = internal_bulk("lease", limit: 2, per_owner: 2)
+    share = { "status" => "partial", "reasons" => [ "repetition" ], "missing" => [ { "start_ms" => 600, "end_ms" => 4_700 } ], "gaps" => [ 1 ] }
+    lost = { "status" => "missing", "reasons" => [ "repetition", "provider_incomplete" ], "missing" => [ { "start_ms" => 0, "end_ms" => 2_000 } ] }
+    response = answered.merge("provider_state" => "incomplete")
+    pattern = %w[次は 終点 です]
+    recovery = { "provider_state" => "incomplete", "pieces_before" => 91, "pieces_after" => 1, "batches" => [ share.merge("batch" => 0, "words" => 1), lost.merge("batch" => 1, "words" => 0) ],
+      "repetitions" => [ { "first_index" => 1, "last_index" => 90, "pattern" => pattern, "repeats" => 30, "removed_words" => 90, "timed_words" => 90,
+        "short_words" => 90, "reasons" => [ "short_words" ], "provider_start_ms" => 600, "provider_end_ms" => 690, "batches" => [ 0, 1 ] } ] }
+    saved = internal_bulk("requests", provider_request(leases, response: response).merge("recovery" => recovery))
+
+    request = AiAudioTranscriptionRequest.find(saved.fetch("id"))
+    assert_equal response, request.response, "応答は加工しない"
+    assert_equal [ [ partial.id, missing.id ], pattern ], request.recovery["repetitions"].sole.values_at("batch_ids", "pattern")
+    assert_equal [ [ partial.id, "partial" ], [ missing.id, "missing" ] ], request.recovery["batches"].map { it.values_at("batch_id", "status") }
+
+    # 答えを得た後に貸し出しが切れても、途中で終わった応答だと Go に伝わる。
+    AiAudioTranscriptionBatch.where(id: leases.pluck("id")).update_all(lease_expires_at: 1.minute.ago)
+    leases = internal_bulk("lease", limit: 2, per_owner: 2)
+    assert_equal [ "incomplete" ] * 2, leases.map { it.dig("saved_response", "response", "provider_state") }
+
+    result = go_result(leases.first.symbolize_keys, texts: [ "東京", nil ]).merge("recovery" => share)
+    failure = { "reason" => "transcription_missing", "retryable" => false, "failure_source" => "gemini", "failure_class" => "provider_contract",
+      "provider_status" => 200, "recovery" => lost }
+    reports = [ [ "completed", result ], [ "failed", failure ] ].zip(leases).map do |(outcome, payload), lease|
+      { "id" => lease.fetch("id"), "lease_token" => lease.fetch("lease_token"), "outcome" => outcome, "payload" => payload.merge("transcription_request_id" => request.id) }
+    end
+    assert_equal [ "saved", "saved" ], scheduler.report_all(reports).pluck(:status)
+
+    assert_equal [ [ "completed", "partial" ], [ "failed", "missing" ] ], [ partial, missing ].map { |batch| [ batch.reload.state, batch.results.dig("recovery", "status") ] }
+    assert_not missing.retryable
+    assert_equal "failed", missing.ai_audio_job.ai_audio_segments.sole.ai_audio_analysis.transcription_state
+    # 使える部分のあるファイルは後段へ進む。文が空の素材も、欠けていることが分かる。
+    segments = partial.ai_audio_job.ai_audio_segments.order(:position).to_a
+    assert_equal [ [ "succeeded", "東京" ], [ "succeeded", "" ] ], segments.map { it.ai_audio_analysis.values_at(:transcription_state, :transcription) }
+    ranges = AiMaterials::TranscriptRecovery.missing_ranges(partial.ai_audio_job)
+    assert_equal [ true, true ], segments.map { AiMaterials::TranscriptRecovery.missing?(it, ranges) }
+    events = AiAuditEvent.where(audio_job_id: [ partial.ai_audio_job_id, missing.ai_audio_job_id ], event: %w[completed failed]).order(:id)
+    assert_equal [ [ "partial", 4_100 ], [ "missing", 2_000 ] ], events.map { it.details.values_at("transcript_recovery", "transcript_missing_ms") }
+    assert_nil scheduler.claim, "提供元へ送り直さない"
+  end
+
+  test "異常反復を除いた所の前後の語は1つの文につながない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    texts = lambda do |recovery|
+      batch = enqueue_dispatch_batch!(scheduler, ranges: [ [ 0, 2_000 ], [ 5_000, 8_000 ] ])
+      lease = scheduler.claim
+      payload = go_result(lease, texts: %w[黄色い線の 次の駅は]).merge(recovery).compact
+      scheduler.complete(lease.fetch(:id), lease.fetch(:lease_token), payload)
+      batch.ai_audio_job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_basis)
+    end
+    assert_equal [ [ "黄色い線の次の駅は", "first" ] ], texts.call({})
+    assert_equal [ [ "黄色い線の", "first" ], [ "次の駅は", "gap" ] ], texts.call({ "recovery" => { "status" => "partial", "gaps" => [ 1 ] } })
+  end
+
   test "要求の保存は存在しないバッチや別の組織のバッチを含めると受け付けない" do
     scheduler = AiMaterials::BatchTranscription.new
     enqueue_dispatch_batch!(scheduler)
@@ -2054,6 +2112,22 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal %w[succeeded succeeded], analyses.map { |analysis| analysis.reload.summary_state }
     assert_equal %w[consumed unknown], analyses.map { |analysis| analysis.ai_audio_analysis_usages.sole.state }
     assert_equal 1, AiAudioAnalysisUsage.period_totals(@organization.id, "summary", :request_count, { daily: 1.day.ago }).fetch(:daily)
+  end
+
+  test "文字起こしの欠けた素材だけに印を付けて全体補正へ渡し、ほかの素材の入力は変えない" do
+    job, _analyses, token = create_applying_review!
+    ApplicationRecord.connection.execute("UPDATE ai_audio_collection_reviews SET state = 'running'")
+    review = AiMaterials::CollectionReview.new
+    before = review.input(job.id, token).fetch(:items)
+    assert(before.none? { |item| item.key?(:transcript_missing) })
+
+    first, second = job.ai_audio_segments.order(:position).to_a
+    job.ai_audio_transcription_batches.create!(position: 1, state: "completed", duration_ms: 1000, available_at: Time.current, segment_ids: [ second.id ],
+      parts: [ { "start_ms" => 0, "end_ms" => 1000, "source_start_ms" => second.start_ms, "source_end_ms" => second.end_ms } ],
+      results: { recovery: { status: "partial", reasons: [ "repetition" ], missing: [ [ second.start_ms, second.end_ms ] ], gaps: [] } })
+    after = review.input(job.id, token).fetch(:items)
+    assert_equal [ first.id, second.id ], after.pluck(:id)
+    assert_equal [ before.first, before.last.merge(transcript_missing: true) ], after
   end
 
   test "全体補正の反映前に利用者が削除した素材だけは、失敗しても利用枠を返さない" do
