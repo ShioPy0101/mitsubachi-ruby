@@ -14,11 +14,12 @@ module OrganizationSignupLinks
 
     # @param link [OrganizationSignupLink]
     # @param registration_method [String] 本人確認に使った方式。途中でリンクの設定が変わっても、確定する時点の設定に従う
+    # @param referral_route [Array<Hash>, nil] 紹介リンクの経路（ReferralRoute）。記録するだけで、受付の判定には使わない
     # @yieldreturn [User] 本人確認を終えた、保存済みの利用者。受付できると確かめた後に呼ぶので、断る場合は利用者を作らない
     # @return [OrganizationReservation] 作成したテナントの記録
     # @raise [OrganizationSignupLink::Unavailable] 無効化・期限切れ・残り0回・許可していない認証方式
     # @raise [NotNewUser]
-    def call(link:, registration_method:)
+    def call(link:, registration_method:, referral_route: nil)
       OrganizationSignupLink.transaction do
         link.lock!
         # ロックを待つ間に期限が過ぎることがあるので、時刻はロックの後に決める。
@@ -31,7 +32,8 @@ module OrganizationSignupLinks
         # 個別の招待に申し込んだまま終えていない利用者には、参加していない組織が仮に入っている。
         user.update!(organization: nil) if user.organization_id
         reservation = link.organization_reservations.create!(admin_name: link.admin_name, ai_usage_policy: link.ai_usage_policy,
-          audio_only_uploads: link.audio_only_uploads, created_by_user: link.created_by_user, registrant_user: user)
+          audio_only_uploads: link.audio_only_uploads, created_by_user: link.created_by_user, registrant_user: user,
+          referral_route: referral_route)
         OrganizationReservations::TenantCreation.call(reservation: reservation, user: user, now: now)
         link.consume!
         reservation

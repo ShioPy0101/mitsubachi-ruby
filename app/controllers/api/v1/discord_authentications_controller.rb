@@ -18,7 +18,9 @@ class Api::V1::DiscordAuthenticationsController < ApplicationController
     # 招待リンクは新規の利用者専用。ログイン中の人が、Discord で別のアカウントとテナントを作れないようにする。
     raise Auth::SignupLinkFailures.new_users_only if params[:invite_code].present? && current_user
 
-    url, session[SESSION_KEY] = Auth::DiscordAuthentication.new.start(invite_code: params[:invite_code])
+    # 経路は入れ子の値なので、params ではなく JSON のまま受け取り、形式は ReferralRoute で確かめる。
+    url, session[SESSION_KEY] = Auth::DiscordAuthentication.new.start(invite_code: params[:invite_code],
+      referral_route: request.request_parameters["referral_route"])
     render json: { authorization_url: url }
   end
 

@@ -24,10 +24,15 @@ module Auth
     # request_token は始めたブラウザの Cookie にだけ置く。別のブラウザで得た認可コードを使わせて、他人のアカウントで
     # ログインさせる攻撃を防ぐ。
     #
+    # @param referral_route [Object, nil] 紹介リンクの経路。ブラウザから届いたままの値
     # @return [Array(String, String)] 認可画面の URL と request_token
-    # @raise [Failure] 招待リンクが受け付けられない
-    def start(invite_code: nil)
-      issue_request(organization_signup_link: (signup_link!(invite_code) if invite_code.present?))
+    # @raise [Failure] 招待リンクが受け付けられないか、紹介の経路の形式が正しくない
+    def start(invite_code: nil, referral_route: nil)
+      link = signup_link!(invite_code) if invite_code.present?
+      # 直接の登録として記録すると経路の集計を誤るので、壊れた経路は無視せずに断る。
+      raise invalid_referral unless referral_route.nil? || (link && ReferralRoute.valid?(referral_route))
+
+      issue_request(organization_signup_link: link, referral_route: referral_route)
     end
 
     # ログイン中の利用者への連携を始める。メールのリンクはここで使用済みになる。
@@ -60,7 +65,7 @@ module Auth
       profile = fetch_profile(code, request.code_verifier)
       return link_account(current_user, profile) if request.user_id
 
-      login(profile) || register(profile, request.organization_signup_link_id)
+      login(profile) || register(profile, request)
     end
 
     private
@@ -108,11 +113,12 @@ module Auth
       Result.new(user: user)
     end
 
-    def register(profile, signup_link_id)
-      link = OrganizationSignupLink.find_by(id: signup_link_id) if signup_link_id
+    def register(profile, request)
+      link = OrganizationSignupLink.find_by(id: request.organization_signup_link_id) if request.organization_signup_link_id
       raise Failure.new("このDiscordアカウントは登録されていません。招待リンクから新規登録してください", :unauthorized, code: :discord_account_not_registered) unless link
 
-      reservation = OrganizationSignupLinks::Provisioning.call(link: link, registration_method: REGISTRATION_METHOD) { find_or_create_user(profile) }
+      reservation = OrganizationSignupLinks::Provisioning.call(link: link, registration_method: REGISTRATION_METHOD,
+        referral_route: request.referral_route) { find_or_create_user(profile) }
       Result.new(user: reservation.registrant_user, reservation: reservation)
     rescue OrganizationSignupLink::Unavailable, OrganizationSignupLinks::Provisioning::NotNewUser, ActiveRecord::RecordNotUnique => error
       # 同じ人が別の画面で先に登録を終えていれば、2つ目のテナントは作らずログインにする。
@@ -136,6 +142,10 @@ module Auth
       when OrganizationSignupLinks::Provisioning::NotNewUser then SignupLinkFailures.new_users_only
       else SignupLinkFailures.registration_conflict
       end
+    end
+
+    def invalid_referral
+      Failure.new("招待リンクが正しくありません。元のリンクをもう一度開いてください", :bad_request, code: :invalid_referral)
     end
 
     def authorization_failed
