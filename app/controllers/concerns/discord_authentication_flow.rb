@@ -22,7 +22,10 @@ module DiscordAuthenticationFlow
   end
 
   def rate_limit!
-    result = Security::RateLimiter.new(namespace: "auth-discord-#{controller_name}-#{action_name}", key: request.remote_ip, limit: REQUEST_IP_LIMIT, period: REQUEST_IP_PERIOD).call
+    render_rate_limited(Security::RateLimiter.new(namespace: "auth-discord-#{controller_name}-#{action_name}", key: request.remote_ip, limit: REQUEST_IP_LIMIT, period: REQUEST_IP_PERIOD).call)
+  end
+
+  def render_rate_limited(result)
     return if result.allowed?
 
     response.headers["Retry-After"] = result.retry_after.to_s

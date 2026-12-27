@@ -27,8 +27,8 @@ module DiscordAuthenticationHelper
   end
 
   # @return [String] 認可画面に渡した state
-  def start!(path: AUTH_PATH, invite_code: nil)
-    post path, params: { invite_code: invite_code }.compact, as: :json
+  def start!(path: AUTH_PATH, invite_code: nil, token: nil)
+    post path, params: { invite_code: invite_code, token: token }.compact, as: :json
     assert_response :ok
     query = URI.decode_www_form(URI(response.parsed_body.fetch("authorization_url")).query).to_h
     assert_equal "https://front.example/auth/discord/callback", query["redirect_uri"]
