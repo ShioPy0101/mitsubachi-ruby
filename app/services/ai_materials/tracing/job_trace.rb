@@ -26,7 +26,7 @@ module AiMaterials
       # 本文を持つイベントは outline だけを読む。
       def events
         @events ||= AiAuditEvent.where(audio_job_id: @job.id).order(:id)
-          .select(:id, :event, :operation, :analysis_id, :created_at, :gateway_request_id,
+          .select(:id, :event, :operation, :analysis_id, :created_at, :gateway_request_id, :provider_calls,
             "COALESCE(outline, CASE WHEN provider_calls IS NULL THEN details END, '{}'::jsonb) AS facts").to_a
       end
 

@@ -6,6 +6,8 @@ module AiMaterials
     # 工程は unrecorded とし、前後の工程から成否を推測しない。
     #
     #   succeeded / failed / running / waiting / cancelled（人が止めた）
+    #   partial        … 一部の素材・対象だけに結果があるもの
+    #   no_result      … 処理は終わったが、使える結果が得られなかったもの（名前の案が無いなど）
     #   not_applicable … 設定や素材の都合で、行わないと決まっているもの（reason に理由）
     #   blocked        … 前の工程の失敗や中断で、行われなかったもの
     #   unrecorded     … 記録が無く分からないもの
@@ -22,8 +24,9 @@ module AiMaterials
         @review = review
         @options = job.processing_options
         @analyses = AiAudioAnalysis.joins(:ai_audio_segment).where(ai_audio_segments: { ai_audio_job_id: job.id })
-          .pluck(:transcription_state, :summary_state, :error_code, :transcription_method, Arel.sql("COALESCE(ai_audio_analyses.transcription, '') <> ''"))
-          .map { |values| %i[transcription summary error method text].zip(values).to_h }
+          .pluck(:transcription_state, :summary_state, :error_code, :transcription_method, Arel.sql("COALESCE(ai_audio_analyses.transcription, '') <> ''"),
+            Arel.sql("ai_audio_analyses.summary ->> 'correction_status'"))
+          .map { |values| %i[transcription summary error method text correction].zip(values).to_h }
         @segment_count = job.ai_audio_segments.count
         @applied = event("completed", "collection_review")
       end
@@ -95,9 +98,22 @@ module AiMaterials
         return per_segment_correction unless @review && @job.two_stage_collection?
 
         done = @review["text_completed"] || @review["state"] == "succeeded"
-        return { status: "succeeded", finished_at: iso(stage_event("text")&.created_at) } if done
+        return { **corrected_materials, finished_at: iso(stage_event("text")&.created_at) } if done
 
         review_status
+      end
+
+      # 補正の応答に含まれなかった素材は、元の文章のまま確定する。段階が終わっても、すべてを補正できたとは限らない。
+      # どの素材に応答があったかは反映のときに決まるので、反映の前は数えない。
+      def corrected_materials
+        spoken = @analyses.select { |row| row[:text] }
+        return { status: "succeeded" } unless @applied && spoken.any?
+
+        unanswered = spoken.count { |row| row[:correction] == "not_applied" }
+        return { status: "succeeded" } if unanswered.zero?
+
+        { status: unanswered == spoken.size ? "no_result" : "partial", reason: "unanswered_materials",
+          counts: { segments: spoken.size, unanswered_materials: unanswered } }
       end
 
       # 素材ごとに補正していた頃のジョブと、全体補正の無い環境。
@@ -129,18 +145,41 @@ module AiMaterials
           counts: { decided: decisions.size, replaced: decisions.count { |decision| decision["outcome"] == "replaced" } } }
       end
 
-      # 素材・元ファイル・フォルダの名前。案は文章補正と一緒に作られ、反映の工程で付く。
+      # 素材・元ファイル・フォルダの名前。案は文章補正と一緒に作られ、反映の工程で付く。反映が終わったことは、名前が
+      # 付いたことを意味しないので、対象ごとの結果（naming）から決める。
       def naming
         return { status: "unrecorded" } if @options.nil?
         return { status: "not_applicable", reason: "not_selected" } unless @options["gemini"]
-        return { status: "not_applicable", reason: "disabled_by_user" } if @job.keep_names?
+        return { status: "not_applicable", reason: "disabled_by_user" } if @job.keep_names? && @options["folder_mode"] != "ai"
         return before_apply("text_correction") unless @applied
 
         facts = @applied["facts"]
-        # source_renamed は命名のみ、renamed_count は素材を作る処理で記録される。無い項目は 0 とみなさない。
-        renamed = facts.slice("renamed_count", "source_renamed", "folder_renamed", "folder_moved")
-        { status: "succeeded", finished_at: iso(@applied.created_at), counts: renamed.presence,
-          reason: ("no_change" if renamed.any? && renamed.values.none? { |value| value.is_a?(Integer) ? value.positive? : value }) }
+        finished = { finished_at: iso(@applied.created_at) }
+        return { **naming_result(facts["naming"]), **finished } if facts["naming"].present?
+
+        # 結果を対象ごとに残す前のジョブ。名前が変わった記録があれば付いたと言えるが、変わっていないときは、
+        # 案が無かったのか、同じ名前だったのかを区別できない。folder_moved は移動なので、名前の根拠にしない。
+        renamed = facts.slice("renamed_count", "source_renamed", "folder_renamed")
+        changed = renamed.values.any? { |value| value.is_a?(Integer) ? value.positive? : value == true }
+        { status: changed ? "succeeded" : "unrecorded", reason: ("naming_outcome_unrecorded" unless changed), counts: renamed.presence, **finished }
+      end
+
+      def naming_result(outcome)
+        materials = outcome["materials"] || {}
+        items = outcome.values_at("source", "folder").compact
+        targets = materials["total"].to_i + items.size
+        named = materials["proposed"].to_i + items.count { |item| item != "no_title" }
+        renamed = materials["renamed"].to_i + items.count("renamed")
+        status = if named.zero? then "no_result"
+        elsif named < targets then "partial"
+        else "succeeded"
+        end
+        reason = if named.zero? then "no_title"
+        elsif named < targets then "some_without_title"
+        elsif renamed.zero? then "no_change"
+        end
+        { status: status, reason: reason, counts: { name_targets: targets, names_proposed: named, renamed_count: renamed,
+          source_name: outcome["source"], folder_name: outcome["folder"] }.compact }
       end
 
       def tagging
@@ -152,7 +191,11 @@ module AiMaterials
         facts = @applied["facts"]
         return { status: "failed", reason: "tagging_failed" } if facts["tagging_failed"]
         # モデルに尋ねなかったとき、または応答を使えなかったときは件数が残らない（AutoTagging#apply!）。
-        return { status: "unrecorded", reason: "not_asked" } unless facts.key?("tagged_count")
+        unless facts.key?("tagged_count")
+          return { status: "failed", reason: "tag_call_failed" } if decision_call_failed?
+
+          return { status: "unrecorded", reason: "not_asked" }
+        end
 
         { status: "succeeded", finished_at: iso(@applied.created_at), counts: facts.slice("tagged_count", "rejected_tag_count"),
           reason: ("no_change" if facts["tagged_count"].zero?) }
@@ -168,6 +211,12 @@ module AiMaterials
         return { status: "failed", reason: @review["error_code"] } if @review["state"] == "failed" && @review["error_code"].to_s.match?(/\Areview_(apply|stale|checkpoint)/)
 
         before_apply("text_correction")
+      end
+
+      # 意思決定の呼び出しが使えなかったか。タグだけを尋ねた呼び出しの失敗は、全体の処理を止めずに進む。
+      def decision_call_failed?
+        calls = @events.select { |event| event.event == "provider_post" && event["facts"]["stage"] == CollectionReviewBoard::STATION_STAGE }.last&.[]("provider_calls")
+        Array(calls).grep(Hash).last&.fetch("verdict", nil).in?(%w[unusable provider_error no_answer undetermined])
       end
 
       # 全体補正の行の状態。工程の途中で止まったものは、その理由（error_code）を付ける。
