@@ -74,13 +74,10 @@ class Api::V1::SystemAdmin::OrganizationSignupLinksController < Api::V1::SystemA
 
   def organizations
     scope = @link.organization_reservations.where.not(completed_at: nil).includes(:organization, registrant_user: :discord_account).order(id: :desc)
-    render_collection(scope, lambda { |reservation|
-      user = reservation.registrant_user
-      {
-        id: reservation.organization_id, name: reservation.organization.name, created_at: reservation.completed_at,
-        registrant: { id: user.id, email: user.email, discord_username: user.discord_account&.username, display_name: user.safe_display_name }
-      }
-    })
+    render_collection(scope) do |reservations|
+      propagation = OrganizationSignupLinks::ReferralPropagation.new(@link, reservations.filter_map(&:referral_route))
+      ->(reservation) { created_organization_json(reservation, propagation) }
+    end
   end
 
   private
@@ -123,6 +120,27 @@ class Api::V1::SystemAdmin::OrganizationSignupLinksController < Api::V1::SystemA
   # 記録の失敗は nil で返るので、例外にして変更ごと取り消す。
   def audit!(operation_type, link, changes:, metadata: {})
     record_operation!(operation_type: operation_type, target: link, organization: nil, changes: changes, metadata: metadata) || raise(AuditFailed)
+  end
+
+  # referral_route は、紹介を経ていない登録では nil。
+  def created_organization_json(reservation, propagation)
+    {
+      id: reservation.organization_id, name: reservation.organization.name, created_at: reservation.completed_at,
+      registrant: registrant_json(reservation),
+      referral_route: reservation.referral_route&.map { |element| referral_element_json(element, propagation) }
+    }
+  end
+
+  def registrant_json(reservation)
+    user = reservation.registrant_user
+    { id: user.id, email: user.email, discord_username: user.discord_account&.username, display_name: user.safe_display_name }
+  end
+
+  # registrants は、このコピーのリンクを開いて登録した人。コピーした人ではない。
+  def referral_element_json(element, propagation)
+    id = element["id"]
+    element.slice("id", "source", "ts").merge(registrants: propagation.registrations(id).map { |registration| registrant_json(registration) },
+      registrant_count: propagation.registration_count(id), descendant_count: propagation.descendant_count(id))
   end
 
   def link_json(link)

@@ -4,7 +4,7 @@ require "test_helpers/discord_authentication_helper"
 class SignupReferralTest < ActionDispatch::IntegrationTest
   include DiscordAuthenticationHelper
 
-  FIRST, SECOND = %w[a b].map.with_index { |letter, index| { "id" => letter * 16, "source" => "lp_copy", "ts" => 1_798_416_000 + index } }
+  FIRST, SECOND, THIRD, BRANCH = %w[a b c d].map.with_index { |letter, index| { "id" => letter * 16, "source" => "lp_copy", "ts" => 1_798_416_000 + index } }
 
   setup do
     @link = create_link
@@ -63,9 +63,51 @@ class SignupReferralTest < ActionDispatch::IntegrationTest
     assert_not_includes filtered.to_s, @link.code
   end
 
+  test "管理画面では直接の登録と紹介を区別し、共通する識別子から伝わり方と分岐をたどれる" do
+    register_as("1", "直接", nil)
+    register_as("2", "紹介A", [ FIRST ])
+    register_as("3", "紹介B", [ FIRST ])
+    register_as("4", "孫", [ FIRST, SECOND, THIRD ])
+    register_as("5", "分岐", [ FIRST, BRANCH ])
+    # 別の招待リンクが同じ識別子を名乗っていても混ぜない。
+    register_as("6", "別のリンク", [ SECOND ], link: create_link)
+
+    rows = created_organizations
+    assert_nil rows.fetch("直接")
+    assert_equal [ FIRST, SECOND, THIRD ], rows.fetch("孫").map { |element| element.slice("id", "source", "ts") }
+    assert_equal [ %w[紹介A 紹介B], [], %w[孫] ], rows.fetch("孫").map { |element| element["registrants"].pluck("display_name") }
+    assert_equal [ [ 2, 4 ], [ 0, 1 ], [ 1, 1 ] ], rows.fetch("孫").map { |element| element.values_at("registrant_count", "descendant_count") }
+    assert_equal [ [ 2, 4 ], [ 1, 1 ] ], rows.fetch("分岐").map { |element| element.values_at("registrant_count", "descendant_count") }
+  end
+
+  test "多数の人が登録したコピーでは一部だけを返し、人数で分かるようにする" do
+    @link.update!(remaining_uses: nil)
+    6.times { |index| register_as("1#{index}", "登録者#{index}", [ FIRST ]) }
+    element = created_organizations.fetch("登録者5").sole
+    assert_equal (0..4).map { |index| "登録者#{index}" }, element["registrants"].pluck("display_name")
+    assert_equal [ 6, 6 ], element.values_at("registrant_count", "descendant_count")
+  end
+
   private
 
   def create_link(**attributes)
     OrganizationSignupLink.create!(admin_name: "公開", ai_usage_policy: ai_usage_policies(:gemini), created_by_user: users(:two), **{ remaining_uses: 5 }.merge(attributes))
+  end
+
+  def register_as(id, name, route, link: @link)
+    reset!
+    Rails.cache.clear
+    @profile = Discord::Client::Profile.new(id: id, username: "user#{id}", display_name: name)
+    authenticate!(invite_code: link.code, referral_route: route)
+    assert_response :ok
+  end
+
+  # @return [Hash{String => Array, nil}] 登録者の表示名から referral_route
+  def created_organizations
+    users(:two).update!(role: :system_admin)
+    sign_in_with_magic_link(users(:two))
+    get "/api/v1/system_admin/organization_signup_links/#{@link.id}/organizations"
+    assert_response :ok
+    response.parsed_body.fetch("data").to_h { |row| [ row.dig("registrant", "display_name"), row.fetch("referral_route") ] }
   end
 end
