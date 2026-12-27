@@ -250,11 +250,26 @@ module AiMaterials
             **(job.keep_names? ? { keep_names: true } : {}) }
         )
       end
+    rescue Unavailable
+      withhold_withdrawn!(id)
+      raise
     rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, KeyError, TypeError
       raise InvalidOutput
     end
 
     private
+
+    # 補正の結果が出た後に利用者が取り下げた素材は、システム起因の失敗と区別して利用枠を返さない。この後で Go が
+    # 予約を unknown にするが、Go は理由を区別しないので、反映を拒んだ時点（取り消した transaction の外）で印を付ける。
+    def withhold_withdrawn!(id)
+      AiAudioAnalysisUsage.where(operation: "summary", state: "reserved").joins(ai_audio_analysis: { ai_audio_segment: :ai_audio_job })
+        .where(ai_audio_jobs: { id: id }).includes(:organization, ai_audio_analysis: :ai_audio_segment).each do |usage|
+        analysis = usage.ai_audio_analysis
+        next unless AudioSource.withdrawn?(usage.organization, analysis.ai_audio_segment.drive_item_id, analysis.source_sha256)
+
+        usage.update!(refund_on_failure: false)
+      end
+    end
 
     def with_review(id, token, state)
       raise Unavailable unless self.class.available? && token.is_a?(String) && token.match?(/\A[0-9a-f]{64}\z/)
@@ -416,7 +431,8 @@ module AiMaterials
           entities: review_terms(edit["entities"]) },
         # 駅名の意思決定より前の本文。履歴でだけ使い、確定した本文（summary・語の補正）とは別に残す。
         text_model_transcription: edit["text_model_text"].is_a?(String) ? edit["text_model_text"].presence : nil)
-      usage&.update!({ state: "consumed", model: model }.compact)
+      # 応答に含まれなかった素材は原文のまま残しただけなので、送信の実績だけを残して利用枠を返す（部分成功）。
+      usage&.update!({ state: model ? "consumed" : "unknown", model: model }.compact)
       AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: model,
         request_count: usage&.request_count, collection_pipeline: "two_stage")
     end

@@ -2033,6 +2033,25 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
   end
 
+  test "全体補正の応答に含まれなかった素材は原文のまま残し、答えを得た素材の利用量だけを確定する" do
+    job, analyses, token = create_applying_review!
+    AiMaterials::CollectionReview.new.apply(job.id, token)
+    assert_equal %w[succeeded succeeded], analyses.map { |analysis| analysis.reload.summary_state }
+    assert_equal %w[consumed unknown], analyses.map { |analysis| analysis.ai_audio_analysis_usages.sole.state }
+    assert_equal 1, AiAudioAnalysisUsage.period_totals(@organization.id, "summary", :request_count, { daily: 1.day.ago }).fetch(:daily)
+  end
+
+  test "全体補正の反映前に利用者が削除した素材だけは、失敗しても利用枠を返さない" do
+    job, analyses, token = create_applying_review!
+    analyses.first.ai_audio_segment.drive_item.update!(deleted_at: Time.current)
+    assert_raises(AiMaterials::CollectionReview::Unavailable) { AiMaterials::CollectionReview.new.apply(job.id, token) }
+    usages = analyses.map { |analysis| analysis.ai_audio_analysis_usages.sole }
+    assert_equal [ [ "reserved", false ], [ "reserved", true ] ], usages.map { |usage| [ usage.state, usage.refund_on_failure ] }
+    # この後で Go が、理由を区別せずに失敗を確定する。
+    AiAudioAnalysisUsage.where(id: usages.map(&:id)).update_all(state: "unknown")
+    assert_equal [ usages.first.id ], AiAudioAnalysisUsage.counted.where(id: usages.map(&:id)).ids
+  end
+
   test "Whisperの処理が期限切れになったら返し、送った後に素材が削除されていたら返さない" do
     kept, deleted = Array.new(2) { reserved_transcription! }
     deleted.ai_audio_segment.drive_item.update!(deleted_at: Time.current)
@@ -2042,6 +2061,41 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     usages = [ kept, deleted ].map { |analysis| analysis.ai_audio_analysis_usages.sole }
     assert_equal %w[unknown unknown], usages.map(&:state)
     assert_equal [ usages.last.id ], AiAudioAnalysisUsage.counted.where(id: usages.map(&:id)).ids
+  end
+
+  # 2つの素材のうち1つだけに答えがある案を、反映する直前の全体補正。表は Go のものから使う列だけを作る。
+  def create_applying_review!
+    connection = ApplicationRecord.connection
+    connection.execute(<<~SQL)
+      CREATE TABLE ai_audio_collection_reviews (audio_job_id bigint PRIMARY KEY, state text, error_code text, input jsonb, result jsonb,
+        stage_progress jsonb, lease_token text, lease_expires_at timestamptz);
+      CREATE FUNCTION public.finish_ai_audio_collection_apply(job_id bigint, token text) RETURNS boolean LANGUAGE sql AS $$
+        WITH changed AS (UPDATE ai_audio_collection_reviews SET state='succeeded'
+          WHERE audio_job_id=job_id AND state='applying' AND lease_token=token RETURNING 1)
+        SELECT EXISTS (SELECT 1 FROM changed)
+      $$;
+    SQL
+    configure_ai!(@organization, { "enabled" => true, "gemini" => true, "transcription" => "browser" })
+    first = create_analysis_segment!
+    job = first.ai_audio_job
+    job.update!(processing_options: { "gemini" => true, "transcription" => "browser", "collection_pipeline" => "two_stage" })
+    item = @organization.drive_items.create!(name: "segment_002", owner_user: @actor, item_type: :file, parent: job.output_folder,
+      extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", content_type: "audio/mpeg", file_hash: "c" * 64)
+    segments = [ first, job.ai_audio_segments.create!(drive_item: item, position: 2, start_ms: 1000, end_ms: 2000) ]
+    analyses = segments.map do |segment|
+      analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
+        transcription: "次は東京です。", source_sha256: segment.drive_item.file_hash)
+      AiMaterials::SegmentAnalyses.new.enqueue(segment, "summary")
+      analysis
+    end
+    token = "c" * 64
+    connection.execute("INSERT INTO ai_audio_collection_reviews (audio_job_id, state, lease_token, lease_expires_at) " \
+      "VALUES (#{job.id}, 'running', '#{token}', now() + interval '5 minutes')")
+    input = AiMaterials::CollectionReview.new.input(job.id, token)
+    plan = { folder_title: nil, items: [ { id: segments.first.id, text: "次は東京です。", title: "到着", model: "gemini-3.5-flash-lite" },
+      { id: segments.last.id, text: "次は東京です。", title: nil } ] }
+    connection.execute("UPDATE ai_audio_collection_reviews SET state='applying', input=#{connection.quote(input.to_json)}, result=#{connection.quote(plan.to_json)}")
+    [ job, analyses, token ]
   end
 
   def reserved_transcription!
