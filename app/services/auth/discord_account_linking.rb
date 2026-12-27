@@ -49,7 +49,7 @@ module Auth
     end
 
     def account_taken
-      Failure.new("このDiscordアカウントは、すでに別の利用者が使用しています", :conflict, code: :discord_account_taken)
+      Failure.new("このDiscordアカウントは、既に別のアカウントと連携されています。", :conflict, code: :discord_account_taken)
     end
     private_class_method :already_linked, :account_taken
   end
