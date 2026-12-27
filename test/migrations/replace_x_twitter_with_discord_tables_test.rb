@@ -2,9 +2,10 @@ require "test_helper"
 require Rails.root.join("db/migrate/20261227050000_create_discord_accounts")
 require Rails.root.join("db/migrate/20261227060000_create_discord_authentication_requests")
 require Rails.root.join("db/migrate/20261227080000_drop_x_twitter_tables")
+require Rails.root.join("db/migrate/20261228010000_add_referral_route_to_signups")
 
 class ReplaceXTwitterWithDiscordTablesTest < ActiveSupport::TestCase
-  MIGRATIONS = [ CreateDiscordAccounts, CreateDiscordAuthenticationRequests, DropXTwitterTables ].freeze
+  MIGRATIONS = [ CreateDiscordAccounts, CreateDiscordAuthenticationRequests, DropXTwitterTables, AddReferralRouteToSignups ].freeze
   DISCORD_TABLES = %w[discord_accounts discord_authentication_requests].freeze
   X_TABLES = %w[x_twitter_accounts x_twitter_authentication_requests].freeze
 
@@ -16,7 +17,7 @@ class ReplaceXTwitterWithDiscordTablesTest < ActiveSupport::TestCase
     assert_equal [ [], DISCORD_TABLES ], [ existing(X_TABLES), existing(DISCORD_TABLES) ]
     assert_equal before, structure
   ensure
-    [ DiscordAccount, DiscordAuthenticationRequest ].each(&:reset_column_information)
+    [ DiscordAccount, DiscordAuthenticationRequest, OrganizationReservation ].each(&:reset_column_information)
   end
 
   private
