@@ -5,7 +5,7 @@
 ## 分類と命名
 
 - `OperationLog`: 認証、設定変更、メンバー・権限変更、DriveItemの状態変更、外部共有設定、拒否操作。`operation_type` は `対象.過去形`（例 `drive_item.deleted`）、成否は `result` で表す。
-- `DriveItemAccessLog`: `preview`、`stream`、`download`、`bulk_download`、`download_folder`。ファイル名・hash・size・content type・client typeは `metadata` にスナップショット保存する。Rangeごとには作成せず、streamは5分間重複抑止する。
+- `DriveItemAccessLog`: `preview`、`stream`、`download`、`bulk_download`、`download_folder`、`download_audio_segments`。ファイル名・hash・size・content type・client typeは `metadata` にスナップショット保存する。Rangeごとには作成せず、streamは5分間重複抑止する。
 - `SystemEvent`: mail、storage、worker、maintenance等の構造化された内部イベント。`event_type` は `source.事象`、重要度は `severity` で表す。ユーザー操作は保存しない。
 
 新規イベントは「誰が何をしたか」が重要ならOperationLog、「どのファイル内容へアクセスしたか」ならDriveItemAccessLog、「内部で何が起きたか」が重要ならSystemEventへ記録する。ユーザー操作を契機に非同期処理が失敗した場合だけ、操作と内部失敗を別々の事実として保存できる。
@@ -24,6 +24,15 @@ IPアドレス、User-Agent、ファイル名、非可逆なメール識別子�
 - `/api/v1/system_admin/system_events`
 
 Organization管理者は管理対象Organizationだけ、system adminは全Organizationを閲覧できる。一般ユーザーは管理APIを利用できない。Organization管理者向けSystemEventはsummaryと識別情報だけを返し、error_message、job/trace情報、内部metadataはsystem adminだけに返す。
+
+### 音声区間のダウンロード
+
+解析結果から切り出した音声のダウンロード（`download_audio_segments`）は、元の音声へのアクセスとして残す。
+
+- トークンの発行や利用者への配信の許可では残さず、生成側（Go）が引き取った時点（`AiMaterials::TranscriptExport.claim!`）で1件残す。Go が混雑などで断った要求は配信されないため。履歴を保存できなければ引き取りも取り消し、配信しない。
+- 引き取りは Go からの内部通信なので、接続元（IPアドレス、User-Agent、request ID）は配信を許可したときに `ai_audio_export_requests` へ控えた値を使う。行は引き取りと同時に消し、使われなかった行は期限（5分）の後、次の発行のときに消す。
+- `metadata` に `audio_job_id`、選んだ件数、結合後の区間数、余白を含む合計の長さを残す。
+- 通常のダウンロードと同じく、履歴の後に生成や通信が失敗したかは履歴から区別できない。
 
 ### システム管理者によるファイルアクセス
 

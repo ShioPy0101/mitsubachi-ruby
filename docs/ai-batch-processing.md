@@ -22,7 +22,7 @@
 | `batch_settings` | 1回の音声数、1要求の長さ・録音数、進展のない素材を待つ時間 | 既定値 |
 | `storage_limit_bytes` | 保存容量。AI の許可や利用量制限とは独立 | NULL（無制限） |
 
-2つの入口は両方を有効にできる。どちらを閉じても、過去の結果の閲覧と編集、始めた処理の続きは止めない。開始の可否は `AccessPolicy#can_start?` が API で判定し、画面の表示だけに頼らない。所属の無いシステム管理者は、組織の全員の履歴と結果を閲覧だけできる（`docs/architecture.md` の AI Result Authorization）。
+2つの入口は両方を有効にできる。どちらを閉じても、過去の結果の閲覧と編集、始めた処理の続きは止めない。開始の可否は `AccessPolicy#can_start?` が API で判定し、画面の表示だけに頼らない。システム管理者は、所属と AI の利用の許可によらず、組織の全員の履歴と結果を閲覧できる（`docs/architecture.md` の AI Result Authorization）。
 
 ## 一括処理
 
