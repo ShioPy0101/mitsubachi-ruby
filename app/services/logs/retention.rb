@@ -8,6 +8,8 @@ module Logs
       system_error: "SYSTEM_EVENT_ERROR_RETENTION_DAYS",
       system_critical: "SYSTEM_EVENT_CRITICAL_RETENTION_DAYS"
     }.freeze
+    # 他組織の文字起こしや AI とのやり取りを誰が見たかの記録。期間の設定にかかわらず消さない。
+    PERMANENT_OPERATIONS = %w[ai_request.content_viewed ai_request.content_downloaded ai_job.transcripts_viewed].freeze
 
     def initialize(retention_days: configured_days, batch_size: 1_000, now: Time.current)
       @retention_days = retention_days
@@ -17,7 +19,7 @@ module Logs
 
     def call
       deleted = {}
-      deleted[:operation_logs] = delete_batches(OperationLog.where(occurred_at: ...cutoff(:operation_logs)))
+      deleted[:operation_logs] = delete_batches(OperationLog.where.not(operation_type: PERMANENT_OPERATIONS).where(occurred_at: ...cutoff(:operation_logs)))
       deleted[:drive_item_access_logs] = delete_batches(DriveItemAccessLog.where(occurred_at: ...cutoff(:drive_item_access_logs)))
       SystemEvent::SEVERITIES.each do |severity|
         key = :"system_#{severity}"

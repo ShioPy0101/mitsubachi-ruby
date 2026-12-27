@@ -20,3 +20,6 @@ production:
   clean_up_discord_authentication_requests:
     class: DiscordAuthenticationRequestCleanupJob
     schedule: every hour at minute 35
+  expire_ai_contents:
+    class: AiContentRetentionJob
+    schedule: every day at 4:40am

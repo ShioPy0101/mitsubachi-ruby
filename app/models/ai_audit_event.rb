@@ -20,7 +20,7 @@ class AiAuditEvent < ApplicationRecord
   end
   def provider_posts
     Array(details["provider_posts"]).grep(Hash).map do |post|
-      post.slice("destination", "sent_at", "gateway_request_id", "provider_request_id", "status", "body")
+      post.slice("destination", "sent_at", "gateway_request_id", "provider_request_id", "status", "body", "body_expired_at")
     end
   end
 end
