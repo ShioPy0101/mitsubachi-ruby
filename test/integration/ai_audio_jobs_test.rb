@@ -1628,8 +1628,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
 
       assert_equal "failed", analysis.reload.transcription_state
       assert_equal usage_state, usage.reload.state
-      accounted = AiAudioAnalysisUsage.where(id: usage.id, state: AiMaterials::UsageBudget::ACCOUNTED_STATES)
-      assert_equal dispatched == false ? 0 : usage.audio_ms, accounted.sum(:audio_ms)
+      # 送ったかどうかは状態に残し、テナントの利用量にはどちらも数えない。
+      assert_not AiAudioAnalysisUsage.counted.exists?(usage.id)
       event = AiAuditEvent.find_by!(analysis_id: analysis.id, event: "failed")
       assert_equal "gateway", event.details.fetch("failure_source")
       assert_equal "gateway_authentication_failed", event.details.fetch("failure_code")
@@ -2051,7 +2051,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     analysis = segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
       source_sha256: segment.drive_item.file_hash, transcription: "テスト原文",
       summary_state: "failed", error_code: "collection_review_failed")
-    analysis.with_lock { AiMaterials::UsageBudget.new.reserve!(analysis, "summary").update!(state: "unknown") }
+    analysis.with_lock { AiMaterials::UsageBudget.new.reserve!(analysis, "summary").update!(state: "unknown", refund_on_failure: false) }
     connection.execute("INSERT INTO ai_audio_collection_reviews (audio_job_id, state) VALUES (#{job.id}, 'failed')")
 
     # An allocation switched off refuses, and the review stays failed.
