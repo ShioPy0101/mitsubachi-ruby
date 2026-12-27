@@ -82,7 +82,7 @@ module AiMaterials
       def load_jobs
         ids = @rows.flat_map { |row| job_ids(row) }.uniq
         @jobs = ids.empty? ? {} : AiAudioJob.where(id: ids).includes(:source)
-          .select("ai_audio_jobs.*", "(#{SubmissionProgress.outcome_sql}) AS outcome").index_by(&:id)
+          .select("ai_audio_jobs.*", Arel.sql(SubmissionProgress.outcome_sql).as("outcome")).index_by(&:id)
         @organizations = Organization.where(id: @rows.filter_map { |row| row["organization_id"] }.uniq).index_by(&:id)
       end
 

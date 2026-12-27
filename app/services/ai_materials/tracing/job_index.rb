@@ -37,7 +37,7 @@ module AiMaterials
       # @param jobs [ActiveRecord::Relation] 頁に切り出した scope
       def self.rows(jobs)
         jobs = jobs.includes(:organization, :source, :ai_audio_submission, organization_membership: :user)
-          .select("ai_audio_jobs.*", "(#{SubmissionProgress.outcome_sql}) AS outcome").to_a
+          .select("ai_audio_jobs.*", Arel.sql(SubmissionProgress.outcome_sql).as("outcome")).to_a
         finished = finished_at(jobs)
         segments = AiAudioSegment.where(ai_audio_job_id: jobs.map(&:id)).group(:ai_audio_job_id).count
         reviews = review_errors(jobs)
@@ -73,7 +73,7 @@ module AiMaterials
 
       def with_outcome(jobs)
         outcome = choice(:outcome, OUTCOMES)
-        jobs.where("(#{SubmissionProgress.outcome_sql}) IN (?)", outcome == "active" ? %w[preparing processing] : [ outcome ])
+        jobs.where(Arel.sql(SubmissionProgress.outcome_sql).in(outcome == "active" ? %w[preparing processing] : [ outcome ]))
       end
 
       # 要求が運んだ録音のジョブ。Gateway の要求IDは、まとめて送ったどのジョブのイベントにも残る。
