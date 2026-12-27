@@ -289,7 +289,8 @@ module Auth
     end
 
     def validate_authentication!(authentication, now)
-      raise Failure.new("リンクが正しくありません", :unauthorized) if authentication.nil?
+      # この確認の後はセッションを作る。Discord 連携のための本人確認を、ログインに流用させない。
+      raise Failure.new("リンクが正しくありません", :unauthorized) if authentication.nil? || authentication.discord_link?
       authentication.reload
       raise Failure.new("このリンクは既に使用されています", :unauthorized) if authentication.used_at.present?
       raise Failure.new("リンクの有効期限が切れています", :unauthorized) if authentication.expires_at <= now
