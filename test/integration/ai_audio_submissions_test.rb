@@ -56,6 +56,20 @@ class AiAudioSubmissionsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "開始時の指定とその時点のポリシーを残し、後でポリシーを変えても書き換えない" do
+    start([ create_audio! ])
+    assert_response :accepted
+    submission = AiAudioSubmission.last
+    sent = submission.requested_settings
+    assert_equal [ true, nil, false, false ], sent.values_at("organize", "destination_id", "browser_vad_supplied", "start_paused")
+    assert_equal submission.ai_audio_jobs.sole.processing_options.slice("folder_mode"), sent["settings"].slice("folder_mode")
+    assert sent["settings"].key?("scope"), "写し（processing_options）には残らない指定も残す"
+    policy = @organization.ai_usage_policy
+    assert_equal [ policy.name, policy.cloud_correction, policy.audio_split_settings ], submission.policy_snapshot.values_at("name", "cloud_correction", "audio_split_settings")
+    policy.update!(name: "変更後")
+    assert_not_equal "変更後", submission.reload.policy_snapshot["name"]
+  end
+
   test "上限はテナントで数え、0回と上限なしを区別し、受け付けなかった要求は数えない" do
     limit!(0)
     start([ create_audio! ])

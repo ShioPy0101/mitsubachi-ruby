@@ -191,7 +191,8 @@ module AiMaterials
     def create_submission!
       now = Time.current
       attributes = { organization: @organization, organization_membership: @membership, submission_id: @submission_id,
-        processing_mode: @mode, started_at: now }
+        processing_mode: @mode, started_at: now, requested_settings: requested_settings,
+        policy_snapshot: @organization.ai_usage_policy.run_snapshot }
       if batch?
         SubmissionQuota.new(@organization, now: now).admit!
         settings = @organization.ai_usage_policy.batch_settings
@@ -203,6 +204,14 @@ module AiMaterials
           details: { submission_id: @submission_id, source_count: @sources.size, **SubmissionQuota.new(@organization, now: now).usage })
       end
       submission
+    end
+
+    # 利用者がこの開始で指定した値だけを、そのまま残す。ジョブの processing_options は組織の設定と合わせた結果で、
+    # ブラウザ処理の再開で書き換わることもあるため、何を指定したかはそこからは分からない。
+    # ここに来る settings は ProcessingOptions.for_run で検証済みで、知らない項目を含まない。
+    def requested_settings
+      { "settings" => @settings, "organize" => @organize, "destination_id" => @destination&.id,
+        "browser_vad_supplied" => !@vad.nil?, "start_paused" => @input["start_paused"] == true }
     end
 
     def destination_id_for(source)
