@@ -84,7 +84,7 @@ class TranscriptSearchApiTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "所属していない組織の文字起こしは、システム管理者にも返さない" do
+  test "所属していない組織の文字起こしは、システム管理者にだけ返す" do
     other = users(:two)
     delete "/api/v1/logout"
     sign_in_with_magic_link(other)
@@ -92,10 +92,18 @@ class TranscriptSearchApiTest < ActionDispatch::IntegrationTest
     assert_response :not_found
 
     other.update!(role: :system_admin)
-    [ "transcript_search", "#{@material.id}/transcript_matches" ].each do |path|
-      get "#{@path}/#{path}", params: { q: "渋谷", scope: "organization" }
-      assert_response :forbidden, path
-    end
+    get "#{@path}/transcript_search", params: { q: "渋谷", scope: "organization" }
+    assert_response :ok
+    assert_equal [ @source.id, @material.id ].sort, result_ids.sort
+    get "#{@path}/#{@material.id}/transcript_matches", params: { q: "渋谷" }
+    assert_response :ok
+    assert_equal [ 5_000 ], response.parsed_body.fetch("data").pluck("start_ms")
+
+    # 検索の範囲は、所属している組織を含めて URL の組織だけ。
+    configure_ai!(organizations(:two), { "enabled" => true })
+    get "/api/v1/organizations/#{organizations(:two).id}/drive_items/transcript_search", params: { q: "渋谷", scope: "organization" }
+    assert_response :ok
+    assert_empty result_ids
   end
 
   test "ログインしていなければ検索できない" do
