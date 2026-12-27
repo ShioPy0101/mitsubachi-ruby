@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_191530) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -59,6 +59,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_100000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.datetime "admitted_at"
+    t.boolean "refund_on_failure", default: true, null: false
     t.index "COALESCE(admitted_at, created_at)", name: "index_ai_audio_analysis_usages_on_accounting_time"
     t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
     t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
@@ -149,6 +150,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_100000) do
     t.integer "preparation_timeout_ms"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "refund_on_failure", default: true, null: false
     t.index [ "id", "organization_id" ], name: "idx_ai_audio_submission_tenant", unique: true
     t.index [ "organization_id", "processing_mode", "started_at" ], name: "idx_ai_audio_submission_daily_count"
     t.index [ "organization_membership_id", "submission_id" ], name: "idx_ai_audio_submission_request", unique: true

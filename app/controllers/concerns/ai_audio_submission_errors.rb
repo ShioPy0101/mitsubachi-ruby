@@ -6,6 +6,10 @@ module AiAudioSubmissionErrors
     rescue_from AiMaterials::StartSubmission::Rejected, with: ->(error) {
       render_api_error(error.code, error.message, status: error.status, details: error.details)
     }
+    # 返還した回数が別の一括処理に使われた後の、失敗した処理の再試行。開始の拒否と同じ応答にする。
+    rescue_from AiMaterials::SubmissionQuota::Exceeded, with: ->(error) {
+      render_api_error(:batch_submission_limit, AiMaterials::SubmissionQuota::MESSAGE, status: :too_many_requests, details: error.details)
+    }
     rescue_from AiMaterials::AudioSource::Unsupported, with: -> {
       render_api_error(:unsupported_audio, "MP3、WAV、FLACの音声ファイルを指定してください", status: :unsupported_media_type)
     }

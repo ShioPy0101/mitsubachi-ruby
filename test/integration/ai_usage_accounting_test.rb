@@ -9,10 +9,33 @@ class AiUsageAccountingTest < ActionDispatch::IntegrationTest
     @budget = AiMaterials::UsageBudget.new
   end
 
-  test "送ったか分からない失敗は、同じ素材の後の試行があれば数えず、後の試行を解放するとまた数える" do
+  test "失敗した処理は送信の実績を残したまま数えず、再試行で同じ素材を1回だけ数える" do
+    analysis = create_analysis!
+    failed = reserve!(analysis)
+    assert_equal 1, summary_total, "処理中は予約として数える"
+    failed.update!(state: "unknown")
+    assert_equal 0, summary_total
+    assert AiAudioAnalysisUsage.exists?(failed.id)
+    # 試行の回数の上限は、返還した失敗も含めて数え続ける。
+    assert_equal 1, analysis.ai_audio_analysis_usages.where.not(state: "released").count
+
+    reserve!(analysis).update!(state: "consumed")
+    assert_equal 1, summary_total
+  end
+
+  test "返還を始める前の失敗は、その後の試行が失敗しても数え続ける" do
+    analysis = create_analysis!
+    reserve!(analysis).update!(state: "unknown", refund_on_failure: false)
+    later = reserve!(analysis)
+    assert_equal 1, summary_total
+    later.update!(state: "unknown")
+    assert_equal 1, summary_total, "返還した試行で、過去に数えた利用量を消さない"
+  end
+
+  test "返還しない失敗は、同じ素材の後の試行があれば数えず、後の試行を解放するとまた数える" do
     analysis = create_analysis!
     first = reserve!(analysis)
-    first.update!(state: "unknown")
+    first.update!(state: "unknown", refund_on_failure: false)
     assert_equal 1, summary_total
 
     second = reserve!(analysis)
@@ -26,7 +49,7 @@ class AiUsageAccountingTest < ActionDispatch::IntegrationTest
 
     retried = create_analysis!
     failed = reserve!(retried)
-    failed.update!(state: "unknown")
+    failed.update!(state: "unknown", refund_on_failure: false)
     reserve!(retried).update!(state: "released")
     assert_equal 2, summary_total, "後の試行が送られずに解放されたら、前の unknown をまた数える"
     # 試行の回数の上限は、数えなくなった unknown も含めて数え続ける。
@@ -96,8 +119,9 @@ class AiUsageAccountingTest < ActionDispatch::IntegrationTest
 
   test "組織詳細の利用実績は、上限の判定と同じ数え方で返す" do
     analysis = create_analysis!
-    reserve!(analysis).update!(state: "unknown")
+    reserve!(analysis).update!(state: "unknown", refund_on_failure: false)
     reserve!(analysis)
+    reserve!(create_analysis!).update!(state: "unknown")
     admin = users(:two)
     admin.update!(role: :system_admin)
     sign_in_with_magic_link(admin)

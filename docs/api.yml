@@ -3332,6 +3332,7 @@ paths:
         "202": { description: Job and current state. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { description: "batch_submission_limit: the batch submission was refunded after it failed, and today's submissions are used up." }
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/complete_browser_vad:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -3365,6 +3366,7 @@ paths:
         "202": { description: Updated job state. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { description: The job has no retryable transcription work. }
+        "429": { description: "batch_submission_limit: the batch submission was refunded after it failed, and today's submissions are used up." }
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/retry_collection_review:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -3376,6 +3378,7 @@ paths:
         "202": { description: Updated job state. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { description: The job has no retryable review. }
+        "429": { description: "analysis_limit, or batch_submission_limit: the batch submission was refunded after it failed, and today's submissions are used up." }
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{id}/browser_run:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -3410,6 +3413,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: The browser session or tenant policy no longer permits the transition. }
         "422": { description: Invalid browser session or settings. }
+        "429": { description: "batch_submission_limit: the batch submission was refunded after it failed, and today's submissions are used up." }
   /api/v1/organizations/{organization_id}/ai_audio_jobs:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"

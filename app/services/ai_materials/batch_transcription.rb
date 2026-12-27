@@ -16,6 +16,8 @@ module AiMaterials
     # Bulk leases are bounded so one call stays short and its row locks brief.
     MAX_LEASE = 100
     LEASE_ORDERS = %w[fair fifo].freeze
+    # まだ結果の出ていないバッチの状態。
+    UNFINISHED_STATES = %w[queued running quota_waiting].freeze
     # When each organization and member of ready was last served, for the
     # "fair" order ($1: since when). Only recent turns matter, which keeps the
     # look-up on the index.
@@ -327,6 +329,7 @@ module AiMaterials
         failed = job.ai_audio_transcription_batches.where(state: "failed", retryable: true).lock.to_a
         return false if failed.empty?
 
+        SubmissionQuota.readmit!(job)
         failed.each do |batch|
           analyses = analyses_for(batch)
           # A person asked for another run of the same batch, unchanged.
@@ -704,31 +707,55 @@ module AiMaterials
 
       id = analysis.ai_audio_segment_id
       required = related.select { |batch| batch.segment_ids.include?(id) }
-      return unless required.all? { |batch| batch.state == "completed" }
+      unless required.all? { |batch| batch.state == "completed" }
+        # 素材の一部を運んだ別の要求が先に失敗し、残りの要求もすべて終わった。素材は失敗のままなので、
+        # 後の要求のために取った予約を残さない。
+        if analysis.transcription_state == "failed" && required.none? { |batch| UNFINISHED_STATES.include?(batch.state) }
+          batch_reservations(analysis).update_all(state: "unknown")
+        end
+        return
+      end
 
       words = TranscriptWords.display_words(analysis.ai_audio_segment).to_a
       model = required.filter_map { |batch| batch.results&.fetch("model", nil) }.uniq.join(",").presence
       analysis.update!(transcription_state: "succeeded", transcription: TranscriptWords.text(words), transcription_model: model,
         language: words.filter_map(&:language).first, transcription_segments: nil,
         text_model_transcription: nil, transcribed_at: Time.current, error_code: nil)
-      analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
-        .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all({ state: "consumed", model: model }.compact)
+      batch_reservations(analysis).update_all({ state: "consumed", model: model }.compact)
       SegmentAnalyses.new.enqueue_requested_summary!(analysis)
     end
 
+    def batch_reservations(analysis)
+      analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved").where.not(model: UsageBudget::TRANSCRIPTION_MODEL)
+    end
+
+    # システム起因ではない失敗。素材にも理由を残し、一括処理の回数の返還（SubmissionQuota）で区別する。
+    TENANT_FAILURES = %w[source_unavailable analysis_limit].freeze
+
+    # 予約は unknown にして送信の実績を残す。テナントの利用量には数えない（AiAudioAnalysisUsage.counted）。
     def finish_failure!(batch, reason, retryable:, **details)
+      settled = { state: "unknown" }
+      settled[:refund_on_failure] = false if withdrawn_after_dispatch?(batch, reason)
       batch.update!(state: "failed", retryable: retryable, lease_token: nil, lease_expires_at: nil)
       analyses_for(batch).each do |analysis|
         analysis.with_lock do
           next if analysis.transcription_state == "succeeded"
 
-          analysis.update!(transcription_state: "failed", error_code: "analysis_failed")
-          analysis.ai_audio_analysis_usages.where(operation: "transcription", state: "reserved")
-        .where.not(model: UsageBudget::TRANSCRIPTION_MODEL).update_all(state: "unknown")
+          analysis.update!(transcription_state: "failed", error_code: TENANT_FAILURES.include?(reason) ? reason : "analysis_failed")
+          batch_reservations(analysis).update_all(settled)
         end
       end
       audit(batch, "failed", reason: reason, retryable: retryable, **details)
       AudioMetrics.transcription_finished!(batch.ai_audio_job)
+    end
+
+    # 送信を許可した後、結果を保存できないまま貸し出しが切れ、元音声が利用者に取り下げられていた。
+    # Worker が失敗を報告したバッチは、報告の時点で貸し出しが有効で、別の理由（reason）を持つ。
+    def withdrawn_after_dispatch?(batch, reason)
+      return false unless batch.state == "running" && batch.permitted_at && %w[source_unavailable lease_expired].include?(reason)
+
+      job = batch.ai_audio_job
+      AudioSource.withdrawn?(job.organization, job.source_id, job.source_sha256)
     end
 
     def metrics(payload)

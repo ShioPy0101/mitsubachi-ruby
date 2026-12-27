@@ -31,6 +31,7 @@ module AiMaterials
         if operation == "summary" && !(analysis.transcription_state == "succeeded" && analysis.transcription.present?)
           raise Rejected, "要約する文字起こしがありません"
         end
+        SubmissionQuota.readmit!(segment.ai_audio_job)
         changes = operation == "transcription" ? { transcription_method: "cloud", correction_requested: correct_transcription } : {}
         enqueue_locked!(analysis, operation, changes)
         analysis

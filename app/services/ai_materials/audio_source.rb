@@ -9,6 +9,13 @@ module AiMaterials
     class Unsupported < StandardError; end
     class TooLarge < StandardError; end
 
+    # 利用者が、送った後の音声を削除したか差し替えたか。システム起因の失敗と区別し、利用枠を返還しない。
+    # 結果の保存を拒む条件にはファイルの欠損や権限の停止も含まれるので、利用者の操作だけをここで見分ける。
+    def self.withdrawn?(organization, item_id, sha256)
+      item = organization.drive_items.active.find_by(id: item_id)
+      item.nil? || item.file_hash != sha256
+    end
+
     # 利用者が選んだ元音声。上限はシステム共通設定（ai_system_settings）の値。
     def self.source_path!(item)
       path!(item, Limits.max_source_bytes)

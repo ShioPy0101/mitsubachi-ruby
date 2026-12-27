@@ -120,6 +120,76 @@ class AiAudioSubmissionsTest < ActionDispatch::IntegrationTest
     assert_equal 1, quota.usage[:used]
   end
 
+  test "システム側の問題で全件失敗した一括処理は回数を返し、履歴は残す" do
+    limit!(1)
+    submission = started_submission!(2)
+    first, second = submission.ai_audio_jobs.order(:id).to_a
+    first.update!(state: "failed", error_code: "split_failed")
+    assert_equal 1, quota.usage[:used], "残りの素材が動いている間は返さない"
+    second.update!(state: "failed", error_code: "worker_timeout")
+    assert_equal [ 0, 1 ], quota.usage.values_at(:used, :remaining)
+
+    start([ create_audio! ])
+    assert_response :accepted
+    assert_equal 1, response.parsed_body.dig("usage", "used")
+    get @path
+    assert_includes response.parsed_body.fetch("data").pluck("submission_id", "state"), [ submission.submission_id, "failed" ]
+  end
+
+  test "返した回数が使われた後の再試行は受け付けず、空きがあれば1回だけ数え直す" do
+    limit!(1)
+    submission = started_submission!(2)
+    submission.ai_audio_jobs.update_all(state: "failed", error_code: "split_failed")
+    jobs = submission.ai_audio_jobs.order(:id).to_a
+    start([ create_audio! ])
+    assert_response :accepted
+    path = ->(job) { "/api/v1/organizations/#{@organization.id}/ai_audio_jobs/#{job.id}/retry_split" }
+    post path.call(jobs.first)
+    assert_response :too_many_requests
+    assert_equal "batch_submission_limit", response.parsed_body.dig("error", "code")
+    assert_equal "failed", jobs.first.reload.state
+
+    limit!(2)
+    jobs.each do |job|
+      post path.call(job)
+      assert_response :accepted
+      assert_equal "queued", job.reload.state
+      assert_equal 2, quota.usage[:used], "同じ一括処理の再開は1回として数える"
+    end
+  end
+
+  test "利用者に起因する失敗・取り消し・部分成功と、返還を始める前の一括処理は回数を返さない" do
+    limit!(1)
+    submission = started_submission!(2)
+    first, second = submission.ai_audio_jobs.order(:id).to_a
+    first.update!(state: "failed", error_code: "split_failed")
+    %w[source_unavailable storage_limit_exceeded browser_vad_failed].each do |code|
+      second.update!(state: "failed", error_code: code)
+      assert_equal 1, quota.usage[:used], code
+    end
+
+    second.update!(state: "completed", error_code: nil)
+    segments = Array.new(2) { |index| second.ai_audio_segments.create!(drive_item: second.source, position: index + 1, start_ms: index * 1000, end_ms: (index + 1) * 1000) }
+    done, failed = segments.map { |segment| segment.create_ai_audio_analysis!(source_sha256: "a" * 64, transcription_state: "failed", error_code: "analysis_failed") }
+    assert_equal 0, quota.usage[:used]
+    [ AiMaterials::QuotaWaitCancel::CODE, "source_unavailable", "analysis_limit" ].each do |code|
+      failed.update!(error_code: code)
+      assert_equal 1, quota.usage[:used], code
+    end
+    failed.update!(error_code: "analysis_failed")
+
+    done.update!(transcription_state: "succeeded", transcription: "東京", error_code: nil)
+    assert_equal 1, quota.usage[:used], "素材の一部は成功している"
+    done.update!(transcription_state: "failed", transcription: nil, error_code: "analysis_failed")
+    batch = second.ai_audio_transcription_batches.create!(state: "running", duration_ms: 1000, parts: [], position: 1, available_at: Time.current)
+    assert_equal 1, quota.usage[:used], "まだ終わっていない要求がある"
+    batch.update!(state: "failed")
+    assert_equal 0, quota.usage[:used]
+
+    submission.update!(refund_on_failure: false)
+    assert_equal 1, quota.usage[:used]
+  end
+
   test "素材ごとの状態から全体の状態を求め、他のメンバーの履歴は返さない" do
     start([ create_audio!, create_audio! ])
     submission = AiAudioSubmission.batch.sole
@@ -265,6 +335,12 @@ class AiAudioSubmissionsTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def started_submission!(count)
+    start(Array.new(count) { create_audio! })
+    assert_response :accepted
+    AiAudioSubmission.batch.order(:id).last
+  end
 
   def materials_path(submission, job, **query)
     "#{@path}/#{submission.submission_id}/materials?#{{ job_id: job.id, **query }.to_query}"

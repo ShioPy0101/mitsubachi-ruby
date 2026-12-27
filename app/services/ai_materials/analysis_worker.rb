@@ -384,12 +384,23 @@ module AiMaterials
       SQL
     end
 
+    # 提供元か Gateway が失敗したと分かっているときは、その後に元音声が消えていても失敗の原因はシステム側にある。
+    def withdrawn_after_dispatch?(analysis, usage_state, failure_source)
+      return false unless usage_state == "unknown" && %w[gemini workers_ai gateway].exclude?(failure_source)
+
+      segment = analysis.ai_audio_segment
+      AudioSource.withdrawn?(segment.ai_audio_job.organization, segment.drive_item_id, analysis.source_sha256)
+    end
+
     def reserved_usage(analysis, operation)
       analysis.ai_audio_analysis_usages.find_by(operation: operation, state: "reserved")
     end
 
     def finish_failure!(analysis, operation, error_code, usage_state, **metadata)
-      reserved_usage(analysis, operation)&.update!(state: usage_state)
+      usage = reserved_usage(analysis, operation)
+      # unknown は送信の実績として残し、テナントの利用量には数えない（AiAudioAnalysisUsage.counted）。
+      refund = usage&.refund_on_failure && !withdrawn_after_dispatch?(analysis, usage_state, metadata[:failure_source])
+      usage&.update!(state: usage_state, refund_on_failure: refund)
       analysis.update!(analysis.state_column(operation) => "failed", error_code: error_code,
         lease_token: nil, lease_expires_at: nil)
       event = USAGE_REJECTIONS.include?(metadata[:failure_code]) ? "usage_rejected" : "failed"
