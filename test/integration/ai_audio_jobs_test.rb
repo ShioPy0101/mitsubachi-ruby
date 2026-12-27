@@ -1940,7 +1940,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     audit = AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole
     assert_equal @actor.id, audit.actor_user_id
     assert_equal({ "source_id" => job.source_id, "output_folder_id" => original_folder_id, "segment_count" => 2,
-      "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true }, audit.details)
+      "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true,
+      "naming" => { "materials" => { "total" => 2, "proposed" => 1, "renamed" => 1, "same" => 0 }, "folder" => "renamed" } }, audit.details)
     assert_nil job.source.reload.parent_id
     assert_equal original_name, job.source.filename
     assert_equal "別の音声.mp3", ordinary.reload.filename
@@ -2857,6 +2858,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal wav, source.absolute_storage_path.binread
     expected = { "source_id" => source.id, "naming_only" => true, "segment_count" => 2, "corrected_count" => 0, "source_renamed" => !keep_names }
     expected["keep_names"] = true if keep_names
+    naming = { "source" => ("renamed" unless keep_names), "folder" => ("renamed" if folder_mode == "ai") }.compact
+    expected["naming"] = naming if naming.any?
     assert_equal(expected,
       AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole.details)
 
