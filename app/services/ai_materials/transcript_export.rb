@@ -1,6 +1,16 @@
 module AiMaterials
+  # 音声区間のダウンロード。発行（issue!）、利用者への配信の許可（authorize!）、生成側（Go）の引き取り（claim!）の順に進む。
+  #
+  # 発行しただけのもの、許可した後に Go が混雑などで断ったものは配信されないので、ファイルアクセス履歴は claim! で残す。
+  # 権限は許可から引き取りまでの間にも変わるので、claim! でもう一度確かめる。
   module TranscriptExport
     class Invalid < StandardError; end
+    # 履歴を残せないので配信しない。
+    class AuditFailed < StandardError; end
+
+    ACCESS_LOG_ACTION = "download_audio_segments"
+    # ファイルアクセス履歴に残す利用者の接続元。引き取りは Go からの内部通信なので、許可したときの値を使う。
+    Origin = Data.define(:remote_ip, :user_agent, :request_id)
     # 素材区間は数百件になりうる（最大 5 時間の録音）。既定ではその全部を選んでダウンロードする。
     MAX_SELECTION = 5000
     # 再生画面の「音量を自動調整」の倍率（dB、0 は元の音量）。音声全体の最大振幅から求めた 1 つの値。
@@ -38,32 +48,51 @@ module AiMaterials
       { token: token, duration_ms: total }
     end
 
-    def authorize!(query:, token:, user:)
+    # @param origin [ActionDispatch::Request] 利用者のリクエスト。ファイルアクセス履歴の接続元になる
+    def authorize!(query:, token:, user:, origin:)
       request = lookup(token)
       request.with_lock do
         job = query.find_job(request.ai_audio_job_id)
         raise Invalid unless request.user_id == user.id && request.expires_at.future? && request.authorized_at.nil? && query.source_verified?(job)
-        request.update!(authorized_at: Time.current)
+        request.update!(authorized_at: Time.current, authorized_ip_address: origin.remote_ip,
+          authorized_user_agent: origin.user_agent.to_s, authorized_request_id: origin.request_id.to_s)
       end
     end
 
+    # 生成側に音声の場所と範囲を渡す。1回だけ引き取れる。
+    #
+    # 履歴の保存と引き取りは同じトランザクションで確定し、履歴の無い配信も、1回の配信に対する二重の履歴も起こさない。
+    # 通常のダウンロードと同じく、配信を許すときに残すので、その後の生成の失敗や通信の中断は履歴から区別できない。
+    #
+    # @raise [Invalid] 期限切れ、権限の喪失、元の音声の変更など
+    # @raise [AuditFailed] 履歴を保存できなかった。引き取りも取り消す
     def claim!(token)
       request = lookup(token)
       request.with_lock do
         job = request.ai_audio_job
         source = job.source
         organization = job.organization
-        raise Invalid unless request.authorized_at && request.expires_at.future? && source.organization_id == organization.id &&
+        # 接続元の無い行は、この列ができる前の Rails が許可したもの。履歴に残せないので、取り直してもらう。
+        raise Invalid unless request.authorized_at && request.authorized_ip_address && request.expires_at.future? && source.organization_id == organization.id &&
           DriveItems::Query.new(organization: organization).find_deliverable(source.id) &&
-          AccessPolicy.new(user: request.user, organization: organization).enabled? &&
+          AccessPolicy.new(user: request.user, organization: organization).exportable? &&
           TranscriptQuery.new(organization: organization, source: source).source_verified?(job)
 
         path = AudioSource.source_path!(source)
         result = { source_path: path, ranges: request.ranges, selected_count: request.selected_count,
           source_duration_ms: job.source_duration_ms, filename: source.name, job_id: job.id, gain_db: request.gain_db }
+        record_access!(request, job, source, organization)
         request.destroy!
         result
       end
+    end
+
+    def record_access!(request, job, source, organization)
+      origin = Origin.new(remote_ip: request.authorized_ip_address, user_agent: request.authorized_user_agent, request_id: request.authorized_request_id)
+      result = DriveItemAccessLogs::Recorder.new(organization: organization, user: request.user, drive_item: source, action: ACCESS_LOG_ACTION,
+        request: origin, metadata: { client_type: "web", audio_job_id: job.id, selected_count: request.selected_count,
+          range_count: request.ranges.size, duration_ms: request.ranges.sum { |start_ms, end_ms| end_ms - start_ms } }).call
+      raise AuditFailed, result.error_message unless result.success?
     end
 
     def lookup(token)

@@ -53,7 +53,7 @@ class Api::V1::DriveItemsController < ApplicationController
 
   # 文字起こしの検索。ファイル名の検索（search）とは権限も返す形も違うので、別のエンドポイントにする。
   def transcript_search
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_transcript_view!
 
     per_page = params[:per_page].present? ? params[:per_page].to_i.clamp(1, 50) : 20
     items = drive_item_query.active.file
@@ -73,7 +73,7 @@ class Api::V1::DriveItemsController < ApplicationController
 
   # 1 つのファイルの一致箇所の続き。transcript_search が返すのは各ファイルの 1 ページ目だけ。
   def transcript_matches
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_transcript_view!
 
     result = transcript_search_in(drive_item_query.active.file.where(id: @drive_item.id)).matches(page: transcript_page)
     render json: { data: result.rows, meta: transcript_page_meta(result, AiMaterials::TranscriptSearch::MATCHES_PER_PAGE) }
@@ -325,10 +325,7 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def ai_analysis
     response.headers["Cache-Control"] = "private, no-store"
-    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless policy.enabled?
-      return render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
-    end
+    return unless authorize_audio_transcript_view!
 
     segment = AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: current_organization.id })
       .where(drive_item: @drive_item).order(id: :desc).first
@@ -348,13 +345,13 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def audio_transcripts
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_transcript_view!
 
     render json: { data: transcript_query.runs }
   end
 
   def audio_transcript_spans
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_transcript_view!
 
     query = transcript_query
     job = query.find_job(params[:job_id])
@@ -368,7 +365,7 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def create_audio_export
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_export!
 
     query = transcript_query
     job = query.find_job(params[:job_id])
@@ -382,7 +379,7 @@ class Api::V1::DriveItemsController < ApplicationController
 
   # 文章区間の本文の修正履歴（AiMaterials::TranscriptRevisions）。
   def audio_transcript_revisions
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_transcript_view!
 
     job, sentence = transcript_sentence
     render json: { data: transcript_revision_json(AiMaterials::TranscriptRevisions.show(job, sentence), job, sentence) }
@@ -391,7 +388,7 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def create_audio_transcript_revision
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_transcript_operation!
 
     job, sentence = transcript_sentence
     restore = params[:restore_revision]
@@ -405,9 +402,9 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def download_audio_export
-    return unless authorize_audio_transcript!
+    return unless authorize_audio_export!
 
-    AiMaterials::TranscriptExport.authorize!(query: transcript_query, token: params[:token], user: current_user)
+    AiMaterials::TranscriptExport.authorize!(query: transcript_query, token: params[:token], user: current_user, origin: request)
     response.headers["X-Accel-Redirect"] = "/internal/audio-exports/#{params[:token]}"
     head :ok
   rescue AiMaterials::TranscriptExport::Invalid
@@ -714,11 +711,29 @@ class Api::V1::DriveItemsController < ApplicationController
 
   private
 
-  def authorize_audio_transcript!
+  def authorize_audio_transcript_view!
+    response.headers["Cache-Control"] = "private, no-store"
+    return true if AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).viewable?
+
+    render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
+    false
+  end
+
+  # 本文の修正。閲覧と違い、システム管理者にも AI の利用の許可と有効な所属を求める。
+  def authorize_audio_transcript_operation!
     response.headers["Cache-Control"] = "private, no-store"
     return true if AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).enabled?
 
-    render_api_error(:forbidden, "この音声の解析情報を閲覧できません", status: :forbidden)
+    render_api_error(:forbidden, "この音声の解析結果を編集できません", status: :forbidden)
+    false
+  end
+
+  # 音声区間の切り出し。本文の編集とは別の権限で、取得は TranscriptExport.claim! がファイルアクセス履歴に残す。
+  def authorize_audio_export!
+    response.headers["Cache-Control"] = "private, no-store"
+    return true if AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).exportable?
+
+    render_api_error(:forbidden, "この音声の区間をダウンロードできません", status: :forbidden)
     false
   end
 

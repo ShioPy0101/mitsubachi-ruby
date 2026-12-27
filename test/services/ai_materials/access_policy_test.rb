@@ -23,6 +23,46 @@ module AiMaterials
       assert policy(other).enabled?
     end
 
+    test "システム管理者は所属と AI の利用の許可によらず閲覧でき、操作と開始にはどちらも要る" do
+      other = organizations(:two)
+      other.update!(ai_usage_policy: ai_usage_policies(:browser))
+      rights = lambda do
+        current = policy(other.reload)
+        # 音声区間のダウンロードは、どの状態でも閲覧と同じ相手に許す。
+        assert_equal current.viewable?, current.exportable?
+        [ current.viewable?, current.views_all_members?, current.enabled?, current.can_start?("drive") ]
+      end
+      assert_equal [ false, false, false, false ], rights.call
+
+      @user.update!(role: :system_admin)
+      assert_equal [ true, true, false, false ], rights.call
+      membership = @user.organization_memberships.create!(organization: other, status: :suspended, role: :organization_admin)
+      assert_equal [ true, true, false, false ], rights.call
+      membership.update!(status: :active)
+      assert_equal [ true, true, true, true ], rights.call
+
+      other.update!(ai_usage_policy: ai_usage_policies(:disabled))
+      assert_equal [ true, true, false, false ], rights.call
+      @user.update!(role: :member)
+      assert_equal [ false, false, false, false ], rights.call
+      other.update!(ai_usage_policy: ai_usage_policies(:browser))
+      @user.update!(role: :system_admin)
+      @user.update!(suspended_at: Time.current)
+      assert_equal [ false, false, false, false ], rights.call
+      @user.update!(suspended_at: nil, role: :member)
+      assert_equal [ true, false, true, true ], rights.call
+    end
+
+    test "操作できない理由は、AI の利用停止と所属の不足を分けて返す" do
+      assert_empty policy(@organization).operation_blockers
+      @membership.update!(status: :suspended)
+      assert_equal [ "not_member" ], policy(@organization.reload).operation_blockers
+      @ai_policy.update!(ai_enabled: false)
+      assert_equal [ "ai_disabled", "not_member" ], policy(@organization.reload).operation_blockers
+      @membership.update!(status: :active)
+      assert_equal [ "ai_disabled" ], policy(@organization.reload).operation_blockers
+    end
+
     test "ポリシーの変更は所属する組織にすぐ反映される" do
       @organization.update!(ai_usage_policy: ai_usage_policies(:disabled))
       assert_not policy(@organization.reload).enabled?

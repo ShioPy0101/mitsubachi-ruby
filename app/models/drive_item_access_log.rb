@@ -1,6 +1,6 @@
 class DriveItemAccessLog < ApplicationRecord
   ACTOR_KINDS = %w[user external_share anonymous].freeze
-  ACTIONS = %w[preview download stream bulk_download download_folder].freeze
+  ACTIONS = %w[preview download stream bulk_download download_folder download_audio_segments].freeze
 
   belongs_to :organization
   belongs_to :user, optional: true
