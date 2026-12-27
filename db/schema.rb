@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_28_000100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_28_000200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -287,6 +287,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_000100) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.jsonb "exchange"
+    t.jsonb "raw_answer"
     t.index [ "batch_ids" ], name: "idx_audio_transcription_request_batches", using: :gin
     t.index [ "created_at", "id" ], name: "idx_audio_transcription_request_time"
     t.index [ "gateway_request_id" ], name: "idx_audio_transcription_request_gateway"
@@ -310,6 +311,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_000100) do
     t.index [ "audio_job_id", "id" ], name: "idx_ai_audit_job"
     t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
     t.index [ "gateway_request_id" ], name: "idx_ai_audit_gateway_request", where: "(gateway_request_id IS NOT NULL)"
+    t.index [ "id" ], name: "idx_ai_audit_retained_content", where: "((outline IS NOT NULL) AND (NOT (outline ? 'content_expired_at'::text)))"
     t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
   end
 

@@ -22,12 +22,13 @@ module AiMaterials
       invalid! unless ids.uniq.size == ids.size
 
       attributes = attributes!(payload, ids)
-      AiAudioTranscriptionBatch.transaction do
+      raw_answer = ProviderAnswerFile.store(payload["answer_gzip"]) if attributes[:outcome] == "answered"
+      saved = AiAudioTranscriptionBatch.transaction do
         batches = AiAudioTranscriptionBatch.where(id: ids).order(:id).lock.includes(:ai_audio_job).index_by(&:id)
         organizations = batches.values.map { |batch| batch.ai_audio_job.organization_id }.uniq
         invalid! unless batches.size == ids.size && organizations.size == 1
 
-        request = AiAudioTranscriptionRequest.create!(organization_id: organizations.first, batch_ids: ids, **attributes)
+        request = AiAudioTranscriptionRequest.create!(organization_id: organizations.first, batch_ids: ids, raw_answer: raw_answer, **attributes)
         held = leases.filter_map do |lease|
           batch = batches.fetch(lease["id"])
           batch.id if batch.state == "running" && batch.lease_expires_at&.future? && batch.lease_token.present? &&
@@ -36,6 +37,8 @@ module AiMaterials
         AiAudioTranscriptionBatch.where(id: held).update_all(ai_audio_transcription_request_id: request.id, updated_at: Time.current)
         { id: request.id }
       end
+    ensure
+      ProviderAnswerFile.delete(raw_answer) unless saved
     end
 
     # 結果・失敗が指す要求。保存済みの要求の id か、Ruby が保存できなかったときに1つの結果に載せた要求そのもの。
