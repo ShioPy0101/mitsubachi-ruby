@@ -43,7 +43,8 @@ module AiMaterials
       retry_job = -> { AiAudioJob.transaction { resume!(job.id) } }
       results = together([ retry_job, *@memberships.last(2).map { |membership| -> { start!(membership) } } ])
       assert_equal({ started: 1, refused: 2 }, results.tally)
-      assert_equal 1, SubmissionQuota.new(@organization).count
+      # 別の接続の書き込みでは、この接続のクエリキャッシュは消えない。
+      assert_equal 1, AiAudioSubmission.uncached { SubmissionQuota.new(@organization).count }
     end
 
     private

@@ -70,8 +70,9 @@ module AiMaterials
     # 成功したときに上限を超える。
     def refunded(submissions)
       jobs = AiAudioJob.where("ai_audio_jobs.ai_audio_submission_id = ai_audio_submissions.id")
-      charged = jobs.where(<<~SQL.squish, tenant: TENANT_FAILURES, unfinished: BatchTranscription::UNFINISHED_STATES)
-        (#{SubmissionProgress.outcome_sql}) <> 'failed' OR ai_audio_jobs.error_code IN (:tenant)
+      not_failed = jobs.where(Arel.sql(SubmissionProgress.outcome_sql).not_eq("failed"))
+      charged = not_failed.or(jobs.where(<<~SQL.squish, tenant: TENANT_FAILURES, unfinished: BatchTranscription::UNFINISHED_STATES))
+        ai_audio_jobs.error_code IN (:tenant)
           OR EXISTS (
             SELECT 1 FROM ai_audio_segments AS segment JOIN ai_audio_analyses AS analysis ON analysis.ai_audio_segment_id = segment.id
             WHERE segment.ai_audio_job_id = ai_audio_jobs.id AND (
