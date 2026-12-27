@@ -1,9 +1,12 @@
 class Api::V1::AiAudioJobsController < ApplicationController
   include AiAudioSubmissionErrors
+  include AiAudioHistoryAccess
 
   before_action :authenticate_user!
   before_action :set_current_organization
-  before_action :authorize_jobs!
+  before_action :authorize_job_view!, only: %i[index show]
+  # 閲覧以外は、後から足した操作も含めて有効な所属を求める。
+  before_action :authorize_jobs!, except: %i[index show]
 
   # ドライブ統合型の入口。方式はこの API で固定し、リクエストからは受け取らない。
   def create
@@ -14,9 +17,13 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   def show
     response.headers["Cache-Control"] = "private, no-store"
-    render json: { data: jobs_for_membership.find(params[:id]).status_json }
+    job = readable_jobs.find(params[:id])
+    render json: { data: job.status_json.merge(history_origin(job)) }
   end
 
+  # 既定は、画面が進捗の表示と再開に使う本人のジョブ。システム管理者は scope=organization で、組織の全員のジョブを
+  # 新しい順に続きまで読める。本人の処理の進捗に他人のジョブを混ぜないよう、所属しているシステム管理者にも指定を求める。
+  # 所属が無ければ本人のジョブも無いので、指定が無くても組織の全員のジョブを返す。
   def index
     submission = params[:submission_id]
     if submission.present? && !AiMaterials::StartSubmission.valid_token?(submission)
@@ -24,12 +31,14 @@ class Api::V1::AiAudioJobsController < ApplicationController
     end
 
     response.headers["Cache-Control"] = "private, no-store"
-    jobs = jobs_for_membership
+    jobs = organization_history? ? readable_jobs : jobs_for_membership
     # 2つの画面が互いの進捗を混ぜないように、方式で絞れる。指定がなければ従来どおりすべて返す。
     mode = params[:processing_mode]
     jobs = jobs.processed_by(mode) if AiUsagePolicy::PROCESSING_MODES.include?(mode)
+    return render_organization_history(jobs) if organization_history? && submission.blank?
+
     jobs = submission.present? ? jobs.where(submission_id: submission).order(:id) : recoverable_jobs(jobs, max_sources_for(mode))
-    render json: { data: jobs.includes(:source, :ai_audio_submission, ai_audio_segments: :ai_audio_analysis).map(&:status_json) }
+    render json: { data: jobs.includes(*JOB_STATUS_INCLUDES).map { |job| job.status_json.merge(history_origin(job)) } }
   end
 
   def retry_split
@@ -183,6 +192,18 @@ class Api::V1::AiAudioJobsController < ApplicationController
 
   private
 
+  def organization_history?
+    ai_access.views_all_members? && (current_membership.nil? || params[:scope] == "organization")
+  end
+
+  def render_organization_history(jobs)
+    records, next_before = history_page(jobs.includes(*JOB_STATUS_INCLUDES))
+    return if performed?
+
+    render json: { data: records.map { |job| job.status_json.merge(started_at: job.created_at, **history_origin(job)) },
+      meta: { next_before: next_before } }
+  end
+
   def recoverable_jobs(jobs, max_sources)
     recent = jobs.order(id: :desc).limit(max_sources)
     waiting = jobs.where(id: AiAudioTranscriptionBatch.where(state: %w[queued running quota_waiting]).select(:ai_audio_job_id)).limit(max_sources)
@@ -213,13 +234,19 @@ class Api::V1::AiAudioJobsController < ApplicationController
     AiMaterials::Limits.for_client.fetch(:max_sources)
   end
 
+  def authorize_job_view!
+    return if ai_access.viewable?
+
+    render_api_error(:forbidden, "音声素材の処理状況を閲覧できません", status: :forbidden)
+  end
+
   def authorize_jobs!
-    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    return if current_membership && policy.enabled?
+    return if current_membership && ai_access.enabled?
 
     render_api_error(:forbidden, "音声素材の分割を実行できません", status: :forbidden)
   end
 
+  # 操作の対象は、システム管理者でも本人が始めたジョブに限る。
   def jobs_for_membership
     AiAudioJob.where(organization: current_organization, organization_membership: current_membership)
   end
