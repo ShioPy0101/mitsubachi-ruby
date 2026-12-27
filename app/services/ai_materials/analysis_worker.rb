@@ -248,7 +248,8 @@ module AiMaterials
           post["destination"].match?(%r{\Ahttps://generativelanguage\.googleapis\.com/v1beta/models/[\w.-]+:generateContent\z}) &&
           post["body"].is_a?(Hash)
 
-        post.slice("destination", "sent_at", "gateway_request_id", "provider_request_id", "status", "body")
+        post.slice("destination", "sent_at", "gateway_request_id", "provider_request_id", "status", "body",
+          "responded_at", "response", "response_omitted")
       end
       posts.empty? ? {} : { provider_posts: posts }
     end

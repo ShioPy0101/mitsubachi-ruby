@@ -7,6 +7,7 @@ module AiMaterials
     PIECE_KEYS = %w[text start_ms end_ms language timing_unreadable].freeze
     WORD_KEYS = %w[index text language provider_start_ms provider_end_ms timing_unreadable timing start_ms end_ms bound_start_ms bound_end_ms].freeze
     MAX_PARTS = 10_000
+    MAX_VALIDATION_BYTES = 8.kilobytes
 
     module_function
 
@@ -78,9 +79,11 @@ module AiMaterials
         gateway_request_id: (gateway_request if gateway_request.is_a?(String) && gateway_request.match?(UUID)) }
       response, unusable = payload.values_at("response", "unusable")
       if response.is_a?(Hash) && unusable.nil?
-        common.merge(outcome: "answered", response: response!(response), unplaced: unplaced!(payload["unplaced"], ids))
+        common.merge(outcome: "answered", response: response!(response), unplaced: unplaced!(payload["unplaced"], ids),
+          exchange: exchange(payload["exchange"]).presence)
       elsif unusable.is_a?(Hash) && response.nil?
-        common.merge(outcome: "unusable", unusable: unusable!(unusable))
+        unusable = unusable!(unusable)
+        common.merge(outcome: "unusable", unusable: unusable, exchange: unusable_exchange(payload["exchange"], unusable))
       else
         invalid!
       end
@@ -109,6 +112,40 @@ module AiMaterials
       invalid! unless status.is_a?(Integer) && status.between?(200, 299) && code.is_a?(String) && code.match?(/\A[a-z0-9_]{1,64}\z/) &&
         body.is_a?(String)
       { "provider_status" => status, "failure_code" => code, "body" => body }
+    end
+
+    # 追跡のための記録（送受信の時刻、提供元と Gateway のステータス、Gateway の検証理由）。答えの保存を
+    # 妨げないよう、不正な項目は拒まずに捨てる。項目を送らない古い Go からの要求では空になる。
+    def exchange(value)
+      return {} unless value.is_a?(Hash)
+
+      kept = { "provider_request_id" => (value["provider_request_id"] if value["provider_request_id"].to_s.match?(/\A[A-Za-z0-9_.:-]{1,128}\z/)),
+        "provider_state" => (value["provider_state"] if value["provider_state"].is_a?(String) && value["provider_state"].match?(ProviderAnswer::STATE)),
+        "validation" => (value["validation"] if storable_validation?(value["validation"])) }
+      %w[sent_at responded_at].each { |key| kept[key] = iso_time(value[key]) }
+      %w[provider_status gateway_status].each { |key| kept[key] = value[key] if value[key].is_a?(Integer) && value[key].between?(100, 599) }
+      %w[input_tokens output_tokens].each { |key| kept[key] = ProviderAnswer.count(value[key]) }
+      kept.compact
+    end
+
+    # NUL は jsonb に保存できず、答えの保存ごと失敗させるので除く。
+    def storable_validation?(value)
+      return false unless value.is_a?(Hash)
+
+      json = value.to_json
+      json.bytesize <= MAX_VALIDATION_BYTES && !json.include?("\\u0000")
+    end
+
+    # 使えなかった答えの要点。一覧が数MBの本文を読まずに済むよう、本文に書かれている状態とトークン数を写しておく。
+    def unusable_exchange(value, unusable)
+      ProviderAnswer.observed(ProviderAnswer.parse(unusable["body"]))
+        .merge(exchange(value), "provider_status" => unusable["provider_status"], "failure_code" => unusable["failure_code"])
+    end
+
+    def iso_time(value)
+      Time.iso8601(value).utc.iso8601(3) if value.is_a?(String)
+    rescue ArgumentError
+      nil
     end
 
     def invalid!
