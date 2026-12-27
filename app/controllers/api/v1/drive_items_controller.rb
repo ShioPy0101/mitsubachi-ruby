@@ -365,7 +365,7 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def create_audio_export
-    return unless authorize_audio_transcript_operation!
+    return unless authorize_audio_export!
 
     query = transcript_query
     job = query.find_job(params[:job_id])
@@ -402,9 +402,9 @@ class Api::V1::DriveItemsController < ApplicationController
   end
 
   def download_audio_export
-    return unless authorize_audio_transcript_operation!
+    return unless authorize_audio_export!
 
-    AiMaterials::TranscriptExport.authorize!(query: transcript_query, token: params[:token], user: current_user)
+    AiMaterials::TranscriptExport.authorize!(query: transcript_query, token: params[:token], user: current_user, origin: request)
     response.headers["X-Accel-Redirect"] = "/internal/audio-exports/#{params[:token]}"
     head :ok
   rescue AiMaterials::TranscriptExport::Invalid
@@ -719,14 +719,21 @@ class Api::V1::DriveItemsController < ApplicationController
     false
   end
 
-  # 本文の修正と音声区間の切り出し。閲覧と違い、システム管理者にも有効な所属を求める。
-  # 切り出した音声の取得はファイルアクセス履歴に残らないため、所属の無いシステム管理者には
-  # 履歴の残る通常のダウンロードだけを使わせる。
+  # 本文の修正。閲覧と違い、システム管理者にも AI の利用の許可と有効な所属を求める。
   def authorize_audio_transcript_operation!
     response.headers["Cache-Control"] = "private, no-store"
     return true if AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).enabled?
 
-    render_api_error(:forbidden, "この音声の解析結果を操作できません", status: :forbidden)
+    render_api_error(:forbidden, "この音声の解析結果を編集できません", status: :forbidden)
+    false
+  end
+
+  # 音声区間の切り出し。本文の編集とは別の権限で、取得は TranscriptExport.claim! がファイルアクセス履歴に残す。
+  def authorize_audio_export!
+    response.headers["Cache-Control"] = "private, no-store"
+    return true if AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization).exportable?
+
+    render_api_error(:forbidden, "この音声の区間をダウンロードできません", status: :forbidden)
     false
   end
 

@@ -18,6 +18,8 @@ module AiMaterials
       respond(409, error: "storage_limit_exceeded")
     rescue TranscriptExport::Invalid
       respond(404, error: "export_unavailable")
+    rescue TranscriptExport::AuditFailed
+      respond(503, error: "audit_unavailable")
     rescue CollectionReview::SourceChanged
       respond(410, error: "source_changed")
     rescue AnalysisWorker::InvalidLease, AnalysisWorker::Unavailable, CollectionReview::Unavailable, BatchTranscription::Unavailable
