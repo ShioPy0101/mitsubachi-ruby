@@ -15,7 +15,16 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
         updated_at timestamptz NOT NULL DEFAULT now(), next_attempt_at timestamptz, retry_count integer NOT NULL DEFAULT 0, stage_progress jsonb);
     SQL
     @actor.update!(role: :system_admin)
+    @file_storage_root = Rails.configuration.x.file_storage_root
+    Rails.configuration.x.file_storage_root = Dir.mktmpdir
+    # ログインの回数制限はテストの間も数えられる。
+    Rails.cache.clear
     sign_in_with_magic_link(@actor)
+  end
+
+  teardown do
+    FileUtils.remove_entry(Rails.configuration.x.file_storage_root)
+    Rails.configuration.x.file_storage_root = @file_storage_root
   end
 
   test "システム管理者以外は処理履歴・リクエスト履歴・本文のどれも読めず、閲覧の記録も残らない" do
@@ -39,7 +48,7 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     row = response.parsed_body["data"].sole
     assert_equal [ "t#{request.id}", "transcription", "gemini", "gemini-transcribe-1", 89_971, 31_965 ],
       row.values_at("key", "operation", "provider", "model", "input_tokens", "output_tokens")
-    assert_equal({ "provider_http" => 200, "provider_state" => "incomplete", "gateway_http" => 422, "gateway_verdict" => "unusable",
+    assert_equal({ "provider_http" => 200, "provider_state" => "incomplete", "provider_state_absent" => nil, "gateway_http" => 422, "gateway_verdict" => "unusable",
       "failure_code" => "provider_incomplete_transcription", "failure_class" => "provider_contract", "adoption" => "not_saved" }, row["statuses"])
     assert_equal [ [ job.id, "failed" ] ], row["jobs"].map { it.values_at("id", "outcome") }
 
@@ -137,6 +146,125 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     get "/api/v1/system_admin/ai_audit_events", params: { audio_job_id: first.id }
     refute_includes response.body, "秘密の本文"
     refute_includes response.body, "補正した文"
+  end
+
+  test "1つのGatewayリクエストの中の呼び出しを、それぞれの結果・理由・状態・使用量で示す" do
+    job = create_job!
+    gateway = SecureRandom.uuid
+    answer = '{"candidates":[{"content":{"parts":[{"text":"補正した文"}]},"finishReason":"STOP"}]}'
+    event = audit!(job, "provider_post", stage: "text", provider_posts: [
+      provider_call(429, gateway, verdict: "provider_error"),
+      provider_call(200, gateway, verdict: "answered", provider_state: "STOP", input_tokens: 9, output_tokens: 4, response: answer) ])
+    audit!(job, "stage_saved", stage: "text", gateway_request_id: gateway, saved_count: 1, input_tokens: 90, output_tokens: 40, model: "gemini-3.1-flash-lite")
+    refused, used = [ 0, 1 ].map { |index| request_row("p#{event.id}.#{index}") }
+    assert_equal [ 429, nil, "provider_error", nil, "not_saved" ], refused["statuses"].values_at("provider_http", "provider_state", "gateway_verdict", "failure_code", "adoption")
+    assert_equal [ 200, "STOP", "answered", nil, "saved" ], used["statuses"].values_at("provider_http", "provider_state", "gateway_verdict", "failure_code", "adoption")
+    assert_equal [ [ nil, nil ], [ 9, 4 ] ], [ refused, used ].map { it.values_at("input_tokens", "output_tokens") }
+    assert_equal [ { "position" => 1, "count" => 2 }, { "position" => 2, "count" => 2 } ], [ refused, used ].map { it["gateway_call"] }
+
+    # 後の呼び出しの応答が使えなかった理由と本文を、前の呼び出しのものにしない。
+    gateway = SecureRandom.uuid
+    event = audit!(job, "provider_post", stage: "text", provider_posts: [ provider_call(503, gateway, verdict: "provider_error"),
+      provider_call(200, gateway, verdict: "unusable", failure_code: "provider_output_truncated", provider_state: "MAX_TOKENS", validation: { stage: "provider_state" }) ])
+    audit!(job, "provider_response", stage: "text", gateway_request_id: gateway, failure_code: "provider_output_truncated", provider_status: 200,
+      validation: { stage: "provider_state" }, provider_response: "途中までの応答")
+    audit!(job, "failed", gateway_request_id: gateway, failure_source: "gemini", failure_code: "provider_output_truncated", failure_class: "provider_contract", gateway_status: 422)
+    refused, unusable = [ 0, 1 ].map { |index| request_row("p#{event.id}.#{index}") }
+    assert_equal [ nil, nil, nil, false ], [ *refused["statuses"].values_at("failure_code", "failure_class"), refused["validation"], refused.dig("content", "raw", "available") ]
+    assert_equal [ "provider_output_truncated", "provider_contract", "MAX_TOKENS", { "stage" => "provider_state" }, true ],
+      [ *unusable["statuses"].values_at("failure_code", "failure_class", "provider_state"), unusable["validation"], unusable.dig("content", "raw", "available") ]
+  end
+
+  test "呼び出しが失敗したままGatewayが成功を返しても、その呼び出しを成功や採用にしない" do
+    job = create_job!
+    gateway = SecureRandom.uuid
+    event = audit!(job, "provider_post", stage: "station_names", provider_posts: [
+      provider_call(200, gateway, verdict: "unusable", failure_code: "provider_invalid_decisions", provider_state_absent: true, response: "{}") ])
+    audit!(job, "stage_saved", stage: "station_names", gateway_request_id: gateway, model: "decision-1", input_tokens: 5)
+    row = request_row("p#{event.id}.0")
+    assert_equal [ "unusable", "provider_invalid_decisions", nil, true, "not_saved" ],
+      row["statuses"].values_at("gateway_verdict", "failure_code", "provider_state", "provider_state_absent", "adoption")
+    assert_nil row["input_tokens"]
+    get "#{REQUESTS}/p#{event.id}.0/content/raw"
+    assert_equal "{}", response.parsed_body.dig("data", "content")
+  end
+
+  test "呼び出しごとの結果を残す前の記録では、全体の理由を最後の呼び出しだけに付け、前の応答の採否は推測しない" do
+    job = create_job!
+    gateway = SecureRandom.uuid
+    event = audit!(job, "failed", operation: "summary", gateway_request_id: gateway, failure_source: "gemini", failure_code: "provider_invalid_json",
+      provider_posts: [ provider_call(200, gateway), provider_call(200, gateway) ])
+    first, last = [ 0, 1 ].map { |index| request_row("p#{event.id}.#{index}")["statuses"].values_at("gateway_verdict", "failure_code", "adoption") }
+    assert_equal [ "undetermined", nil, nil ], first
+    assert_equal %w[unusable provider_invalid_json not_saved], last
+
+    # Mitsubachi が保存できなかったことは、提供元や Gateway の失敗ではない。
+    gateway = SecureRandom.uuid
+    event = audit!(job, "failed", operation: "summary", gateway_request_id: gateway, failure_source: "mitsubachi", failure_code: "save_failed",
+      provider_posts: [ provider_call(200, gateway) ])
+    assert_equal [ "answered", nil, "rejected" ], request_row("p#{event.id}.0")["statuses"].values_at("gateway_verdict", "failure_code", "adoption")
+  end
+
+  test "採用した文字起こしの受け取ったままの応答をファイルから読み、期限を示す" do
+    job = create_job!(provider: "gemini_transcribe")
+    batch = batch!(job, state: "running")
+    body = JSON.generate(status: "completed", unknown: "解析で失われる項目", steps: [])
+    id = record_answer!(batch, body)
+    request = AiAudioTranscriptionRequest.find(id)
+    refute_includes request.attributes.to_json, "解析で失われる項目"
+    get "#{REQUESTS}/t#{id}"
+    raw = response.parsed_body.dig("data", "content", "raw")
+    assert_equal [ true, body.bytesize, (request.created_at + 14.days).utc.iso8601 ], raw.values_at("available", "bytes", "expires_at")
+    assert_difference -> { OperationLog.where(operation_type: "ai_request.content_downloaded").count } do
+      get "#{REQUESTS}/t#{id}/content/raw", params: { download: "1" }
+      assert_equal body, response.body.force_encoding("UTF-8")
+    end
+    AiMaterials::ProviderAnswerFile.delete(request.raw_answer)
+    get "#{REQUESTS}/t#{id}/content/raw"
+    assert_equal({ "available" => false, "reason" => "file_missing" }, response.parsed_body["data"])
+  end
+
+  test "期限を過ぎた本文だけを消し、記録・解析結果・判定は残して、消したことを示す" do
+    job = create_job!(provider: "gemini_transcribe")
+    batch = batch!(job, state: "running")
+    transcription = record_answer!(batch, "{}")
+    unusable, = unusable_request!
+    gateway = SecureRandom.uuid
+    used = audit!(job, "provider_post", stage: "text", provider_posts: [ provider_call(200, gateway, verdict: "answered", provider_state: "STOP", response: "採用した応答") ])
+    refused = audit!(job, "provider_response", stage: "text", gateway_request_id: SecureRandom.uuid, failure_code: "provider_invalid_json", provider_state: "STOP", provider_response: "使えない応答")
+    kept = audit!(job, "provider_post", stage: "text", provider_posts: [ provider_call(200, SecureRandom.uuid, verdict: "answered", response: "新しい応答") ])
+    analysis = job.ai_audio_segments.first.ai_audio_analysis
+    analysis.update_columns(retained_response: { operation: "transcription", provider_response: "素材の応答", partial: true, recorded_at: 31.days.ago.iso8601,
+      result: { chunks: 2, chunks_done: 1, provider_posts: [ { body: "重複" } ] } })
+    analysis_time = analysis.reload.updated_at
+    expired = [ [ AiAudioTranscriptionRequest, transcription, 15 ], [ AiAudioTranscriptionRequest, unusable.id, 15 ], [ AiAuditEvent, used.id, 15 ], [ AiAuditEvent, refused.id, 15 ] ]
+    expired.each { |model, id, days| model.where(id: id).update_all(created_at: days.days.ago) }
+    file = AiMaterials::ProviderAnswerFile.path(AiAudioTranscriptionRequest.find(transcription).raw_answer["storage_key"])
+    content = ->(key, part = "raw") { get("#{REQUESTS}/#{key}/content/#{part}"); response.parsed_body["data"].values_at("available", "reason") }
+
+    assert_no_difference [ -> { AiAuditEvent.count }, -> { AiAudioTranscriptionRequest.count } ] do
+      AiMaterials::ContentRetention.new.call
+    end
+    refute_path_exists file
+    assert_equal [ [ false, "expired" ] ] * 3, [ content.("t#{transcription}"), content.("p#{used.id}.0"), content.("p#{used.id}.0", "request") ]
+    # 採用しなかった応答は30日まで残る。
+    assert_equal [ true, nil ], content.("t#{unusable.id}")
+    assert_equal "使えない応答", refused.reload.details["provider_response"]
+    assert_equal "新しい応答", kept.reload.details.dig("provider_posts", 0, "response")
+    # 貸し出し直しに使う解析結果、状態、再開に使う途中の結果は残る。
+    assert_equal "東京", AiAudioTranscriptionRequest.find(transcription).response.dig("pieces", 0, "text")
+    assert_equal %w[STOP answered], request_row("p#{used.id}.0")["statuses"].values_at("provider_state", "gateway_verdict")
+    analysis.reload
+    assert_equal [ false, { "chunks" => 2, "chunks_done" => 1 }, analysis_time ],
+      [ analysis.retained_response.key?("provider_response"), analysis.retained_response["result"], analysis.updated_at ]
+
+    AiMaterials::ContentRetention.new(now: 16.days.from_now).call
+    assert_equal [ false, "expired" ], content.("t#{unusable.id}")
+    refute refused.reload.details.key?("provider_response")
+    assert_equal %w[incomplete provider_incomplete_transcription], request_row("t#{unusable.id}")["statuses"].values_at("provider_state", "failure_code")
+    # 消し終えたものを、もう一度書き換えない。
+    counts = AiMaterials::ContentRetention.new(now: 16.days.from_now).call
+    assert_equal 0, counts.values_at(:audit_events, :refused_transcriptions, :answer_files, :retained_responses).sum
   end
 
   test "使えなかった補正の応答は監査ログの一覧に載せず、リクエストの生の応答として読める" do
@@ -246,18 +374,40 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     assert_equal "t#{request.id}", data.dig("batches", 0, "request_key")
   end
 
-  test "名前が変わらなかった理由を、利用者の指定・失敗・変更なし・記録なしに分ける" do
+  test "名前の工程は、反映が終わったことではなく、案の有無と付いた名前から決める" do
+    materials = ->(proposed, renamed) { { total: 3, proposed: proposed, renamed: renamed, same: proposed - renamed } }
+    finished = {
+      { naming: { materials: materials.(3, 2), folder: "renamed" } } => [ "succeeded", nil ],
+      { naming: { materials: materials.(3, 0), folder: "same" } } => %w[succeeded no_change],
+      { naming: { materials: materials.(1, 1), folder: "renamed" } } => %w[partial some_without_title],
+      { naming: { source: "renamed", folder: "no_title" } } => %w[partial some_without_title],
+      { naming: { materials: materials.(0, 0), folder: "no_title" } } => %w[no_result no_title],
+      # 対象ごとの結果を残す前の記録。変わっていない理由は分からない。フォルダの移動は命名の根拠にしない。
+      { renamed_count: 1, folder_renamed: false } => [ "succeeded", nil ],
+      { renamed_count: 0, folder_renamed: false, folder_moved: true } => %w[unrecorded naming_outcome_unrecorded]
+    }
+    finished.each do |details, expected|
+      job = create_job!
+      review!(job, "succeeded")
+      audit!(job, "completed", segment_count: 1, **details)
+      get "#{JOBS}/#{job.id}"
+      assert_equal expected, stage(response.parsed_body["data"], "naming").values_at("status", "reason"), details.inspect
+    end
+  end
+
+  test "名前を変えなかった理由を、利用者の指定・前の工程の失敗・設定・記録なしに分ける" do
     kept = create_job!(options: { "keep_names" => true })
     review!(kept, "succeeded")
     audit!(kept, "completed", renamed_count: 0, segment_count: 1, keep_names: true)
+    # 元の名前は保つが、フォルダだけは内容から名付ける指定。
+    folder_only = create_job!(options: { "keep_names" => true, "folder_mode" => "ai" })
+    review!(folder_only, "succeeded")
+    audit!(folder_only, "completed", keep_names: true, naming: { folder: "no_title" })
     failed = create_job!
     review!(failed, "failed", error_code: "review_provider_failed")
-    unchanged = create_job!
-    review!(unchanged, "succeeded")
-    audit!(unchanged, "completed", renamed_count: 0, folder_renamed: false, segment_count: 1)
     split_only = create_job!(options: { "transcription" => "none", "gemini" => false })
     legacy = create_job!(processing_options: nil)
-    expected = { kept => %w[not_applicable disabled_by_user], failed => %w[blocked previous_stage], unchanged => %w[succeeded no_change],
+    expected = { kept => %w[not_applicable disabled_by_user], folder_only => %w[no_result no_title], failed => %w[blocked previous_stage],
       split_only => %w[not_applicable not_selected], legacy => [ "unrecorded", nil ] }
     expected.each do |job, result|
       get "#{JOBS}/#{job.id}"
@@ -266,6 +416,18 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     get "#{JOBS}/#{failed.id}"
     assert_equal %w[failed review_provider_failed], stage(response.parsed_body["data"], "text_correction").values_at("status", "reason")
     assert_equal "text_correction", stage(response.parsed_body["data"], "naming")["blocked_by"]
+  end
+
+  test "補正の応答に含まれなかった素材と、失敗したタグの呼び出しを、成功に含めない" do
+    job = create_job!(options: { "auto_tagging" => true, "proper_noun_correction" => true })
+    review!(job, "succeeded", stage_progress: { text: { complete: true }, stations: { skipped: "no_candidates" } })
+    job.ai_audio_segments.first.ai_audio_analysis.update!(summary_state: "succeeded", summary: { correction_status: "not_applied" })
+    audit!(job, "provider_post", stage: "station_names", provider_posts: [ provider_call(503, verdict: "provider_error", failure_code: "provider_error") ])
+    audit!(job, "completed", segment_count: 1)
+    get "#{JOBS}/#{job.id}"
+    data = response.parsed_body["data"]
+    assert_equal %w[no_result unanswered_materials], stage(data, "text_correction").values_at("status", "reason")
+    assert_equal %w[failed tag_call_failed], stage(data, "tagging").values_at("status", "reason")
   end
 
   test "全体補正の途中の段階と、自動タグの結果を区別する" do
@@ -345,6 +507,24 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
   def ids = response.parsed_body["data"].map { it["id"] }
   def stages(data) = data["stages"].to_h { it.values_at("key", "status") }
   def stage(data, key) = data["stages"].find { it["key"] == key }
+
+  def request_row(key)
+    get "#{REQUESTS}/#{key}"
+    response.parsed_body["data"]
+  end
+
+  def provider_call(status, gateway = SecureRandom.uuid, **result)
+    { destination: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent", sent_at: "2026-12-28T00:00:00.000Z",
+      gateway_request_id: gateway, status: status, body: { contents: [ "送信本文" ] }, **result }
+  end
+
+  def record_answer!(batch, body)
+    AiMaterials::TranscriptionRequests.record!({ "leases" => [ { "id" => batch.id, "lease_token" => "x" } ], "gateway_request_id" => SecureRandom.uuid,
+      "model" => "gemini-transcribe-1", "request_ms" => 1000,
+      "parts" => [ { "batch" => 0, "sent_start_ms" => 0, "sent_end_ms" => 900, "source_start_ms" => 0, "source_end_ms" => 900 } ],
+      "response" => { "pieces" => [ { "text" => "東京" } ], "no_speech" => false, "provider_times" => "provider" },
+      "answer_gzip" => [ ActiveSupport::Gzip.compress(body) ].pack("m0") }).fetch(:id)
+  end
 
   # 実際の障害と同じ形：JSON としては正しく文章もあるが、提供元が incomplete と答え、同じ文が 1020 回続く。
   def unusable_request!
