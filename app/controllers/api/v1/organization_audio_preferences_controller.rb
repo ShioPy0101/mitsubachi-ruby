@@ -7,9 +7,11 @@ class Api::V1::OrganizationAudioPreferencesController < ApplicationController
     policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
     enabled = policy.enabled?
     render json: { data: {
-      enabled: enabled, audio_only_uploads: current_organization.audio_only_uploads?,
+      # enabled は閲覧の可否、can_operate は編集・再試行などの操作の可否。所属の無いシステム管理者は閲覧だけができる。
+      # 処理の設定は操作できる利用者にだけ返し、閲覧だけの画面がブラウザ処理の再開などを始めないようにする。
+      enabled: policy.viewable?, can_operate: enabled, audio_only_uploads: current_organization.audio_only_uploads?,
       audio_organizing: enabled ? policy.options.slice("detection", "transcription", "gemini") : nil,
-      # 新しい処理を始められる入口。閲覧・編集の可否は enabled で判定する。
+      # 新しい処理を始められる入口。閲覧・操作の可否は enabled と can_operate で判定する。
       processing_modes: AiUsagePolicy::PROCESSING_MODES.index_with { |mode| policy.can_start?(mode) },
       batch_max_sources: policy.can_start?("batch") ? current_organization.ai_usage_policy.batch_max_sources : nil,
       # 入力の確認と案内のための値。最終的な判定は各 API が行う。
