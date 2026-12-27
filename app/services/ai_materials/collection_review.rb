@@ -333,6 +333,7 @@ module AiMaterials
         raise Unavailable
       end
 
+      missing = TranscriptRecovery.missing_ranges(job)
       identity = [ source, folder ].compact.map { |item| item.attributes.slice("id", "parent_id", "name", "extension", "updated_at") }
       records = segments.map do |segment|
         item = items.fetch(segment.drive_item_id) { raise Unavailable }
@@ -356,7 +357,9 @@ module AiMaterials
           corrected: analysis.summary&.fetch("corrected_transcription", nil),
           formatted: analysis.summary&.fetch("summary", nil),
           proposed_filename: analysis.summary&.fetch("filename_title", nil),
-          entities: analysis.summary&.fetch("entities", []) || []
+          entities: analysis.summary&.fetch("entities", []) || [],
+          # 欠けた発話をモデルに補わせないための印。欠けの無い素材では項目ごと省き、これまでの入力（と snapshot）を変えない。
+          **(TranscriptRecovery.missing?(segment, missing) ? { transcript_missing: true } : {})
         }
       end
       # 命名のみでは、録音全体に提案された名前（folder_title）を元ファイルの名前にする。

@@ -1,6 +1,6 @@
 module AiMaterials
   # 録音の語から文を作り直す。区切りは語の間ごとに、根拠の強いものから決める。
-  #   1. 文字起こしの無い音声を挟む（gap）: 区切る。間の文は分からない。
+  #   1. 文字起こしの無い音声を挟む（gap）: 区切る。間の文は分からない。異常反復を除いた所も同じ。
   #   2. 同じ補正のまとまりの中: つなぐ（補正後の文を切らない）。
   #   3. 文末の句読点（小数点は除く）: 区切る。
   #   4. 全体補正が文の始まりとした語（review_start）: 区切る。全体補正の判断は単位の番号で返るため位置が
@@ -16,16 +16,17 @@ module AiMaterials
 
     def rebuild!(job)
       words = job.ai_audio_transcript_words.order(:origin_ms, :position)
-        .select(:id, :origin_ms, :text, :timing, :start_ms, :end_ms, :bound_start_ms, :bound_end_ms,
+        .select(:id, :origin_ms, :position, :text, :timing, :start_ms, :end_ms, :bound_start_ms, :bound_end_ms,
           :group_leader_id, :corrected_text, :review_start).to_a
       pending = pending_origins(job)
+      gaps = TranscriptRecovery.gap_positions(job)
       sentences = []
       current = nil
       basis = "first"
       units(words).each do |unit|
         if current
           previous = current.last
-          boundary = boundary(previous, unit, pending)
+          boundary = boundary(previous, unit, pending, gaps)
           if boundary
             sentences << [ current, basis ]
             current = nil
@@ -80,9 +81,10 @@ module AiMaterials
       end
     end
 
-    def boundary(previous, unit, pending)
+    def boundary(previous, unit, pending, gaps = [])
       left, right = previous.words.last, unit.words.first
       return "gap" if pending.any? { |origin| origin > left.origin_ms && origin <= right.origin_ms }
+      return "gap" if gaps.any? { |gap| (gap <=> [ left.origin_ms, left.position ]).positive? && (gap <=> [ right.origin_ms, right.position ]) <= 0 }
       return "punctuation" if sentence_end?(previous.text, unit.text)
       "review" if right.review_start == true
     end
