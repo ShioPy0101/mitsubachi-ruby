@@ -1008,6 +1008,20 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_nil AiMaterials::TranscriptionRequests.saved_response(batches.first)
   end
 
+  test "追跡用の情報は答えと一緒に残し、不正な項目があっても答えの保存を妨げない" do
+    scheduler = AiMaterials::BatchTranscription.new
+    enqueue_dispatch_batch!(scheduler)
+    leases = internal_bulk("lease", limit: 1, per_owner: 1)
+    exchange = { "sent_at" => "2026-12-28T00:00:00.5Z", "responded_at" => "昨日", "provider_status" => 200, "gateway_status" => "200",
+      "provider_state" => "completed", "provider_request_id" => "p 1", "input_tokens" => 7, "validation" => { "detail" => "\u0000" }, "authorization" => "Bearer x" }
+    saved = scheduler.record_request(provider_request(leases, response: answered).merge("exchange" => exchange))
+    assert_equal({ "sent_at" => "2026-12-28T00:00:00.500Z", "provider_status" => 200, "provider_state" => "completed", "input_tokens" => 7 },
+      AiAudioTranscriptionRequest.find(saved.fetch(:id)).exchange)
+    # 項目を送らない古い Go からの要求。
+    saved = scheduler.record_request(provider_request(leases, response: answered))
+    assert_nil AiAudioTranscriptionRequest.find(saved.fetch(:id)).exchange
+  end
+
   test "Rubyが先に保存できなかった答えは結果と一緒に受け取って保存する" do
     scheduler = AiMaterials::BatchTranscription.new
     first, second = 2.times.map { enqueue_dispatch_batch!(scheduler) }
@@ -1926,7 +1940,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     audit = AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole
     assert_equal @actor.id, audit.actor_user_id
     assert_equal({ "source_id" => job.source_id, "output_folder_id" => original_folder_id, "segment_count" => 2,
-      "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true }, audit.details)
+      "corrected_count" => 1, "renamed_count" => 1, "folder_renamed" => true, "folder_moved" => true,
+      "naming" => { "materials" => { "total" => 2, "proposed" => 1, "renamed" => 1, "same" => 0 }, "folder" => "renamed" } }, audit.details)
     assert_nil job.source.reload.parent_id
     assert_equal original_name, job.source.filename
     assert_equal "別の音声.mp3", ordinary.reload.filename
@@ -2843,6 +2858,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal wav, source.absolute_storage_path.binread
     expected = { "source_id" => source.id, "naming_only" => true, "segment_count" => 2, "corrected_count" => 0, "source_renamed" => !keep_names }
     expected["keep_names"] = true if keep_names
+    naming = { "source" => ("renamed" unless keep_names), "folder" => ("renamed" if folder_mode == "ai") }.compact
+    expected["naming"] = naming if naming.any?
     assert_equal(expected,
       AiAuditEvent.where(audio_job_id: job.id, event: "completed", operation: "collection_review").sole.details)
 

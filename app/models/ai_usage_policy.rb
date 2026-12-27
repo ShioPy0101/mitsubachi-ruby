@@ -84,6 +84,13 @@ class AiUsagePolicy < ApplicationRecord
     end
   end
 
+  # 処理を始めた時点のポリシー。ポリシーは後から変更・削除でき、過去のジョブの機能がなぜ使われなかったか
+  # （利用者が選ばなかったのか、組織で使えなかったのか）を今の値からは判断できないので、開始のときに写す。
+  def run_snapshot
+    { "id" => id, "name" => name, "transcription_method" => transcription_method, "cloud_correction" => cloud_correction,
+      "proper_noun_correction" => proper_noun_correction, "auto_tagging" => auto_tagging, "audio_split_settings" => audio_split_settings }
+  end
+
   def batch_settings
     BATCH_SETTING_RANGES.keys.index_with { |setting| public_send("batch_#{setting}") }
   end

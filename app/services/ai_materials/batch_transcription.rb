@@ -789,6 +789,9 @@ module AiMaterials
       if %w[CANCELLED UNKNOWN INVALID_ARGUMENT DEADLINE_EXCEEDED NOT_FOUND ALREADY_EXISTS PERMISSION_DENIED RESOURCE_EXHAUSTED FAILED_PRECONDITION ABORTED OUT_OF_RANGE UNIMPLEMENTED INTERNAL UNAVAILABLE DATA_LOSS UNAUTHENTICATED].include?(status)
         details[:provider_rpc_status] = status
       end
+      # 答えを保存しない失敗（提供元の 4xx・5xx、応答なし）では、送受信の時刻がほかに残らない。
+      TranscriptionRequests.exchange(payload["exchange"]).slice("provider_request_id", "sent_at", "responded_at", "validation")
+        .each { |key, value| details[key.to_sym] = value }
       details
     end
 

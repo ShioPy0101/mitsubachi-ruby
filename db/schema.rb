@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_191530) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_28_000200) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -151,6 +151,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_191530) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.boolean "refund_on_failure", default: true, null: false
+    t.jsonb "requested_settings"
+    t.jsonb "policy_snapshot"
     t.index [ "id", "organization_id" ], name: "idx_ai_audio_submission_tenant", unique: true
     t.index [ "organization_id", "processing_mode", "started_at" ], name: "idx_ai_audio_submission_daily_count"
     t.index [ "organization_membership_id", "submission_id" ], name: "idx_ai_audio_submission_request", unique: true
@@ -284,7 +286,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_191530) do
     t.jsonb "unusable"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.jsonb "exchange"
+    t.jsonb "raw_answer"
     t.index [ "batch_ids" ], name: "idx_audio_transcription_request_batches", using: :gin
+    t.index [ "created_at", "id" ], name: "idx_audio_transcription_request_time"
+    t.index [ "gateway_request_id" ], name: "idx_audio_transcription_request_gateway"
     t.index [ "organization_id" ], name: "idx_audio_transcription_request_organization"
     t.check_constraint "outcome::text = 'answered'::text AND response IS NOT NULL OR outcome::text = 'unusable'::text AND unusable IS NOT NULL", name: "ai_audio_transcription_request_outcome"
   end
@@ -298,8 +304,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_191530) do
     t.string "operation", null: false
     t.jsonb "details", default: {}, null: false
     t.datetime "created_at", null: false
+    t.virtual "gateway_request_id", type: :string, as: "COALESCE((details ->> 'gateway_request_id'::text), (details #>> '{provider_posts,0,gateway_request_id}'::text[]))", stored: true
+    t.virtual "provider_calls", type: :jsonb, as: "\nCASE\n    WHEN (details ? 'provider_posts'::text) THEN (((((((\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 0)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 0) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END ||\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 1)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 1) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END) ||\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 2)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 2) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END) ||\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 3)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 3) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END) ||\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 4)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 4) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END) ||\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 5)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 5) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END) ||\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 6)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 6) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END) ||\n    CASE\n        WHEN (jsonb_typeof(((details -> 'provider_posts'::text) -> 7)) = 'object'::text) THEN ('[]'::jsonb || ((((details -> 'provider_posts'::text) -> 7) - 'body'::text) - 'response'::text))\n        ELSE '[]'::jsonb\n    END)\n    ELSE NULL::jsonb\nEND", stored: true
+    t.virtual "outline", type: :jsonb, as: "\nCASE\n    WHEN ((details ? 'provider_posts'::text) OR (details ? 'provider_response'::text)) THEN ((details - 'provider_posts'::text) - 'provider_response'::text)\n    ELSE NULL::jsonb\nEND", stored: true
     t.index [ "analysis_id" ], name: "index_ai_audit_events_on_analysis_id"
+    t.index [ "audio_job_id", "id" ], name: "idx_ai_audit_job"
     t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
+    t.index [ "gateway_request_id" ], name: "idx_ai_audit_gateway_request", where: "(gateway_request_id IS NOT NULL)"
+    t.index [ "id" ], name: "idx_ai_audit_retained_content", where: "((outline IS NOT NULL) AND (NOT (outline ? 'content_expired_at'::text)))"
     t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
   end
 

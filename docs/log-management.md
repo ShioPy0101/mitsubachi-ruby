@@ -54,6 +54,9 @@ DRY_RUN=false bin/rails audit_logs:backfill_access_actor_roles
 
 `OPERATION_LOG_RETENTION_DAYS`、`DRIVE_ITEM_ACCESS_LOG_RETENTION_DAYS`、severity別の `SYSTEM_EVENT_*_RETENTION_DAYS` で個別設定する。未設定なら削除しない。削除は小さいbatchで行い、完了件数をSystemEventに残すため、SystemEvent自身の保持後に完了イベントが1件追加される。
 
+他組織の文字起こしや AI とのやり取りの本文を見た記録（`ai_request.content_viewed`、`ai_request.content_downloaded`、`ai_job.transcripts_viewed`）は、
+`OPERATION_LOG_RETENTION_DAYS` を設定しても削除しない。AI の送信本文と生の応答の保持期間は `docs/ai-processing-traceability.md` を参照。
+
 ## 本番移行とrollback
 
 短時間のmaintenance modeで、DB backup、移行前件数記録、migration、整合性検証、backend/frontend同時配置、health check、新API・3画面・Organization切替・権限境界の確認を行う。drop前の移行はsource、duplicate、migrated、unmigrated、actor/target未解決件数を出力し、unmigratedが1件でもあればmigrationを停止する。

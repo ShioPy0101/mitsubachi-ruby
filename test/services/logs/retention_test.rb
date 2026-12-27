@@ -28,4 +28,11 @@ class Logs::RetentionTest < ActiveSupport::TestCase
     assert_equal 1, result[:system_error]
     assert SystemEvent.exists?(event_type: "maintenance.log_retention_completed")
   end
+
+  test "他組織の文字起こしやAIとのやり取りを見た記録は、期間を設定しても消さない" do
+    viewed = OperationLog.create!(actor_kind: "anonymous", organization: organizations(:one), operation_type: "ai_request.content_viewed",
+      result: "success", occurred_at: 5.years.ago)
+    Logs::Retention.new(retention_days: { operation_logs: 30 }).call
+    assert OperationLog.exists?(viewed.id)
+  end
 end

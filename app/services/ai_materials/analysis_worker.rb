@@ -177,6 +177,8 @@ module AiMaterials
       result = nil unless result.is_a?(Hash)
       return unless answer || result
 
+      # 送信本文と応答は監査イベントに残る。同じものを解析の行に重ねて持たない。
+      result = result&.except("provider_posts")
       partial = operation == "transcription" && failure["quota_wait"] == true && result &&
         result["chunks"].is_a?(Integer) && result["chunks_done"].is_a?(Integer) && result["chunks_done"].between?(1, result["chunks"] - 1)
       analysis.update!(retained_response: { "operation" => operation, "failure_code" => failure["failure_code"].to_s.first(64),
@@ -248,7 +250,9 @@ module AiMaterials
           post["destination"].match?(%r{\Ahttps://generativelanguage\.googleapis\.com/v1beta/models/[\w.-]+:generateContent\z}) &&
           post["body"].is_a?(Hash)
 
-        post.slice("destination", "sent_at", "gateway_request_id", "provider_request_id", "status", "body")
+        post.slice("destination", "sent_at", "gateway_request_id", "provider_request_id", "status", "body",
+          "responded_at", "response", "response_omitted", "verdict", "failure_code", "validation", "provider_state", "provider_state_absent",
+          "input_tokens", "output_tokens")
       end
       posts.empty? ? {} : { provider_posts: posts }
     end

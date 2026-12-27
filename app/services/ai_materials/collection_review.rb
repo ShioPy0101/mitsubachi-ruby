@@ -196,12 +196,16 @@ module AiMaterials
         end
 
         renamed_count = 0
+        # 名前の案があったか、案を使ったかの記録。反映が済んだことと、名前が付いたことは別なので分けて残す。
+        naming = {}
+        titles = []
         data[:segments].each do |segment, item|
           edit = edits.fetch(segment.id) { raise InvalidOutput }
           analysis = data.fetch(:analyses).fetch(segment.id)
           save_organized_analysis!(analysis, edit) if job.two_stage_collection?
           TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
           title = job.keep_names? ? nil : clean_name(edit.fetch("title", nil))
+          titles << title
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
 
           name = format("%03d-%s", segment.position, title)
@@ -210,12 +214,16 @@ module AiMaterials
           renamed_count += 1
         end
         TranscriptSentences.rebuild!(job)
+        unless job.keep_names?
+          proposed = titles.compact.size
+          naming[:materials] = { total: titles.size, proposed: proposed, renamed: renamed_count, same: proposed - renamed_count }
+        end
 
         source = data.fetch(:source)
         output = data.fetch(:folder)
         previous_folder = [ output&.name, output&.parent_id ]
         if job.processing_options.key?("folder_mode")
-          apply_requested_names!(job, source, output, plan)
+          naming.merge!(apply_requested_names!(job, source, output, plan))
         else
           folder_title = job.keep_names? ? nil : clean_name(plan.fetch("folder_title"))
           name = folder_title || output.name
@@ -233,6 +241,7 @@ module AiMaterials
             parent = output.parent_id
           end
           output.update!(parent_id: parent, name: name)
+          naming[:folder] = name_outcome(folder_title, previous_folder[0], output.name) unless job.keep_names?
         end
         finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
         raise Unavailable unless finished == true
@@ -247,8 +256,8 @@ module AiMaterials
           audio_job_id: job.id, event: "completed", operation: "collection_review",
           details: { source_id: source.id, output_folder_id: output&.id, segment_count: edits.size,
             corrected_count: corrected_count, renamed_count: renamed_count,
-            folder_renamed: output&.name != previous_folder[0], folder_moved: output&.parent_id != previous_folder[1], **tagging,
-            **(job.keep_names? ? { keep_names: true } : {}) }
+            folder_renamed: output&.name != previous_folder[0], folder_moved: output&.parent_id != previous_folder[1], naming: naming.presence, **tagging,
+            **(job.keep_names? ? { keep_names: true } : {}) }.compact
         )
       end
     rescue Unavailable
@@ -372,11 +381,12 @@ module AiMaterials
       previous = source.name
       title = job.keep_names? ? nil : clean_name(plan.fetch("folder_title"))
       if job.processing_options.key?("folder_mode")
-        apply_requested_names!(job, source, data.fetch(:folder), plan)
+        naming = apply_requested_names!(job, source, data.fetch(:folder), plan)
       elsif title && title != source.name
         siblings = job.organization.drive_items.active.where(parent_id: source.parent_id, extension: source.extension).where.not(id: source.id)
         source.update!(name: available_folder_name(siblings, title))
       end
+      naming ||= job.keep_names? ? {} : { source: name_outcome(title, previous, source.name) }
       finished = self.class.connection.select_value("SELECT finish_ai_audio_collection_apply(#{job.id}, #{self.class.connection.quote(token)})")
       raise Unavailable unless finished == true
 
@@ -389,7 +399,7 @@ module AiMaterials
         organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
         audio_job_id: job.id, event: "completed", operation: "collection_review",
         details: { source_id: source.id, naming_only: true, **tagging, segment_count: edits.size, corrected_count: corrected_count,
-          source_renamed: source.name != previous, **(job.keep_names? ? { keep_names: true } : {}) }
+          source_renamed: source.name != previous, naming: naming.presence, **(job.keep_names? ? { keep_names: true } : {}) }.compact
       )
     end
 
@@ -397,17 +407,27 @@ module AiMaterials
       AutoTagging.new(job).apply!(offered: saved["tags"], selected: plan["tags"], items: data[:segments].transform_keys(&:id))
     end
 
+    # @return [Hash] 名前を付ける対象（source・folder）ごとの結果
     def apply_requested_names!(job, source, folder, plan)
       title = clean_name(plan.fetch("folder_title"))
-      return unless title
+      targets = {}
+      targets[:source] = source unless job.keep_names?
+      targets[:folder] = folder if folder && job.processing_options["folder_mode"] == "ai"
+      targets.transform_values do |item|
+        next name_outcome(nil, item.name, item.name) unless title
 
-      targets = []
-      targets << source unless job.keep_names?
-      targets << folder if folder && job.processing_options["folder_mode"] == "ai"
-      targets.each do |item|
+        previous = item.name
         siblings = job.organization.drive_items.active.where(parent_id: item.parent_id, extension: item.extension).where.not(id: item.id)
         item.update!(name: available_folder_name(siblings, title))
+        name_outcome(title, previous, item.name)
       end
+    end
+
+    # no_title … 使える名前の案が無かった、same … 案が今の名前と同じだった、renamed … 名前を変えた
+    def name_outcome(title, previous, current)
+      return "no_title" unless title
+
+      current == previous ? "same" : "renamed"
     end
 
     def save_organized_analysis!(analysis, edit)
