@@ -6,7 +6,8 @@ module AiMaterials
   #   FILE_STORAGE_ROOT/ai_provider_answers/<UTCの日付>/<uuid>.json.gz
   #
   # 調査のためだけの控えで、処理はここを読まない。保存に失敗しても、文字起こしの結果は捨てない。
-  # 日付ごとのディレクトリにするのは、DB の行を失ったファイルも、期限が来れば名前だけで見分けて消せるようにするため。
+  # 保存したファイルは期限で消さない（ContentRetention の対象外）。日付ごとのディレクトリにするのは、1つの場所に
+  # ファイルが集まりすぎないようにするため。
   module ProviderAnswerFile
     KEY = %r{\A\d{8}/[0-9a-f-]{36}\.json\.gz\z}
     MAX_PACKED_BYTES = 8.megabytes
@@ -49,18 +50,9 @@ module AiMaterials
       false
     end
 
-    def delete(saved)
+    # 要求の行を保存できなかったときの後始末だけに使う。行のあるファイルには使わない。
+    def discard(saved)
       FileUtils.rm_f(path(saved["storage_key"])) if saved.is_a?(Hash) && saved["storage_key"]
-    end
-
-    # 指定の日より前のディレクトリを消す。行の保存に失敗したときなどに残ったファイルのため。
-    # @return [Integer] 消したディレクトリの数
-    def sweep(before:)
-      return 0 unless root.directory?
-
-      old = root.children.select { |child| child.directory? && !child.symlink? && child.basename.to_s.match?(/\A\d{8}\z/) && child.basename.to_s < before.strftime("%Y%m%d") }
-      old.each { |directory| FileUtils.remove_entry_secure(directory) }
-      old.size
     end
 
     def root

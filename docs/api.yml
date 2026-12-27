@@ -3813,7 +3813,7 @@ paths:
       parameters:
         - { name: download, in: query, schema: { type: string, enum: ["1"] }, description: "Return the content as an attachment." }
       responses:
-        "200": { description: "available with content, format, bytes and characters, or available: false with a reason. Stored bodies are erased 14 days (30 when the answer was refused) after the call: reason is then expired." }
+        "200": { description: "available with content, format, bytes and characters, or available: false with a reason. Bodies kept in the database are erased 14 days (30 when the answer was refused) after the call: reason is then expired. The packed answer of a used transcription is never erased." }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: The call or the part was not found. }
         "503": { description: "The access could not be recorded, so nothing is returned." }

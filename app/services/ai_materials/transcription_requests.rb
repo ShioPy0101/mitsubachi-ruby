@@ -38,7 +38,8 @@ module AiMaterials
         { id: request.id }
       end
     ensure
-      ProviderAnswerFile.delete(raw_answer) unless saved
+      # 控えの無いファイルを残さない。応答は Go がバッチの結果に載せて渡し直すので、失われない。
+      ProviderAnswerFile.discard(raw_answer) unless saved
     end
 
     # 結果・失敗が指す要求。保存済みの要求の id か、Ruby が保存できなかったときに1つの結果に載せた要求そのもの。

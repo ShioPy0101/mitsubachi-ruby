@@ -4,10 +4,11 @@ module AiMaterials
   # 行は消さない。ai_audio_transcription_requests の response は貸し出し直したバッチが使い、ai_audit_events は利用量の
   # 集計が読むため。ステータス・時刻・トークン数・判定の理由も残し、消した時刻を「保存していなかった」と区別できる形で残す。
   #
-  #   14日 … 送信本文、採用した生の応答（ファイルを含む）
+  #   14日 … 送信本文、文章系の採用した生の応答
   #   30日 … 採用しなかった生の応答
   #
   # 解析後の結果（response・語・補正の結果）は処理の記録なので、ここでは消さない。
+  # gzip のファイルにした文字起こしの生の応答（ProviderAnswerFile）と、その控え（raw_answer）も消さない。
   class ContentRetention
     USED_DAYS = 14
     REFUSED_DAYS = 30
@@ -33,8 +34,8 @@ module AiMaterials
 
     # @return [Hash] 種類ごとの、本文を消した行の数
     def call
-      counts = { audit_events: expire_events, refused_transcriptions: expire_refused_transcriptions, answer_files: expire_answer_files,
-        retained_responses: expire_retained_responses, orphaned_file_days: ProviderAnswerFile.sweep(before: @used.utc.to_date - 1) }
+      counts = { audit_events: expire_events, refused_transcriptions: expire_refused_transcriptions,
+        retained_responses: expire_retained_responses }
       SystemEvents::Recorder.record!(event_type: "maintenance.ai_content_retention_completed", severity: "info", source: "maintenance",
         metadata: { expired_counts: counts })
       counts
@@ -88,15 +89,6 @@ module AiMaterials
         unusable = request.unusable.dup
         expire!(unusable, "body")
         request.update_columns(unusable: unusable)
-      end
-    end
-
-    # 控えを先に書き換える。ファイルを消せずに終わっても、日付のディレクトリごと後で消える（ProviderAnswerFile.sweep）。
-    def expire_answer_files
-      update_each(AiAudioTranscriptionRequest.where(created_at: ...@used).where("raw_answer ? 'storage_key'")) do |request|
-        saved = request.raw_answer
-        request.update_columns(raw_answer: saved.except("storage_key").merge("expired_at" => @stamp))
-        ProviderAnswerFile.delete(saved)
       end
     end
 

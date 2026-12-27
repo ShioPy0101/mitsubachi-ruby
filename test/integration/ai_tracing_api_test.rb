@@ -205,7 +205,7 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     assert_equal [ "answered", nil, "rejected" ], request_row("p#{event.id}.0")["statuses"].values_at("gateway_verdict", "failure_code", "adoption")
   end
 
-  test "採用した文字起こしの受け取ったままの応答をファイルから読み、期限を示す" do
+  test "採用した文字起こしの受け取ったままの応答をファイルから読み、消える期限を示さない" do
     job = create_job!(provider: "gemini_transcribe")
     batch = batch!(job, state: "running")
     body = JSON.generate(status: "completed", unknown: "解析で失われる項目", steps: [])
@@ -214,12 +214,12 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     refute_includes request.attributes.to_json, "解析で失われる項目"
     get "#{REQUESTS}/t#{id}"
     raw = response.parsed_body.dig("data", "content", "raw")
-    assert_equal [ true, body.bytesize, (request.created_at + 14.days).utc.iso8601 ], raw.values_at("available", "bytes", "expires_at")
+    assert_equal [ true, body.bytesize, nil ], raw.values_at("available", "bytes", "expires_at")
     assert_difference -> { OperationLog.where(operation_type: "ai_request.content_downloaded").count } do
       get "#{REQUESTS}/t#{id}/content/raw", params: { download: "1" }
       assert_equal body, response.body.force_encoding("UTF-8")
     end
-    AiMaterials::ProviderAnswerFile.delete(request.raw_answer)
+    FileUtils.rm(AiMaterials::ProviderAnswerFile.path(request.raw_answer["storage_key"]))
     get "#{REQUESTS}/t#{id}/content/raw"
     assert_equal({ "available" => false, "reason" => "file_missing" }, response.parsed_body["data"])
   end
@@ -239,14 +239,12 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     analysis_time = analysis.reload.updated_at
     expired = [ [ AiAudioTranscriptionRequest, transcription, 15 ], [ AiAudioTranscriptionRequest, unusable.id, 15 ], [ AiAuditEvent, used.id, 15 ], [ AiAuditEvent, refused.id, 15 ] ]
     expired.each { |model, id, days| model.where(id: id).update_all(created_at: days.days.ago) }
-    file = AiMaterials::ProviderAnswerFile.path(AiAudioTranscriptionRequest.find(transcription).raw_answer["storage_key"])
     content = ->(key, part = "raw") { get("#{REQUESTS}/#{key}/content/#{part}"); response.parsed_body["data"].values_at("available", "reason") }
 
     assert_no_difference [ -> { AiAuditEvent.count }, -> { AiAudioTranscriptionRequest.count } ] do
       AiMaterials::ContentRetention.new.call
     end
-    refute_path_exists file
-    assert_equal [ [ false, "expired" ] ] * 3, [ content.("t#{transcription}"), content.("p#{used.id}.0"), content.("p#{used.id}.0", "request") ]
+    assert_equal [ [ false, "expired" ] ] * 2, [ content.("p#{used.id}.0"), content.("p#{used.id}.0", "request") ]
     # 採用しなかった応答は30日まで残る。
     assert_equal [ true, nil ], content.("t#{unusable.id}")
     assert_equal "使えない応答", refused.reload.details["provider_response"]
@@ -264,7 +262,28 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     assert_equal %w[incomplete provider_incomplete_transcription], request_row("t#{unusable.id}")["statuses"].values_at("provider_state", "failure_code")
     # 消し終えたものを、もう一度書き換えない。
     counts = AiMaterials::ContentRetention.new(now: 16.days.from_now).call
-    assert_equal 0, counts.values_at(:audit_events, :refused_transcriptions, :answer_files, :retained_responses).sum
+    assert_equal 0, counts.values_at(:audit_events, :refused_transcriptions, :retained_responses).sum
+  end
+
+  test "gzipにした生の応答は、期限の処理を何度行ってもファイルと控えが残り、画面から取得できる" do
+    batch = batch!(create_job!(provider: "gemini_transcribe"), state: "running")
+    body = JSON.generate(status: "completed", steps: [ { text: "受け取ったままの応答" } ])
+    request = AiAudioTranscriptionRequest.find(record_answer!(batch, body))
+    request.update_columns(created_at: 2.years.ago)
+    # 日付のディレクトリも、要求の行を失ったファイルも、掃除の対象にしない。
+    saved = AiMaterials::ProviderAnswerFile.path(request.raw_answer["storage_key"])
+    old = AiMaterials::ProviderAnswerFile.root.join("20200101", "#{SecureRandom.uuid}.json.gz")
+    FileUtils.mkdir_p(old.dirname)
+    FileUtils.cp(saved, old)
+    [ Time.current, 10.years.from_now ].each { |now| AiMaterials::ContentRetention.new(now: now).call }
+
+    assert_path_exists saved
+    assert_path_exists old
+    assert_equal request.raw_answer, AiAudioTranscriptionRequest.find(request.id).raw_answer
+    get "#{REQUESTS}/t#{request.id}/content/raw"
+    assert_equal [ true, body ], response.parsed_body["data"].values_at("available", "content")
+    get "#{REQUESTS}/t#{request.id}/content/raw", params: { download: "1" }
+    assert_equal [ body, "application/json" ], [ response.body.dup.force_encoding("UTF-8"), response.media_type ]
   end
 
   test "使えなかった補正の応答は監査ログの一覧に載せず、リクエストの生の応答として読める" do

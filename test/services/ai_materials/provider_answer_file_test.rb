@@ -35,15 +35,9 @@ class AiMaterialsProviderAnswerFileTest < ActiveSupport::TestCase
     File.write(outside, "x")
     [ "../secret.json.gz", "/etc/passwd", "20261228/../../secret.json.gz" ].each do |key|
       assert_nil FILES.read({ "storage_key" => key })
-      assert_raises(FILES::Invalid) { FILES.delete({ "storage_key" => key }) }
+      assert_raises(FILES::Invalid) { FILES.discard({ "storage_key" => key }) }
     end
     assert_path_exists outside
-  end
-
-  test "日付のディレクトリだけを、期限より前のものに限って消す" do
-    %w[20261201 20261215 keep].each { |name| FileUtils.mkdir_p(FILES.root.join(name)) }
-    assert_equal 1, FILES.sweep(before: Date.new(2026, 12, 15))
-    assert_equal %w[20261215 keep], FILES.root.children.map { it.basename.to_s }.sort
   end
 
   private

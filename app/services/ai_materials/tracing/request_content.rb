@@ -93,7 +93,8 @@ module AiMaterials
         if saved_answer
           return missing("file_missing") unless ProviderAnswerFile.exist?(saved_answer)
 
-          return { available: true, bytes: saved_answer["bytes"], expires_at: expires_at(@row["verdict"]) }
+          # ファイルは消さないので、期限は無い。
+          return { available: true, bytes: saved_answer["bytes"] }
         end
         return raw unless raw_body
 
@@ -114,7 +115,7 @@ module AiMaterials
       end
 
       def raw_expired_at
-        return record.raw_answer&.fetch("expired_at", nil) || record.unusable&.fetch("body_expired_at", nil) if record
+        return record.unusable&.fetch("body_expired_at", nil) if record
 
         post&.fetch("response_expired_at", nil) || refusal_event&.details&.fetch("provider_response_expired_at", nil) ||
           retained&.fetch("provider_response_expired_at", nil)
