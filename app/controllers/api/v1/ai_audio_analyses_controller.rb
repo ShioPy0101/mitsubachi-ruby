@@ -1,7 +1,10 @@
 class Api::V1::AiAudioAnalysesController < ApplicationController
+  include AiAudioHistoryAccess
+
   before_action :authenticate_user!
   before_action :set_current_organization
-  before_action :load_job
+  before_action :load_readable_job, only: :index
+  before_action :load_own_job, only: :create
 
   rescue_from AiMaterials::SegmentAnalyses::Rejected, with: ->(error) {
     render_api_error(:analysis_rejected, error.message, status: :unprocessable_content)
@@ -13,7 +16,7 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
   def index
     response.headers["Cache-Control"] = "private, no-store"
     options = AiMaterials::AnalysisAccess::OPERATIONS.index_with do |operation|
-      AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
+      operable?(@job) && AiMaterials::AnalysisAccess.allowed?(current_membership, operation) && AiMaterials::ProcessingOptions.permits?(@job, operation)
     end
     records = available_segments.order(:position).includes(:drive_item, :ai_audio_analysis)
     final_texts = AiMaterials::CollectionReview.final_texts(@job.id)
@@ -51,10 +54,18 @@ class Api::V1::AiAudioAnalysesController < ApplicationController
 
   private
 
-  def load_job
-    policy = AiMaterials::AccessPolicy.new(user: current_user, organization: current_organization)
-    unless current_membership && policy.enabled?
+  def load_readable_job
+    unless ai_access.viewable?
       return render_api_error(:forbidden, "この音声素材を閲覧できません", status: :forbidden)
+    end
+
+    @job = readable_jobs.where(state: "completed").find(params[:ai_audio_job_id])
+  end
+
+  # 解析の保存と予約は、始めた本人の有効な所属に限る。閲覧できるだけのジョブは対象にしない。
+  def load_own_job
+    unless current_membership && ai_access.enabled?
+      return render_api_error(:forbidden, "この音声解析を実行できません", status: :forbidden)
     end
 
     @job = AiAudioJob.where(organization: current_organization, organization_membership: current_membership,

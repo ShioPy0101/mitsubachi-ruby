@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_080000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -79,6 +79,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_080000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.float "gain_db", default: 0.0, null: false
+    t.string "authorized_ip_address"
+    t.text "authorized_user_agent"
+    t.string "authorized_request_id"
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_export_requests_on_ai_audio_job_id"
     t.index [ "expires_at" ], name: "index_ai_audio_export_requests_on_expires_at"
     t.index [ "token_digest" ], name: "index_ai_audio_export_requests_on_token_digest", unique: true

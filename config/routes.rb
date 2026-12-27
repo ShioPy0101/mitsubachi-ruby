@@ -64,7 +64,7 @@ Rails.application.routes.draw do
         resource :upload_policy, only: :show, controller: :organization_upload_policies
         resource :audio_preferences, only: :show, controller: :organization_audio_preferences
         resources :ai_audio_uploads, only: :create
-        resources :ai_audio_submissions, only: %i[index show create], param: :submission_id do
+        resources :ai_audio_submissions, only: %i[index show create] do
           get :materials, on: :member
         end
         resources :ai_audio_jobs, only: %i[index create show] do

@@ -125,7 +125,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     end
     chosen = data.fetch(:materials).last
     token = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: @actor, ids: [ chosen[:id] ], selection: "materials", before_ms: 0, after_ms: 0).fetch(:token)
-    AiMaterials::TranscriptExport.authorize!(query: query, token: token, user: @actor)
+    AiMaterials::TranscriptExport.authorize!(query: query, token: token, user: @actor, origin: export_origin)
     assert_equal [ [ 2_715_000, 2_725_000 ] ], AiMaterials::TranscriptExport.claim!(token).fetch(:ranges)
   end
 
@@ -159,7 +159,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal sentence, page[:materials][1][:sentences].first
     assert_equal [ sentence ], query.selected_sentences(job, [ sentence[:id] ])
     token = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: @actor, ids: [ sentence[:id] ], selection: "sentences", before_ms: 0, after_ms: 0).fetch(:token)
-    AiMaterials::TranscriptExport.authorize!(query: query, token: token, user: @actor)
+    AiMaterials::TranscriptExport.authorize!(query: query, token: token, user: @actor, origin: export_origin)
     assert_equal [ [ 1100, 5650 ] ], AiMaterials::TranscriptExport.claim!(token).fetch(:ranges)
   end
 
@@ -2862,6 +2862,10 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     path.binwrite(content)
     @saved_paths << path
     file
+  end
+
+  def export_origin
+    AiMaterials::TranscriptExport::Origin.new(remote_ip: "127.0.0.1", user_agent: "Rails Test", request_id: "export")
   end
 
   def wav(bytes = 160)
