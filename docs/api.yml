@@ -571,6 +571,20 @@ paths:
               type: object
               properties:
                 invite_code: { type: string, description: "Code of a self-service signup link. Without it, only registered Discord accounts can log in." }
+                referral_route:
+                  type: array
+                  nullable: true
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, source, ts]
+                    properties:
+                      id: { type: string, pattern: "^[A-Za-z0-9_-]{16}$", description: Random id of one copy. Unique within the route. }
+                      source: { type: string, enum: [lp_copy] }
+                      ts: { type: integer, minimum: 1, maximum: 253402300799, description: Unix time in seconds on the clock of the browser. }
+                  description: "Copies of the invitation link made on the landing page, oldest first. Unverified input from the browser: it is only recorded when an organization is created, and never widens or narrows what the signup link allows. Requires invite_code."
       responses:
         "200":
           description: The URL to open.
@@ -581,6 +595,7 @@ paths:
                 required: [authorization_url]
                 properties:
                   authorization_url: { type: string, format: uri }
+        "400": { description: "invalid_referral: referral_route is malformed or sent without invite_code." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
@@ -2923,7 +2938,7 @@ paths:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PerPage"
       responses:
-        "200": { description: "Organizations: id, name, created_at, registrant {id, email (nullable), discord_username, display_name}, and meta." }
+        "200": { description: "Organizations: id, name, created_at, registrant {id, email (nullable), discord_username, display_name}, referral_route (null for direct signups), and meta. referral_route lists {id, source, ts, registrants, registrant_count, descendant_count} from the oldest copy. registrants (up to 5) and registrant_count are the people who registered from the link made by that copy, and descendant_count also includes links copied from it. None of them proves who made a copy, and id and ts are unverified." }
         "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/system_admin/ai_usage_policies:
     get:
