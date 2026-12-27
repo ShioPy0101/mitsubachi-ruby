@@ -79,6 +79,30 @@ class AiCollectionBoardApiTest < ActionDispatch::IntegrationTest
     assert_equal [ held.id, waiting.id ].sort, response.parsed_body.dig("data", "lanes").values.flatten.map { it["audio_job_id"] }.sort
   end
 
+  test "スキップは失敗と別の列に理由とともに返し、件数の上限も失敗と分ける" do
+    @actor.update!(role: :system_admin)
+    sign_in_with_magic_link(@actor)
+    upload = SecureRandom.uuid
+    failed = create_job!(submission_id: upload)
+    review!(failed, "failed", error_code: "review_provider_failed")
+    connection.execute("UPDATE ai_audio_collection_reviews SET updated_at = now() - interval '1 day' WHERE audio_job_id = #{failed.id}")
+    limit = AiMaterials::CollectionReviewBoard::FINISHED_LIMIT
+    skipped = Array.new(limit + 1) { create_job!(submission_id: upload) }
+    # 理由は Go が記録した値をそのまま返す。記録の無い以前の行も、スキップとして返す。
+    skipped.each_with_index { |job, index| review!(job, "skipped", error_code: index.zero? ? nil : "review_no_segments") }
+    connection.execute("UPDATE ai_audio_collection_reviews SET updated_at = now() + interval '1 minute' WHERE audio_job_id = #{skipped.first.id}")
+
+    get PATH, params: { submission_id: upload }
+    assert_response :ok
+    lanes = response.parsed_body.dig("data", "lanes")
+    assert_equal [ failed.id ], lanes.fetch("failed").map { it["audio_job_id"] }
+    cards = lanes.fetch("skipped")
+    assert_equal limit, cards.size
+    assert_equal [ skipped.first.id, "skipped", nil ], cards.first.values_at("audio_job_id", "state", "error_code")
+    assert_equal [ "review_no_segments" ], cards.drop(1).pluck("error_code").uniq
+    assert_empty lanes.except("failed", "skipped").values.flatten
+  end
+
   test "リクエスト単位では送信判断ごとに、まとめたアップロード数と保存結果を返す" do
     @actor.update!(role: :system_admin)
     sign_in_with_magic_link(@actor)
