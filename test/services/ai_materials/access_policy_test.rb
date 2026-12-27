@@ -23,6 +23,28 @@ module AiMaterials
       assert policy(other).enabled?
     end
 
+    test "所属の無いシステム管理者は閲覧だけができ、操作と開始には有効な所属が要る" do
+      other = organizations(:two)
+      other.update!(ai_usage_policy: ai_usage_policies(:browser))
+      rights = -> { current = policy(other.reload); [ current.viewable?, current.views_all_members?, current.enabled?, current.can_start?("drive") ] }
+      assert_equal [ false, false, false, false ], rights.call
+
+      @user.update!(role: :system_admin)
+      assert_equal [ true, true, false, false ], rights.call
+      membership = @user.organization_memberships.create!(organization: other, status: :suspended, role: :organization_admin)
+      assert_equal [ true, true, false, false ], rights.call
+      membership.update!(status: :active)
+      assert_equal [ true, true, true, true ], rights.call
+
+      other.update!(ai_usage_policy: ai_usage_policies(:disabled))
+      assert_equal [ false, false, false, false ], rights.call
+      other.update!(ai_usage_policy: ai_usage_policies(:browser))
+      @user.update!(suspended_at: Time.current)
+      assert_equal [ false, false, false, false ], rights.call
+      @user.update!(suspended_at: nil, role: :member)
+      assert_equal [ true, false, true, true ], rights.call
+    end
+
     test "ポリシーの変更は所属する組織にすぐ反映される" do
       @organization.update!(ai_usage_policy: ai_usage_policies(:disabled))
       assert_not policy(@organization.reload).enabled?
