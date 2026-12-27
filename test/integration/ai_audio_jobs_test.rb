@@ -2033,6 +2033,23 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
   end
 
+  test "Whisperの処理が期限切れになったら返し、送った後に素材が削除されていたら返さない" do
+    kept, deleted = Array.new(2) { reserved_transcription! }
+    deleted.ai_audio_segment.drive_item.update!(deleted_at: Time.current)
+    [ kept, deleted ].each { |analysis| analysis.update!(transcription_state: "running", lease_token: SecureRandom.uuid, lease_expires_at: 1.second.ago) }
+    AiMaterials::AnalysisWorker.new.claim
+    assert_equal %w[analysis_timeout analysis_timeout], [ kept, deleted ].map { |analysis| analysis.reload.error_code }
+    usages = [ kept, deleted ].map { |analysis| analysis.ai_audio_analysis_usages.sole }
+    assert_equal %w[unknown unknown], usages.map(&:state)
+    assert_equal [ usages.last.id ], AiAudioAnalysisUsage.counted.where(id: usages.map(&:id)).ids
+  end
+
+  def reserved_transcription!
+    segment = create_analysis_segment!
+    AiMaterials::SegmentAnalyses.new.enqueue(segment, "transcription")
+    segment.reload.ai_audio_analysis
+  end
+
   test "全体補正の再試行は予約上限を確認し失敗時に全体の状態も戻す" do
     connection = ApplicationRecord.connection
     connection.execute(<<~SQL)
