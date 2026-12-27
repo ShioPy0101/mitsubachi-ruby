@@ -79,6 +79,47 @@ class AiCollectionBoardApiTest < ActionDispatch::IntegrationTest
     assert_equal [ held.id, waiting.id ].sort, response.parsed_body.dig("data", "lanes").values.flatten.map { it["audio_job_id"] }.sort
   end
 
+  test "素材が0件のスキップは失敗と別の列に、記録された理由とともに返す" do
+    @actor.update!(role: :system_admin)
+    sign_in_with_magic_link(@actor)
+    upload = SecureRandom.uuid
+    skipped = create_job!(submission_id: upload, segments: false)
+    unexplained = create_job!(submission_id: upload, segments: false)
+    failed = create_job!(submission_id: upload)
+    stage_skipped = create_job!(submission_id: upload)
+    review!(skipped, "skipped", error_code: "review_no_segments")
+    # Go の migration が理由を補う前の既存の行。理由は推測せず、失敗にもしない。
+    review!(unexplained, "skipped")
+    review!(failed, "failed", error_code: "review_prerequisite_failed")
+    # 駅名補正だけのスキップは、全体補正としては完了している。
+    review!(stage_skipped, "succeeded", stage_progress: { text: { complete: true }, stations: { skipped: "no_station_names" } })
+
+    get PATH, params: { submission_id: upload }
+    assert_response :ok
+    lanes = response.parsed_body.dig("data", "lanes")
+    assert_equal({ skipped.id => "review_no_segments", unexplained.id => nil },
+      lanes.fetch("skipped").to_h { [ it["audio_job_id"], it["error_code"] ] })
+    assert_equal [ [ "skipped", 0 ] ], lanes.fetch("skipped").map { it.values_at("state", "segment_count") }.uniq
+    assert_equal [ failed.id ], lanes.fetch("failed").map { it["audio_job_id"] }
+    assert_equal [ stage_skipped.id ], lanes.fetch("succeeded").map { it["audio_job_id"] }
+  end
+
+  test "新しいスキップが上限まであっても、失敗は履歴から押し出されない" do
+    @actor.update!(role: :system_admin)
+    sign_in_with_magic_link(@actor)
+    upload = SecureRandom.uuid
+    limit = AiMaterials::CollectionReviewBoard::FINISHED_LIMIT
+    failed = create_job!(submission_id: upload)
+    review!(failed, "failed", error_code: "review_timeout")
+    connection.execute("UPDATE ai_audio_collection_reviews SET updated_at = now() - interval '1 day' WHERE audio_job_id = #{failed.id}")
+    (limit + 1).times { review!(create_job!(submission_id: upload, segments: false), "skipped", error_code: "review_no_segments") }
+
+    get PATH, params: { submission_id: upload }
+    lanes = response.parsed_body.dig("data", "lanes")
+    assert_equal [ failed.id ], lanes.fetch("failed").map { it["audio_job_id"] }
+    assert_equal limit, lanes.fetch("skipped").size
+  end
+
   test "リクエスト単位では送信判断ごとに、まとめたアップロード数と保存結果を返す" do
     @actor.update!(role: :system_admin)
     sign_in_with_magic_link(@actor)
@@ -154,7 +195,7 @@ class AiCollectionBoardApiTest < ActionDispatch::IntegrationTest
     ApplicationRecord.connection
   end
 
-  def create_job!(submission_id:, transcript: "")
+  def create_job!(submission_id:, transcript: "", segments: true)
     source = @organization.drive_items.create!(name: SecureRandom.hex(8), owner_user: @actor, item_type: :file,
       extension: "wav", storage_key: "#{SecureRandom.uuid}.wav", content_type: "audio/wav")
     folder = @organization.drive_items.create!(name: SecureRandom.hex(4), owner_user: @actor, item_type: :directory)
@@ -162,15 +203,18 @@ class AiCollectionBoardApiTest < ActionDispatch::IntegrationTest
       parent: folder, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", content_type: "audio/mpeg", file_hash: "b" * 64)
     job = AiAudioJob.create!(organization: @organization, organization_membership: @membership,
       source: source, output_folder: folder, submission_id: submission_id, state: "completed")
+    return job unless segments
+
     segment = job.ai_audio_segments.create!(drive_item: item, position: 1, start_ms: 0, end_ms: 1000)
     segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
       source_sha256: item.file_hash, transcription: transcript)
     job
   end
 
-  def review!(job, state, next_attempt_at: nil, error_code: nil)
-    connection.exec_insert(<<~SQL, "test", [ job.id, state, next_attempt_at, error_code ])
-      INSERT INTO ai_audio_collection_reviews (audio_job_id, state, next_attempt_at, error_code) VALUES ($1, $2, $3, $4)
+  def review!(job, state, next_attempt_at: nil, error_code: nil, stage_progress: nil)
+    connection.exec_insert(<<~SQL, "test", [ job.id, state, next_attempt_at, error_code, stage_progress&.to_json ])
+      INSERT INTO ai_audio_collection_reviews (audio_job_id, state, next_attempt_at, error_code, stage_progress)
+      VALUES ($1, $2, $3, $4, $5::jsonb)
     SQL
   end
 

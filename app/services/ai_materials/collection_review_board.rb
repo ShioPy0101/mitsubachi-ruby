@@ -3,7 +3,7 @@ module AiMaterials
   # 状態はすべて既存のもの（Go の全体補正キュー・監査ログ・利用枠の報告）から
   # 組み立て、画面専用の状態は持たない。素材の内容（文字起こし・要約）は返さない。
   class CollectionReviewBoard
-    # 完了・失敗の列に出す件数の上限。
+    # 完了・失敗・スキップの列に、それぞれ出す件数の上限。
     FINISHED_LIMIT = 30
     # 進行中の列に出す件数の上限。
     ACTIVE_LIMIT = 200
@@ -12,7 +12,7 @@ module AiMaterials
     REQUEST_LIMIT = 50
     # Gateway と同じ推定（3 バイトで 1 トークン）。
     BYTES_PER_TOKEN = 3
-    LANES = %w[queued quota_wait retry_wait processing applying succeeded failed].freeze
+    LANES = %w[queued quota_wait retry_wait processing applying succeeded failed skipped].freeze
     REASONS = %w[capacity window alone].freeze
     # 駅名の意思決定の保存。録音ごとの別のリクエストで、枠も文章生成モデルと別なので、
     # まとめて送った文章生成のトークンとリクエスト数には足さない。
@@ -86,14 +86,15 @@ module AiMaterials
     SQL
     private_constant :BOARD_ROWS
 
-    # 進行中は待ちの長い順、完了・失敗は新しい順。
+    # 進行中は待ちの長い順、完了・失敗・スキップは新しい順。
     def active_rows
       select_rows(%w[waiting running applying], finished: false, limit: ACTIVE_LIMIT)
     end
 
+    # 結果ごとに読む。上限を分け合うと、素材のない録音のスキップが続いたときに
+    # 調べるべき失敗が履歴から押し出される。
     def finished_rows
-      select_rows(%w[succeeded], finished: true, limit: FINISHED_LIMIT) +
-        select_rows(%w[failed skipped], finished: true, limit: FINISHED_LIMIT)
+      %w[succeeded failed skipped].flat_map { select_rows([ it ], finished: true, limit: FINISHED_LIMIT) }
     end
 
     def select_rows(states, finished:, limit:)
@@ -113,6 +114,9 @@ module AiMaterials
       when "running" then "processing"
       when "applying" then "applying"
       when "succeeded" then "succeeded"
+      # 補正する素材がなく行わなかったもの。理由は Go が error_code に記録する。
+      # 工程だけのスキップ（駅名補正など。stage_progress に残る）では、この状態にならない。
+      when "skipped" then "skipped"
       else "failed"
       end
     end
