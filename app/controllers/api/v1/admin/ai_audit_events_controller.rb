@@ -1,4 +1,6 @@
 class Api::V1::Admin::AiAuditEventsController < Api::V1::Admin::BaseController
+  include AiTraceAudit
+
   def index
     response.headers["Cache-Control"] = "private, no-store"
     events = AiAuditEvent.all
@@ -11,6 +13,12 @@ class Api::V1::Admin::AiAuditEventsController < Api::V1::Admin::BaseController
 
   def show
     response.headers["Cache-Control"] = "private, no-store"
-    render json: { data: AiAuditEvent.find(params[:id]).provider_posts }
+    event = AiAuditEvent.find(params[:id])
+    posts = event.provider_posts
+    # 送信本文には文字起こしが入る。AIリクエスト履歴の本文と同じく、見た記録を残せるときだけ返す。
+    return if posts.any? && !record_content_access!("ai_request.content_viewed", organization_id: event.organization_id,
+      metadata: { ai_audit_event_id: event.id, part: "request" })
+
+    render json: { data: posts }
   end
 end

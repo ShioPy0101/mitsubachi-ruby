@@ -192,6 +192,13 @@ Rails.application.routes.draw do
         resource :ai_provider_quota, only: :show, controller: :ai_provider_quota
         resource :ai_collection_board, only: :show, controller: :ai_collection_board
         post "ai_collection_board/jobs/:audio_job_id/cancel_quota_wait", to: "ai_collection_board#cancel_quota_wait"
+        resources :ai_processing_jobs, only: %i[index show] do
+          get :transcripts, on: :member
+        end
+        # ID は呼び出しの種類と番号（t54、p120.0 など）なので、「.」を拡張子の区切りとして扱わない。
+        resources :ai_requests, only: %i[index show], constraints: { id: /[^\/]+/ }, format: false do
+          get "content/:part", on: :member, action: :content, as: :content
+        end
       end
 
       post "auth/create", to: "email_authentications#create"

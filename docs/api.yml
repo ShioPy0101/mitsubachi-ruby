@@ -3693,6 +3693,128 @@ paths:
           description: Audio exceeds the upload size limit.
         "415":
           description: Unsupported audio file.
+  /api/v1/system_admin/ai_collection_board:
+    get:
+      operationId: readAiCollectionBoard
+      summary: Read the collection reviews in progress and the provider quota, as a system administrator.
+      responses:
+        "200": { description: Lanes or requests with the reported quota. No transcript content. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/system_admin/ai_collection_board/jobs/{audio_job_id}/cancel_quota_wait:
+    parameters:
+      - { name: audio_job_id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    post:
+      operationId: cancelAiCollectionQuotaWait
+      summary: Cancel the quota waits of an audio job as a system administrator.
+      responses:
+        "202": { description: The cancelled stages. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: The audio job was not found. }
+        "409": { description: Nothing of the job waits for a quota. }
+  /api/v1/system_admin/ai_processing_jobs:
+    get:
+      operationId: listAiProcessingJobs
+      summary: Search audio jobs across organizations as a system administrator.
+      description: Filtering and pagination run on the server. A malformed filter is refused, never ignored. No transcript content.
+      parameters:
+        - { name: request_id, in: query, schema: { type: string }, description: "A provider request, as t54 or 54." }
+        - { name: processing_mode, in: query, schema: { type: string, enum: [drive, batch] } }
+        - { name: outcome, in: query, schema: { type: string, enum: [active, preparing, processing, interrupted, completed, failed] } }
+        - { name: sort, in: query, schema: { type: string, enum: [started, oldest] } }
+        - { name: audio_job_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: batch_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: submission_id, in: query, schema: { type: string, format: uuid } }
+        - { name: gateway_request_id, in: query, schema: { type: string, format: uuid } }
+        - { name: organization_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: source_name, in: query, schema: { type: string }, description: "Partial match on the source file name." }
+        - { name: model, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time }, description: "Exclusive." }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        "200": { description: "Jobs with source, organization, user, outcome, times and meta (current_page, per_page, total_count, total_pages)." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: A filter is malformed. }
+  /api/v1/system_admin/ai_processing_jobs/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      operationId: readAiProcessingJob
+      summary: Read what was requested, configured and done for one audio job.
+      description: >-
+        conditions separates the user's request, the settings fixed at the start and the models used; what was not stored
+        stays null. stages use succeeded, failed, running, waiting, cancelled, not_applicable, blocked and unrecorded.
+      responses:
+        "200": { description: "Job, conditions, stages, audio lengths, materials, batches, events and provider requests. No transcript content." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: The audio job was not found. }
+  /api/v1/system_admin/ai_processing_jobs/{id}/transcripts:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      operationId: readAiProcessingJobTranscripts
+      summary: Compare the transcript of each material at every stage. The access is recorded in operation_logs.
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: "Per material: assigned, text_model, corrected, changes and delivered; and the words assigned to no material." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: The audio job was not found. }
+        "503": { description: "The access could not be recorded, so nothing is returned." }
+  /api/v1/system_admin/ai_requests:
+    get:
+      operationId: listAiRequests
+      summary: Search the calls made to external AI providers, one row for each HTTP call.
+      description: >-
+        A request shared by several recordings is one row. Requests the Gateway refused before sending are not calls and are
+        not listed. The provider's HTTP status, the state in its answer, the Gateway's HTTP status and verdict, and whether
+        Mitsubachi kept the result are separate; what was not recorded is null.
+      parameters:
+        - { name: request_id, in: query, schema: { type: string }, description: "t54, p120.0, e7 or c9.1. A bare number is a transcription request." }
+        - { name: operation, in: query, schema: { type: string, enum: [transcription, summary, collection_review] } }
+        - { name: stage, in: query, schema: { type: string, enum: [text, station_names] } }
+        - { name: verdict, in: query, schema: { type: string, enum: [answered, unusable, provider_error, no_answer] } }
+        - { name: audio_job_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: batch_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: submission_id, in: query, schema: { type: string, format: uuid } }
+        - { name: gateway_request_id, in: query, schema: { type: string, format: uuid } }
+        - { name: organization_id, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: source_name, in: query, schema: { type: string }, description: "Partial match on the source file name." }
+        - { name: model, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time }, description: "Exclusive." }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        "200": { description: Calls and meta. Never the request body or the answer. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: A filter is malformed. }
+  /api/v1/system_admin/ai_requests/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: readAiRequest
+      summary: Read one call, the recordings it carried, and which of its contents are stored.
+      responses:
+        "200": { description: "Statuses, validation, audio layout, attempts, and content availability with the reason when something is not stored." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: The call was not found. }
+  /api/v1/system_admin/ai_requests/{id}/content/{part}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: part, in: path, required: true, schema: { type: string, enum: [request, raw, parsed, text] } }
+    get:
+      operationId: readAiRequestContent
+      summary: Read one stored content of a call. The access is recorded in operation_logs.
+      description: raw is the provider's answer as received. When it is not stored, the reason is returned instead of a parsed form.
+      parameters:
+        - { name: download, in: query, schema: { type: string, enum: ["1"] }, description: "Return the content as an attachment." }
+      responses:
+        "200": { description: "available with content, format, bytes and characters, or available: false with a reason." }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: The call or the part was not found. }
+        "503": { description: "The access could not be recorded, so nothing is returned." }
   /api/v1/system_admin/ai_audit_events:
     get:
       operationId: listSystemAiAuditEvents
