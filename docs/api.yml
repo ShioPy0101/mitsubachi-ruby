@@ -3744,7 +3744,8 @@ paths:
       summary: Read what was requested, configured and done for one audio job.
       description: >-
         conditions separates the user's request, the settings fixed at the start and the models used; what was not stored
-        stays null. stages use succeeded, failed, running, waiting, cancelled, not_applicable, blocked and unrecorded.
+        stays null. stages use succeeded, failed, running, waiting, cancelled, not_applicable, blocked and unrecorded, and
+        partial or no_result when a stage ended but only some, or none, of its targets have a result.
       responses:
         "200": { description: "Job, conditions, stages, audio lengths, materials, batches, events and provider requests. No transcript content." }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -3769,12 +3770,13 @@ paths:
       description: >-
         A request shared by several recordings is one row. Requests the Gateway refused before sending are not calls and are
         not listed. The provider's HTTP status, the state in its answer, the Gateway's HTTP status and verdict, and whether
-        Mitsubachi kept the result are separate; what was not recorded is null.
+        Mitsubachi kept the result are separate; what was not recorded is null. When one Gateway request made several calls
+        (gateway_call), each row has only its own outcome.
       parameters:
         - { name: request_id, in: query, schema: { type: string }, description: "t54, p120.0, e7 or c9.1. A bare number is a transcription request." }
         - { name: operation, in: query, schema: { type: string, enum: [transcription, summary, collection_review] } }
         - { name: stage, in: query, schema: { type: string, enum: [text, station_names] } }
-        - { name: verdict, in: query, schema: { type: string, enum: [answered, unusable, provider_error, no_answer] } }
+        - { name: verdict, in: query, schema: { type: string, enum: [answered, unusable, provider_error, no_answer, undetermined] } }
         - { name: audio_job_id, in: query, schema: { type: integer, minimum: 1 } }
         - { name: batch_id, in: query, schema: { type: integer, minimum: 1 } }
         - { name: submission_id, in: query, schema: { type: string, format: uuid } }
@@ -3811,7 +3813,7 @@ paths:
       parameters:
         - { name: download, in: query, schema: { type: string, enum: ["1"] }, description: "Return the content as an attachment." }
       responses:
-        "200": { description: "available with content, format, bytes and characters, or available: false with a reason." }
+        "200": { description: "available with content, format, bytes and characters, or available: false with a reason. Stored bodies are erased 14 days (30 when the answer was refused) after the call: reason is then expired." }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: The call or the part was not found. }
         "503": { description: "The access could not be recorded, so nothing is returned." }
