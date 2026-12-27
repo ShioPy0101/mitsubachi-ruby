@@ -2053,13 +2053,6 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     review = AiMaterials::CollectionReview.new
     snapshot = review.input(job.id, token)
     assert_equal "新徳です。", snapshot.fetch(:items).sole.fetch(:raw)
-    # 文字起こしの欠けた素材だけに印を付ける。欠けの無い素材の入力は変わらない。
-    assert_not snapshot.fetch(:items).sole.key?(:transcript_missing)
-    lacking = job.ai_audio_transcription_batches.create!(position: 1, state: "completed", duration_ms: segment.end_ms - segment.start_ms, available_at: Time.current,
-      segment_ids: [ segment.id ], results: { recovery: { status: "partial", reasons: [ "repetition" ], missing: [ [ segment.start_ms, segment.end_ms ] ], gaps: [] } },
-      parts: [ { "start_ms" => 0, "end_ms" => segment.end_ms - segment.start_ms, "source_start_ms" => segment.start_ms, "source_end_ms" => segment.end_ms } ])
-    assert_equal true, review.input(job.id, token).fetch(:items).sole.fetch(:transcript_missing)
-    lacking.destroy!
     # 文章生成が終わり、駅名の意思決定を待っている間の途中結果は、段階の状態にだけ使う。
     names = -> { [ job.output_folder.reload.name, segment.drive_item.reload.filename, analysis.reload.summary, analysis.text_model_transcription ] }
     before = names.call
@@ -2119,6 +2112,22 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal %w[succeeded succeeded], analyses.map { |analysis| analysis.reload.summary_state }
     assert_equal %w[consumed unknown], analyses.map { |analysis| analysis.ai_audio_analysis_usages.sole.state }
     assert_equal 1, AiAudioAnalysisUsage.period_totals(@organization.id, "summary", :request_count, { daily: 1.day.ago }).fetch(:daily)
+  end
+
+  test "文字起こしの欠けた素材だけに印を付けて全体補正へ渡し、ほかの素材の入力は変えない" do
+    job, _analyses, token = create_applying_review!
+    ApplicationRecord.connection.execute("UPDATE ai_audio_collection_reviews SET state = 'running'")
+    review = AiMaterials::CollectionReview.new
+    before = review.input(job.id, token).fetch(:items)
+    assert(before.none? { |item| item.key?(:transcript_missing) })
+
+    first, second = job.ai_audio_segments.order(:position).to_a
+    job.ai_audio_transcription_batches.create!(position: 1, state: "completed", duration_ms: 1000, available_at: Time.current, segment_ids: [ second.id ],
+      parts: [ { "start_ms" => 0, "end_ms" => 1000, "source_start_ms" => second.start_ms, "source_end_ms" => second.end_ms } ],
+      results: { recovery: { status: "partial", reasons: [ "repetition" ], missing: [ [ second.start_ms, second.end_ms ] ], gaps: [] } })
+    after = review.input(job.id, token).fetch(:items)
+    assert_equal [ first.id, second.id ], after.pluck(:id)
+    assert_equal [ before.first, before.last.merge(transcript_missing: true) ], after
   end
 
   test "全体補正の反映前に利用者が削除した素材だけは、失敗しても利用枠を返さない" do
