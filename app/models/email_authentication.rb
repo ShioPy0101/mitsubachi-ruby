@@ -1,11 +1,13 @@
 class EmailAuthentication < ApplicationRecord
-  PURPOSES = %w[registration login].freeze
+  PURPOSES = %w[registration login discord_link].freeze
   DELIVERY_TOKEN_CIPHER = "aes-256-gcm"
   DELIVERY_TOKEN_SALT = "mitsubachi email authentication delivery token"
 
   # 登録の入口。個別の招待か、セルフサービス型招待リンクのどちらか（ログインではどちらも無い）。
   belongs_to :organization_invite, optional: true
   belongs_to :organization_signup_link, optional: true
+  # Discord アカウントの連携を申請した利用者。登録とログインでは nil。
+  belongs_to :user, optional: true
 
   validates :email, :token, :expires_at, :purpose, presence: true
   validates :token, uniqueness: true
@@ -17,6 +19,10 @@ class EmailAuthentication < ApplicationRecord
 
   def login?
     purpose == "login"
+  end
+
+  def discord_link?
+    purpose == "discord_link"
   end
 
   def delivery_token=(raw_token)

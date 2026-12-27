@@ -4,7 +4,8 @@ module Auth
   # Discord のユーザー ID が登録済みならログインし、招待リンクにもテナントにも触れない。未登録なら、セルフサービス型招待リンクから
   # 始めた場合だけ、テナントを1つ作って登録する。受付の判定・回数・テナントの作成は OrganizationSignupLinks::Provisioning に任せる。
   #
-  # 連携では、始めた利用者をサーバー側に保存し、確定する時点でも同じ利用者がログインしていることを求める（DiscordAccountLinking）。
+  # 連携は、登録済みのメールアドレスで本人確認を済ませた利用者だけが始められる（DiscordLinkVerification）。始めた利用者を
+  # サーバー側に保存し、確定する時点でも同じ利用者がログインしていることを求める（DiscordAccountLinking）。
   #
   # 同じメールアドレスや表示名を手がかりに、既存の利用者と結び付けることはしない。本人だと確かめられないため。
   class DiscordAuthentication
@@ -23,16 +24,25 @@ module Auth
     # request_token は始めたブラウザの Cookie にだけ置く。別のブラウザで得た認可コードを使わせて、他人のアカウントで
     # ログインさせる攻撃を防ぐ。
     #
-    # @param link_to [User, nil] 連携するログイン中の利用者。登録とログインでは nil
     # @return [Array(String, String)] 認可画面の URL と request_token
-    # @raise [Failure] 招待リンクが受け付けられないか、すでに連携している
-    def start(invite_code: nil, link_to: nil)
-      DiscordAccountLinking.ensure_linkable!(link_to) if link_to
-      link = signup_link!(invite_code) if invite_code.present?
-      state = SecureRandom.urlsafe_base64(32)
-      code_verifier = SecureRandom.urlsafe_base64(64)
-      request_token = DiscordAuthenticationRequest.issue!(state: state, code_verifier: code_verifier, organization_signup_link: link, user: link_to)
-      [ @client.authorization_url(state: state, code_verifier: code_verifier, redirect_uri: redirect_uri), request_token ]
+    # @raise [Failure] 招待リンクが受け付けられない
+    def start(invite_code: nil)
+      issue_request(organization_signup_link: (signup_link!(invite_code) if invite_code.present?))
+    end
+
+    # ログイン中の利用者への連携を始める。メールのリンクはここで使用済みになる。
+    #
+    # @param user [User] ログイン中の利用者
+    # @param email_token [String] DiscordLinkVerification.issue! で作った値
+    # @return [Array(String, String)] 認可画面の URL と request_token
+    # @raise [Failure] すでに連携しているか、メールのリンクが無効
+    def start_linking(user:, email_token:)
+      DiscordAccountLinking.ensure_linkable!(user)
+      # 途中の状態を保存できなければ、リンクも使用済みにしない。
+      DiscordAuthenticationRequest.transaction do
+        DiscordLinkVerification.consume!(user, email_token)
+        issue_request(user: user)
+      end
     end
 
     # @param request_token [String, nil] start で作った値。成否に関わらず一度しか使えない
@@ -54,6 +64,13 @@ module Auth
     end
 
     private
+
+    def issue_request(**attributes)
+      state = SecureRandom.urlsafe_base64(32)
+      code_verifier = SecureRandom.urlsafe_base64(64)
+      request_token = DiscordAuthenticationRequest.issue!(state: state, code_verifier: code_verifier, **attributes)
+      [ @client.authorization_url(state: state, code_verifier: code_verifier, redirect_uri: redirect_uri), request_token ]
+    end
 
     def link_account(user, profile)
       DiscordAccountLinking.link!(user, profile)

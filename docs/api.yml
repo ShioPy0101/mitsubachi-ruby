@@ -311,7 +311,17 @@ paths:
       tags: [Session]
       summary: Start linking a Discord account to the authenticated user and return the authorization URL.
       description: >-
-        Requires a login within the last 10 minutes. The flow is completed by POST /api/v1/auth/discord/callback, and only while the same user is logged in.
+        Requires the token mailed by POST /api/v1/me/discord_account/verification to the same user, and consumes it. An invalid, expired
+        or used token returns 410 with discord_link_invalid. The flow is completed by POST /api/v1/auth/discord/callback, and only while the same user is logged in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
       responses:
         "200":
           description: The URL to open.
@@ -323,8 +333,8 @@ paths:
                 properties:
                   authorization_url: { type: string, format: uri }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
     delete:
@@ -340,6 +350,50 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+  /api/v1/me/discord_account/verification:
+    post:
+      operationId: requestDiscordAccountLinkVerification
+      tags: [Session]
+      summary: Mail a link for linking a Discord account to the registered address of the authenticated user.
+      description: >-
+        The address cannot be specified. The link works once, for 15 minutes, and only for linking; a new request invalidates the previous link.
+        Returns 409 with discord_account_already_linked, and 422 with email_delivery_failed when the mail could not be sent.
+      responses:
+        "200":
+          $ref: "#/components/responses/Message"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/me/discord_account/verification/check:
+    post:
+      operationId: checkDiscordAccountLinkVerification
+      tags: [Session]
+      summary: Check a mailed link without consuming it and return the address of the account to link to.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200":
+          description: The link is valid for the authenticated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [email]
+                properties:
+                  email: { type: string, format: email }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/me/email_change/verify:
     post:
       operationId: postApiV1MeEmailChangeVerify

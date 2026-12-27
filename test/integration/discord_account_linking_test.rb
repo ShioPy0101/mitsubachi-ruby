@@ -34,11 +34,9 @@ class DiscordAccountLinkingTest < ActionDispatch::IntegrationTest
     assert_response :ok
   end
 
-  test "ログインしていないか、ログインから10分を過ぎていれば、連携も解除も断る" do
+  test "ログインしていなければ連携も解除も断り、解除はログインから10分を過ぎていても断る" do
     DiscordAccount.create!(user: @user, discord_user_id: "42", username: "maru", display_name: "丸山")
     travel 11.minutes do
-      post LINK_PATH, as: :json
-      assert_failure :forbidden, "reauthentication_required"
       delete LINK_PATH, as: :json
       assert_failure :forbidden, "reauthentication_required"
       sign_in_with_magic_link(@user)
@@ -54,14 +52,14 @@ class DiscordAccountLinkingTest < ActionDispatch::IntegrationTest
 
   test "始めた利用者と違う利用者か、ログアウトした後では確定できない" do
     # 途中の状態の ID が漏れて、別の利用者のセッションで使われた場合。サーバーが覚えている利用者と比べ、Discord と通信する前に断る。
-    state = start!(path: LINK_PATH)
+    state = start_linking!
     client = Class.new { def fetch_profile(**) = raise("Discord と通信しようとしました") }.new
     error = assert_raises(Auth::Failure) do
       Auth::DiscordAuthentication.new(client: client).complete(request_token: session[:discord_authentication], state: state, code: "code", current_user: users(:two))
     end
     assert_equal :discord_authorization_failed, error.code
 
-    state = start!(path: LINK_PATH)
+    state = start_linking!
     delete "/api/v1/logout"
     callback!(state)
     assert_failure :unauthorized, "discord_authorization_failed"
@@ -87,7 +85,7 @@ class DiscordAccountLinkingTest < ActionDispatch::IntegrationTest
   end
 
   test "連携済みの利用者は、解除するまで別の Discord アカウントを連携できない" do
-    state = start!(path: LINK_PATH)
+    state = start_linking!
     DiscordAccount.create!(user: @user, discord_user_id: "1", username: "old", display_name: "前のアカウント")
     callback!(state)
     assert_failure :conflict, "discord_account_already_linked"
@@ -157,7 +155,11 @@ class DiscordAccountLinkingTest < ActionDispatch::IntegrationTest
   private
 
   def link!
-    authenticate!(path: LINK_PATH)
+    callback!(start_linking!)
+  end
+
+  def start_linking!
+    start!(path: LINK_PATH, token: Auth::DiscordLinkVerification.issue!(@user).last)
   end
 
   def register_with_discord!

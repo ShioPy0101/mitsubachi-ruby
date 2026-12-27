@@ -48,4 +48,14 @@ class EmailAuthenticationTest < ActiveSupport::TestCase
     assert_not_equal raw_token, authentication.delivery_token_ciphertext
     assert_equal Digest::SHA256.hexdigest(raw_token), authentication.token
   end
+
+  test "連携用のリンクには利用者が必要で、ログイン用のリンクには利用者を付けられない" do
+    [ { purpose: "discord_link" }, { purpose: "login", user: users(:one) } ].each do |attributes|
+      assert_raises(ActiveRecord::StatementInvalid) do
+        EmailAuthentication.transaction(requires_new: true) do
+          EmailAuthentication.create!(email: "link@example.com", token: "link", expires_at: 1.hour.from_now, **attributes)
+        end
+      end
+    end
+  end
 end

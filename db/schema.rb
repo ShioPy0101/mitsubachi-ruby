@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -491,10 +491,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_090000) do
     t.string "token"
     t.datetime "updated_at", null: false
     t.datetime "used_at"
+    t.bigint "user_id"
     t.index [ "organization_invite_id" ], name: "index_email_authentications_on_organization_invite_id"
     t.index [ "organization_signup_link_id" ], name: "index_email_authentications_on_organization_signup_link_id"
     t.index [ "purpose" ], name: "index_email_authentications_on_purpose"
     t.index [ "token" ], name: "index_email_authentications_on_token", unique: true
+    t.index [ "user_id" ], name: "index_email_authentications_on_user_id"
+    t.check_constraint "(purpose::text = 'discord_link'::text) = (user_id IS NOT NULL)", name: "email_authentications_discord_link_user"
     t.check_constraint "num_nonnulls(organization_invite_id, organization_signup_link_id) <= 1", name: "email_authentications_single_registration_source"
   end
 
@@ -855,6 +858,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_090000) do
   add_foreign_key "drive_permissions", "users"
   add_foreign_key "email_authentications", "organization_invites"
   add_foreign_key "email_authentications", "organization_signup_links"
+  add_foreign_key "email_authentications", "users", on_delete: :cascade
   add_foreign_key "external_share_items", "drive_items"
   add_foreign_key "external_share_items", "external_shares"
   add_foreign_key "external_shares", "organizations"

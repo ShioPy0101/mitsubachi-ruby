@@ -1,17 +1,18 @@
 # ログイン中の利用者による、Discord アカウントの連携と解除。
 #
-# どちらもログインの手段を変えるので、直前のログインを求める。連携の確定は、ログインと同じ callback
+# どちらもログインの手段を変えるので、盗まれたセッションだけではできないようにする。連携には登録済みのメールアドレスでの
+# 本人確認（DiscordLinkVerificationsController）を、解除には直前のログインを求める。連携の確定は、ログインと同じ callback
 # （DiscordAuthenticationsController）で受け付ける。
 class Api::V1::DiscordAccountsController < ApplicationController
   include DiscordAuthenticationFlow
 
   before_action :authenticate_user!
-  before_action :require_recent_authentication!
+  before_action :require_recent_authentication!, only: :destroy
   before_action :require_configuration!, only: :create
   before_action :rate_limit!
 
   def create
-    url, session[SESSION_KEY] = Auth::DiscordAuthentication.new.start(link_to: current_user)
+    url, session[SESSION_KEY] = Auth::DiscordAuthentication.new.start_linking(user: current_user, email_token: params[:token])
     render json: { authorization_url: url }
   end
 

@@ -21,6 +21,15 @@ class EmailAuthenticationMailer < ApplicationMailer
     )
   end
 
+  def discord_link
+    @link_url = frontend_url("/settings/discord-link", token: authentication_token)
+
+    mail(
+      to: params.fetch(:authentication).email,
+      subject: "Discordアカウントの連携について"
+    )
+  end
+
   private
 
   def assign_authentication_mail_values
@@ -36,9 +45,11 @@ class EmailAuthenticationMailer < ApplicationMailer
   end
 
   def authentication_url(token, purpose)
-    query = Rack::Utils.build_query(token: token, purpose: purpose)
+    frontend_url("/auth/verify", token: token, purpose: purpose)
+  end
 
-    "#{ENV.fetch("FRONTEND_URL")}/auth/verify?#{query}"
+  def frontend_url(path, **query)
+    "#{ENV.fetch("FRONTEND_URL")}#{path}?#{Rack::Utils.build_query(query)}"
   end
 
   def format_mail_time(time)

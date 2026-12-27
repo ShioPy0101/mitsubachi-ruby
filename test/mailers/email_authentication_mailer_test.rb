@@ -13,6 +13,19 @@ class EmailAuthenticationMailerTest < ActionMailer::TestCase
     travel_back
   end
 
+  test "Discord の連携のメールは、登録済みのアドレスへ連携専用のリンクを送る" do
+    authentication, token = Auth::DiscordLinkVerification.issue!(users(:one))
+    mail = EmailAuthenticationMailer.with(authentication: authentication, token: token).discord_link
+
+    assert_equal [ users(:one).email ], mail.to
+    assert_equal "Discordアカウントの連携について", mail.subject
+    url = "https://front.example/settings/discord-link?token=#{token}"
+    [ mail.text_part.decoded, mail.html_part.decoded ].each do |body|
+      [ "以下のリンクから、Discordアカウントの連携に進んでください。", "Discordアカウントの連携へ進む", url,
+        "この操作に心当たりがない場合は、このメールを破棄してください。" ].each { |text| assert_includes body, text }
+    end
+  end
+
   test "registration link mail clearly describes account registration" do
     travel_to Time.zone.local(2026, 7, 19, 22, 30, 0) do
       organization = organizations(:one)
