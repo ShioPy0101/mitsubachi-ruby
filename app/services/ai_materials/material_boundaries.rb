@@ -1,70 +1,29 @@
 module AiMaterials
-  # 無音で切った素材の境界が、1つの発話の途中かどうかを文字起こしから判定する。DB もモデルも使わない。
+  # 無音で切った候補の境界を、結合するか維持するかに分ける（DB を読まず、副作用もない）。
   #
-  # 規則で決まる境界はここで merge / keep に決め、過剰分割の疑いがあって決めきれないものだけを ask にする。
-  # 句読点・時刻はどちらも誤ることがあるので、1つの根拠だけで結合しない。根拠が弱ければ、結合ではなく ask か keep にする。
-  # 話題・駅名・話者が同じことは、結合の根拠に使わない（話者の情報は文字起こしに無い）。
+  # 役割の分担:
+  # - どの境界を尋ねるか（元音声の無音の長さ）は Go が決め、may_continue で渡す。しきい値はここに持たない。
+  # - 前の放送の続きかどうかは、全体補正が continues_previous で答える。本文の語句からは判断しない。
+  # - ここでは、答えを使える境界かを確かめ、素材の長さの上限の中で区間を組む。
   module MaterialBoundaries
-    # 前後の素材。text は素材の文字起こし、transcribed は文字起こしを得たか。
-    Side = Struct.new(:start_ms, :end_ms, :text, :transcribed, keyword_init: true)
-
-    # これより長い間を挟むものは、文の途中とみなさない。鉄道放送の文中の間は長いことがあるので、余裕を取る。
-    MAX_SILENCE_MS = 15_000
-    # 規則だけで結合してよい間の長さ。これより長ければ、文がつながって見えてもモデルに確かめる。
-    RULE_MERGE_SILENCE_MS = 3_000
-    # 結合した素材の最大の長さ。素材の長さの上限として既にある値（Limits::BROWSER_SEGMENT_MS）に合わせる。
+    # 結合した素材の最大の長さ。元から長い候補はそのまま残す。
     MAX_MERGED_MS = Limits::BROWSER_SEGMENT_MS
 
-    CLOSERS = /[\s。．.！？!?、，,…・」』）)”’"']+\z/
-    # 文として言い切っている終わり方。句読点が抜けていても文の終わりとみなす。
-    COMPLETE = /(?:です|ます|でした|ました|ません|ませ|ましょう|でしょう|ください|下さい)(?:か|ね|よ)?\z/
-    # 後ろに続きが要る終わり方。体言や言い切りの後には来ない助詞だけに絞る。
-    DEPENDENT = /[はをにへが]\z/
-    # 続きが要ることも、語の一部のこともある終わり方。
-    LOOSE = /(?:の|と|で|や|も|から|まで|より|て|って|および|及び|ので|けれど|けど|ため|方面)\z/
-    # 助詞の「は」で終わらない挨拶。
-    GREETING = /(?:こんにちは|こんばんは)\z/
-    # 前の文が無いと始まらない語。
-    CONTINUATION = /\A[、，,\s]*(?:です|でした|ます|ました|ません|ください|下さい|ので|けれど|けど|のため|により|による|行き|方面|を|は、|が、|に、|へ、|と、|で、)/
-    # 放送の始まりによくある言葉。前が途切れて見えても、別の放送が始まったのかもしれない。
-    OPENER = /\A(?:まもなく|間もなく|次は|つぎは|お待たせ|お知らせ|ご案内|ご乗車|本日|毎度|ただいま|只今|この電車|この列車|当駅|駆け込み|[0-9０-９一二三四五六七八九十]+番)/
-    JAPANESE = /\A[\p{Han}\p{Hiragana}\p{Katakana}0-9０-９]/
-    NOUN_END = /[\p{Han}\p{Katakana}ー々0-9０-９]\z/
+    Side = Data.define(:start_ms, :end_ms, :text, :transcribed)
 
     module_function
 
-    # @param silence_ms [Integer] 元音声の間（圧縮した音声の間ではない）
-    # @param uncertain_times [Boolean] 境界の付近の語の時刻が信用できず、語が反対側に入っているかもしれない
-    # @param missing [Boolean] 境界の付近の文字起こしが欠けている
-    # @return [Array(String, String)] merge・keep・ask と、その理由
-    def judge(left, right, silence_ms:, uncertain_times: false, missing: false)
-      return keep("transcription_unavailable") unless left.transcribed && right.transcribed
-      return keep("transcript_missing") if missing
-      return keep("no_speech") if left.text.blank? || right.text.blank?
-      return keep("long_silence") if silence_ms > MAX_SILENCE_MS
-      return keep("over_limit") if right.end_ms - left.start_ms > MAX_MERGED_MS
+    # 尋ねない理由。nil なら全体補正に尋ねてよい。
+    def withheld(left, right, may_continue:, missing:)
+      return "not_eligible" unless may_continue
+      return "transcription_unavailable" unless left.transcribed && right.transcribed
+      return "no_speech" if left.text.blank? || right.text.blank?
+      return "transcript_missing" if missing
 
-      stem = left.text.sub(CLOSERS, "")
-      following = right.text.strip
-      ended = TranscriptSentences.sentence_end?(left.text, following)
-      return ask("continuation_head") if following.match?(CONTINUATION)
-      return keep("sentence_complete") if stem.match?(COMPLETE)
-
-      dependent = stem.match?(DEPENDENT) && !stem.match?(GREETING)
-      if ended
-        # 言い切っていないのに句点があるもの。句点が誤りかもしれない。
-        return ask("punctuation_doubtful") if dependent || stem.match?(LOOSE)
-        return ask("noun_end") if stem.match?(NOUN_END) && !left.text.match?(/[！？!?]#{CLOSERS.source}|[！？!?]\z/)
-
-        return keep("sentence_end")
-      end
-      return ask("no_sentence_end") unless dependent
-      return ask("dependent_tail_uncertain") if uncertain_times || silence_ms > RULE_MERGE_SILENCE_MS || following.match?(OPENER) || !following.match?(JAPANESE)
-
-      [ "merge", "dependent_tail" ]
+      "over_limit" if right.end_ms - left.start_ms > MAX_MERGED_MS
     end
 
-    # 結合する境界から、最終的な区間の組を作る。3つ以上に切れた文は1つにまとまる。
+    # 結合する境界から、最終的な区間の組を作る。3つ以上に切れた放送は1つにまとまる。
     # 結合を重ねて長さの上限を超えるところでは結合しない。
     #
     # @param intervals [Array<Array(Integer, Integer)>] 候補の区間（順に並び、重ならない）
@@ -84,9 +43,5 @@ module AiMaterials
       end
       [ groups, refused ]
     end
-
-    def keep(reason) = [ "keep", reason ]
-
-    def ask(reason) = [ "ask", reason ]
   end
 end

@@ -49,7 +49,7 @@ module AiMaterials
         case @job.state
         when "queued" then { status: ended? ? "cancelled" : "waiting", reason: (@job.browser_vad_pending? ? "browser_vad" : "queue"), **times }
         when "running"
-          # 区間の候補はそろっている。素材が確定して揃うのは文字起こしの後なので、まだ終わったとはしない。
+          # 区間の候補はそろっている。素材が確定して揃うのは全体補正の後なので、まだ終わったとはしない。
           return { status: "running", reason: "material_#{@job.material_phase}", counts: { segments: @segment_count }, **times.except(:finished_at) } if @job.materials_pending?
 
           { status: "running", reason: @job.split_stage, **times }
@@ -156,6 +156,8 @@ module AiMaterials
         return { status: "not_applicable", reason: "not_selected" } unless @options["gemini"]
         return { status: "not_applicable", reason: "disabled_by_user" } if @job.keep_names? && @options["folder_mode"] != "ai"
         return before_apply("text_correction") unless @applied
+        # 素材を補正の後に作るジョブでは、題名は決まっていても、付けるファイルがまだ揃っていない。
+        return { status: @job.state == "failed" ? "failed" : "running", reason: @job.state == "failed" ? @job.error_code : "material_finalizing" } if @job.materials_pending?
 
         facts = @applied["facts"]
         finished = { finished_at: iso(@applied.created_at) }

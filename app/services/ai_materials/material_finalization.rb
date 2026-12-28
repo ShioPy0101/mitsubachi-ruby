@@ -1,61 +1,87 @@
 module AiMaterials
-  # 一括文字起こしのジョブの素材を、文字起こしの後に確定して作る。
+  # 一括文字起こしのジョブの素材を、全体補正の後に確定して作る。
   #
-  # 無音だけで素材を確定すると、文の途中の長い間で切れる。そこで分割（WorkerJobs）は区間を候補として受け取るだけにし、
-  # すべての文字起こしが終わってから、次の順に進める。Go は claim から complete までを1つのリースで行う。
-  #   1. claim    … 境界を規則で判定する（MaterialBoundaries）。決めきれない境界があれば、尋ねる内容を Go に渡す
-  #   2. decide   … Go が意思決定モデルに1回だけ尋ねた答えを受け取り、区間を確定する。失敗していれば候補のまま確定する
-  #   3. append / complete … Go が元音声から作った確定後の素材のファイルを登録し、待たせていた要約・全体補正を始める
+  # 無音だけで素材を確定すると、放送の途中の長い間で切れる。そこで分割（WorkerJobs）は区間を候補として受け取るだけにし、
+  # 文字起こしの後、全体補正の要求の中で「直前の素材と同じ一続きの放送か」を一緒に尋ねる。
+  #   1. offer         … 尋ねる境界を選び、全体補正の入力に添える（CollectionReview#snapshot）
+  #   2. settle_reviewed! … 全体補正の答えで候補を結合し、区間を確定する（CollectionReview#apply と同じトランザクション）
+  #   3. claim         … Go が、確定した区間を受け取る。全体補正の答えを待てないジョブは、ここで候補のまま確定する
+  #   4. append / complete … Go が元音声から作った素材のファイルを、補正で決まった名前で登録し、タグを付ける
   #
-  # 文字起こしに送る音声は候補の段階で決まり、ここでは変えない。境界の判断のために文字起こしをやり直すこともない。
-  # 確定した区間は boundary_review に残すので、途中で止まっても同じ区間の続きから作り、モデルに尋ね直さない。
+  # 文字起こしに送る音声は候補の段階で決まり、ここでは変えない。境界の判断のために、文字起こしのやり直しも、モデルへの
+  # 別の要求もしない。確定した区間は boundary_review に残すので、途中で止まっても同じ区間の続きから作る。
   class MaterialFinalization
     include MaterialPublishing
 
     LEASE = WorkerJobs::LEASE
     OPERATION = "material_boundary".freeze
-    # 1録音で尋ねる境界の上限。要求は1録音に1回だけなので、超えた分は維持する。
-    MAX_QUESTIONS = 60
-    # 尋ねるときに渡す、境界の前後の文字数と、さらに外側の文脈の文字数。
-    EDGE_CHARS = 80
-    CONTEXT_CHARS = 60
-    # 境界の両側で、時刻を確かめる語の数。
-    EDGE_WORDS = 2
     # 監査イベントに並べる境界の上限。全件は boundary_review にある。
     AUDIT_BOUNDARIES = 200
-    # 尋ねる順。結合の見込みが高いものから。
-    ASK_ORDER = %w[continuation_head dependent_tail_uncertain punctuation_doubtful no_sentence_end noun_end].freeze
-    POST_DESTINATION = %r{\Ahttps://generativelanguage\.googleapis\.com/v1beta/decisions\z}
-    POST_KEYS = %w[destination sent_at gateway_request_id provider_request_id status body responded_at response response_omitted verdict
-      failure_code validation provider_state provider_state_absent input_tokens output_tokens].freeze
-    CODE = /\A[a-z0-9_]{1,64}\z/
-    UUID = /\A[0-9a-f-]{36}\z/i
+    # 記録に残す、境界の前後の文字数。
+    EDGE_CHARS = 80
+    # 全体補正が動かないまま待つ長さ。理由のある待ちと停滞は Go が見分けて終わらせるので、Go が動いていないときの保険。
+    REVIEW_PATIENCE = 1.hour
 
-    # 素材を文字起こしの後に作るジョブか。一括文字起こし以外は、素材のファイルを文字起こしに使うか、文字起こしをしない。
+    # 素材を全体補正の後に作るジョブか。境界を尋ねるのは全体補正なので、行わないジョブは分割と同時に作る。
     # 途中まで受け取った候補は、設定を変えても同じ形で続ける。MITSUBACHI_AI_BOUNDARY_REVIEW=0 で、分割と同時に作る。
     def self.defers?(job)
       return true if job.material_phase == "candidates"
 
       ENV["MITSUBACHI_AI_BOUNDARY_REVIEW"] != "0" && job.material_phase.nil? && job.batch_transcription? && !job.naming_only? &&
-        job.ai_audio_segments.none?
+        job.two_stage_collection? && job.processing_options["gemini"] == true && CollectionReview.available? && job.ai_audio_segments.none?
     end
 
-    # 文字起こしがすべて終わった（成功・失敗・取り消し）ジョブと、素材を作る途中で失敗して再試行を待つジョブ。
-    # 前者は行に印を付けず、バッチの状態から毎回求める。終わり方が多く、印を付け忘れると素材が作られないため。
+    # 候補のまま全体補正を行える（文字起こしがすべて終わった）ジョブか。
+    def self.reviewable?(job)
+      job.material_phase == "transcribing" && job.state_running? &&
+        !job.ai_audio_transcription_batches.exists?(state: BatchTranscription::UNFINISHED_STATES)
+    end
+
+    # 素材を作れるジョブ。
+    # - 区間が確定したもの（全体補正の反映の直後と、素材を作る途中で失敗して再試行を待つもの）
+    # - 文字起こしが終わり、全体補正の答えを待てないもの。候補のまま確定する。印を付けず、状態から毎回求める。
+    #   終わり方が多く、印を付け忘れると素材が作られないため。
     def self.ready
       unfinished = AiAudioTranscriptionBatch.where("ai_audio_transcription_batches.ai_audio_job_id = ai_audio_jobs.id")
         .where(state: BatchTranscription::UNFINISHED_STATES)
-      AiAudioJob.where(material_phase: "transcribing", state: "running").where(unfinished.arel.exists.not)
-        .or(AiAudioJob.where(material_phase: "finalizing", state: "queued"))
+      transcribed = AiAudioJob.where(material_phase: "transcribing", state: "running").where(unfinished.arel.exists.not)
+      transcribed = transcribed.where("NOT #{review_expected}", patience: REVIEW_PATIENCE.ago) if CollectionReview.available?
+      transcribed.or(AiAudioJob.where(material_phase: "finalizing", state: "queued"))
+        .or(AiAudioJob.where(material_phase: "finalizing", state: "running", lease_token: nil))
     end
 
-    # @return [Hash, nil] 作業の内容。boundaries があれば尋ねてから decide を呼び、無ければ intervals のファイルを作る
+    # 全体補正の答えを待つか。利用枠の回復待ちは長く続くので待たない。文字起こしに失敗した素材があると全体補正は始まらない。
+    def self.review_expected
+      <<~SQL.squish
+        EXISTS (SELECT 1 FROM #{CollectionReview::TABLE} AS review WHERE review.audio_job_id = ai_audio_jobs.id AND (
+          (review.state IN ('running', 'applying') AND review.lease_expires_at > :patience) OR
+          (review.state = 'waiting' AND COALESCE(review.error_code, '') <> 'quota_waiting'
+            AND (review.updated_at > :patience OR EXISTS (SELECT 1 FROM ai_audio_transcription_batches AS moved
+              WHERE moved.ai_audio_job_id = ai_audio_jobs.id AND moved.updated_at > :patience))
+            AND NOT EXISTS (SELECT 1 FROM ai_audio_segments AS candidate
+              LEFT JOIN ai_audio_analyses AS analysis ON analysis.ai_audio_segment_id = candidate.id
+              WHERE candidate.ai_audio_job_id = ai_audio_jobs.id AND analysis.transcription_state IS DISTINCT FROM 'succeeded'))))
+      SQL
+    end
+    private_class_method :review_expected
+
+    # 全体補正に尋ねる境界。まだ区間を確定していないジョブだけが尋ねる。
+    #
+    # @return [Hash{Integer => Integer}] 直前の候補の続きかを尋ねる区間の ID から、間の無音の長さ（ミリ秒）
+    def self.offer(job, segments)
+      return {} unless job.material_phase == "transcribing"
+
+      new.boundaries(job, segments).filter_map { |boundary| [ boundary.fetch("segment_id"), boundary["silence_ms"] ] if boundary["asked"] }.to_h
+    end
+
+    # @return [Hash, nil] 作る区間と、公開済みの数
     def claim
       10.times do
         result = AiAudioJob.transaction do
           job = self.class.ready.order(:id).lock("FOR UPDATE OF ai_audio_jobs SKIP LOCKED").first
           next :empty unless job
-          # 候補を選んでからロックするまでに、文字起こしの再試行が始まっていることがある。
+          # 候補を選んでからロックするまでに、文字起こしの再試行や全体補正が始まっていることがある。
+          CollectionReview.hold(job.id)
           next unless self.class.ready.exists?(job.id)
 
           begin
@@ -66,10 +92,11 @@ module AiMaterials
             audit(job, "failed", "split", reason: "source_unavailable", stage: "materials")
             next
           end
+          settle!(job, fallback: fallback_reason(job)) unless settled?(job)
           job.update!(state: "running", material_phase: "finalizing", split_stage: "generating", error_code: nil,
             lease_token: SecureRandom.uuid, lease_expires_at: LEASE.from_now)
           { id: job.id, organization_id: job.organization_id, source_path: source_path, lease_token: job.lease_token,
-            bitrate_kbps: ProcessingOptions::DEFAULTS.merge(job.processing_options || {}).fetch("bitrate_kbps"), **prepare!(job) }
+            bitrate_kbps: ProcessingOptions::DEFAULTS.merge(job.processing_options || {}).fetch("bitrate_kbps"), **materials(job) }
         end
         return if result == :empty
         return result if result
@@ -77,18 +104,15 @@ module AiMaterials
       nil
     end
 
-    # 意思決定モデルの答え、または尋ねられなかった理由を受け取り、区間を確定する。
-    # 応答が届かず Go が呼び直しても、確定済みの区間をそのまま返す。
-    def decide(job_id:, token:, payload:)
-      raise WorkerJobs::InvalidOutput unless payload.is_a?(Hash)
-
-      job = AiAudioJob.find(job_id)
-      job.with_lock do
-        verify_finalizing!(job, token)
-        settle!(job, job.boundary_review, payload) unless settled?(job)
-        job.update!(lease_expires_at: LEASE.from_now)
-        materials(job)
-      end
+    # 全体補正の答えで区間を確定し、素材を作れる状態にする。補正した本文は候補ごとに反映し終えていること。
+    # 呼び出し側（CollectionReview#apply）がジョブをロックしている。
+    #
+    # @param offered [Set<Integer>] 尋ねた区間の ID（保存した入力から。尋ねていない答えは使わない）
+    # @param edits [Hash{Integer => Hash}] 区間の ID から、全体補正の結果
+    def settle_reviewed!(job, offered:, edits:)
+      settle!(job, offered: offered, edits: edits)
+      # リースを持たない running は、claim が受け取る。
+      job.update!(material_phase: "finalizing", split_stage: "generating")
     end
 
     def append(job_id:, token:, offset:, intervals:, files:)
@@ -105,12 +129,13 @@ module AiMaterials
         raise WorkerJobs::InvalidOutput unless rows.none? { |segment| segment.drive_item_id == job.source_id }
 
         job.update!(state: "completed", material_phase: "finalized", output_folder: folder, split_stage: nil, lease_token: nil, lease_expires_at: nil)
+        # 反映のときには付ける先のファイルが無かったタグ。結合した素材には、元の候補すべてのタグを付ける。
+        owners = job.boundary_review["members"].to_h.flat_map { |id, members| members.map { |member| [ member, Integer(id) ] } }.to_h
+        files_by_id = rows.index_by(&:id).transform_values(&:drive_item)
+        items = owners.transform_values { |id| files_by_id.fetch(id) }.reverse_merge(files_by_id)
         audit(job, "completed", "material_publish", segment_count: rows.size, material_count: rows.size,
-          material_ms: rows.sum { |segment| segment.end_ms - segment.start_ms }, **metrics.slice(:encode_ms))
-        # 要約の予約は素材の数で数えるので、区間が確定するまで待たせていた。
-        AiAudioAnalysis.where(ai_audio_segment_id: rows.map(&:id), transcription_state: "succeeded").order(:id).each do |analysis|
-          analysis.with_lock { SegmentAnalyses.new.enqueue_requested_summary!(analysis) }
-        end
+          material_ms: rows.sum { |segment| segment.end_ms - segment.start_ms }, **metrics.slice(:encode_ms),
+          **CollectionReview.assign_tags!(job, items))
       end
     end
 
@@ -120,6 +145,21 @@ module AiMaterials
         verify_finalizing!(job, token)
         job.update!(state: "failed", error_code: "split_failed", lease_token: nil, lease_expires_at: nil)
         audit(job, "failed", "split", reason: "split_failed", stage: "materials")
+      end
+    end
+
+    # 候補の境界ごとの、尋ねるかどうかと、その理由。
+    def boundaries(job, segments)
+      sides = segments.map do |segment|
+        analysis = segment.ai_audio_analysis
+        MaterialBoundaries::Side.new(start_ms: segment.start_ms, end_ms: segment.end_ms, text: analysis&.transcription.to_s.strip,
+          transcribed: analysis&.transcription_state == "succeeded")
+      end
+      missing = TranscriptRecovery.missing_ranges(job)
+      segments.each_cons(2).with_index.map do |(left, right), index|
+        withheld = MaterialBoundaries.withheld(*sides[index, 2], may_continue: right.may_continue == true, missing: missing_near?(missing, left, right))
+        { "id" => index + 1, "segment_id" => right.id, "silence_ms" => right.silence_before_ms, "asked" => withheld.nil?, "reason" => withheld,
+          "left" => sides[index].text.last(EDGE_CHARS), "right" => sides[index + 1].text.first(EDGE_CHARS) }
       end
     end
 
@@ -140,86 +180,56 @@ module AiMaterials
       { intervals: rows.map { |start_ms, end_ms, _| [ start_ms, end_ms ] }, published_segments: rows.count { |_, _, item| item != job.source_id } }
     end
 
-    # 境界を規則で判定する。尋ねるものが無ければここで確定する。
-    def prepare!(job)
-      return materials(job) if settled?(job)
-
-      review, questions = evaluate(job)
-      job.update!(boundary_review: review)
-      return { boundaries: questions } if questions.any?
-
-      settle!(job, review, {})
-      materials(job)
+    def missing_near?(missing, left, right)
+      from = left.end_ms - TranscriptRecovery::NOTICEABLE_MS
+      to = right.start_ms + TranscriptRecovery::NOTICEABLE_MS
+      missing.any? { |start_ms, end_ms| start_ms < to && end_ms > from }
     end
 
-    def evaluate(job)
+    # 全体補正の答えを待たずに確定する理由。
+    def fallback_reason(job)
+      review = CollectionReview.status(job.id)
+      return "review_unavailable" unless review
+      return "review_failed" if review["state"] == "failed"
+      return "review_quota_waiting" if review["error_code"] == "quota_waiting"
+      return "transcription_unavailable" if AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id)).where.not(transcription_state: "succeeded").exists?
+
+      "review_stalled"
+    end
+
+    # 区間を確定し、候補の行を結合して、判断の記録を残す。
+    #
+    # fallback … 答えなしで確定する理由。指定すると、尋ねる条件を満たす境界もすべて維持する
+    def settle!(job, offered: Set.new, edits: {}, fallback: nil)
       segments = job.ai_audio_segments.order(:position).includes(:ai_audio_analysis).to_a
-      sides = segments.map do |segment|
-        analysis = segment.ai_audio_analysis
-        MaterialBoundaries::Side.new(start_ms: segment.start_ms, end_ms: segment.end_ms, text: analysis&.transcription.to_s.strip,
-          transcribed: analysis&.transcription_state == "succeeded")
-      end
-      edges = EdgeTimes.new(job, segments)
-      padding = job.browser_vad ? 0 : ProcessingOptions::DEFAULTS.merge(job.processing_options || {}).fetch("padding_ms")
-      boundaries = sides.each_cons(2).with_index.map do |(left, right), index|
-        silence_ms = right.start_ms - left.end_ms + padding * 2
-        uncertain = edges.uncertain?(index)
-        verdict, reason = MaterialBoundaries.judge(left, right, silence_ms: silence_ms, uncertain_times: uncertain, missing: edges.missing?(index))
-        { "id" => index + 1, "silence_ms" => silence_ms, "uncertain_times" => uncertain, "left" => left.text.last(EDGE_CHARS),
-          "right" => right.text.first(EDGE_CHARS), "rule" => verdict, "reason" => reason }
-      end
-      asked = boundaries.select { |boundary| boundary["rule"] == "ask" }.sort_by { |boundary| [ ASK_ORDER.index(boundary["reason"]), boundary["silence_ms"], boundary["id"] ] }
-      asked.drop(MAX_QUESTIONS).each { |boundary| boundary.merge!("rule" => "keep", "reason" => "question_limit") }
-      questions = asked.first(MAX_QUESTIONS).map do |boundary|
-        index = boundary["id"] - 1
-        # 前後の素材が短く、境界の近くの文だけでは文脈が分からないときに、その外側の発話を添える。
-        before = sides[index - 1].text.last(CONTEXT_CHARS) if index.positive? && sides[index].text.length <= EDGE_CHARS
-        after = sides[index + 2]&.text&.first(CONTEXT_CHARS) if sides[index + 1].text.length <= EDGE_CHARS
-        { **boundary.slice("id", "left", "right", "silence_ms", "uncertain_times"), "before" => before.presence, "after" => after.presence }
-      end
-      [ { "version" => 1, "candidates" => segments.map { |segment| [ segment.start_ms, segment.end_ms ] }, "boundaries" => boundaries }, questions ]
+      intervals = segments.map { |segment| [ segment.start_ms, segment.end_ms ] }
+      boundaries = boundaries(job, segments).map { |boundary| boundary.merge(resolve(boundary, offered, edits, fallback)) }
+      groups, refused = MaterialBoundaries.group(intervals, boundaries.map { |boundary| boundary["result"] == "merge" })
+      refused.each { |index| boundaries[index].merge!("result" => "keep", "reason" => "over_limit") }
+      members = groups.select { |group| group.size > 1 }.to_h { |group| [ segments[group.first].id, segments.values_at(*group).map(&:id) ] }
+      merge_segments!(job, segments, groups, edits) if members.any?
+      job.update!(boundary_review: { "version" => 2, "candidates" => intervals, "boundaries" => boundaries, "members" => members,
+        "decision" => { "decided_by" => fallback ? "fallback" : "collection_review", "reason" => fallback,
+          "asked" => boundaries.count { |boundary| boundary["asked"] } }.compact,
+        "decided_at" => Time.current.utc.iso8601, "segments" => groups.map { |group| [ intervals[group.first].first, intervals[group.last].last ] } })
+      record!(job, intervals, boundaries, groups)
     end
 
-    # 規則とモデルの判断から区間を確定し、候補の行を結合して、判断の記録を残す。
-    def settle!(job, review, payload)
-      failure = payload["failure"] if payload["failure"].is_a?(Hash)
-      answers = failure ? {} : answers_in(payload)
-      boundaries = review.fetch("boundaries").map { |boundary| boundary.merge(resolve(boundary, answers[boundary["id"]], failure)) }
-      candidates = review.fetch("candidates")
-      groups, refused = MaterialBoundaries.group(candidates, boundaries.map { |boundary| boundary["result"] == "merge" })
-      refused.each { |index| boundaries[index].merge!("result" => "keep", "final_reason" => "over_limit") }
-      merge_segments!(job, groups) if groups.size < candidates.size
-      model = { "asked" => boundaries.count { |boundary| boundary["rule"] == "ask" }, "model" => AnalysisWorker.model_name(payload["model"]),
-        "gateway_request_id" => request_id(payload, failure), "failure_code" => failure && failure_code(failure) }.compact
-      job.update!(boundary_review: review.merge("boundaries" => boundaries, "decision" => model, "decided_at" => Time.current.utc.iso8601,
-        "segments" => groups.map { |group| [ candidates[group.first].first, candidates[group.last].last ] }))
-      record!(job, payload, failure, candidates, boundaries, groups, model)
+    # result … 採用した結果、reason … その理由、continues_previous … 全体補正の答え（無ければ項目ごと省く）
+    def resolve(boundary, offered, edits, fallback)
+      return { "result" => "keep" } unless boundary["asked"]
+      return { "result" => "keep", "reason" => fallback } if fallback
+
+      answer = edits[boundary["segment_id"]]&.fetch("continues_previous", nil)
+      # 入力を作った後に条件が変わった境界と、true・false 以外の値は、答えが無いものとして維持に倒す。
+      return { "result" => "keep", "reason" => "unanswered" } unless offered.include?(boundary["segment_id"]) && [ true, false ].include?(answer)
+
+      { "result" => answer ? "merge" : "keep", "reason" => answer ? "continues" : "separate", "continues_previous" => answer }
     end
 
-    # result … 採用した結果、final_reason … その理由、decided_by … 規則・モデル・（モデルの答えを使えず）維持
-    def resolve(boundary, answer, failure)
-      unless boundary["rule"] == "ask"
-        return { "result" => boundary["rule"], "final_reason" => boundary["reason"], "decided_by" => "rule" }
-      end
-      return { "result" => "keep", "final_reason" => failure ? "model_failed" : "unanswered", "decided_by" => "fallback" } unless answer
-
-      sure = answer["choice"] == answer["outcome"]
-      { "result" => answer["outcome"], "final_reason" => sure ? "model_#{answer["outcome"]}" : "model_unsure", "decided_by" => "model",
-        "choice" => answer["choice"], "probability" => answer["probability"] }
-    end
-
-    # 形の合わない答えは、答えが無いものとして維持に倒す。
-    def answers_in(payload)
-      Array(payload["decisions"]).grep(Hash).select do |answer|
-        answer["id"].is_a?(Integer) && %w[merge keep].include?(answer["choice"]) && [ answer["choice"], "keep" ].include?(answer["outcome"]) &&
-          answer["probability"].is_a?(Numeric) && answer["probability"].between?(0, 1)
-      end.index_by { |answer| answer["id"] }
-    end
-
-    # 候補の行を組ごとに先頭の1行にまとめる。文字起こしと利用量は送った単位（候補）で既に記録されているので、作り直さずに
-    # 付け替える。利用量の行は合計しない（音声時間も、確保・消費の状態も変えない）。
-    def merge_segments!(job, groups)
-      segments = job.ai_audio_segments.order(:position).includes(:ai_audio_analysis).to_a
+    # 候補の行を組ごとに先頭の1行にまとめる。文字起こし・補正・利用量は候補ごとに記録されているので、作り直さずに
+    # 付け替える。利用量の行は合計せず（音声時間も、確保・消費の状態も変えない）、元の解析を merged_from_id に残す。
+    def merge_segments!(job, segments, groups, edits)
       replaced = {}
       merged = groups.select { |group| group.size > 1 }.map do |group|
         first, *rest = members = segments.values_at(*group)
@@ -228,12 +238,14 @@ module AiMaterials
           RecognitionRanges.for(segment).map { |range| range.map { |ms| ms + segment.start_ms - first.start_ms } }
         end)
         analyses = members.map(&:ai_audio_analysis)
+        names = joined_names(members, segments, group.first, edits)
         AiAudioTranscriptWord.where(ai_audio_segment_id: rest.map(&:id)).update_all(ai_audio_segment_id: first.id)
-        AiAudioAnalysisUsage.where(ai_audio_analysis_id: analyses.drop(1).map(&:id)).update_all(ai_audio_analysis_id: analyses.first.id)
+        AiAudioAnalysisUsage.where(ai_audio_analysis_id: analyses.drop(1).map(&:id)).update_all(
+          [ "merged_from_id = COALESCE(merged_from_id, ai_audio_analysis_id), ai_audio_analysis_id = ?", analyses.first.id ])
         AiAudioAnalysis.where(id: analyses.drop(1).map(&:id)).delete_all
         AiAudioSegment.where(id: rest.map(&:id)).delete_all
         first.update!(end_ms: rest.last.end_ms, recognition_ranges: ranges)
-        [ first, analyses ]
+        [ first, analyses, names ]
       end
       job.ai_audio_transcription_batches.where("segment_ids && ARRAY[?]::bigint[]", replaced.keys).each do |batch|
         batch.update!(segment_ids: batch.segment_ids.map { |id| replaced.fetch(id, id) }.uniq)
@@ -242,7 +254,15 @@ module AiMaterials
       job.ai_audio_segments.reset
       job.ai_audio_segments.order(:position).each.with_index(1) { |segment, position| segment.update!(position: position) unless segment.position == position }
       attribute_words!(job)
-      merged.each { |segment, analyses| rewrite_analysis!(segment, analyses) }
+      merged.each { |segment, analyses, names| rewrite_analysis!(segment, analyses, names) }
+    end
+
+    # 結合した素材全体の題名と要約。全体補正は、続きの素材に「放送の先頭からその素材まで」の分を返している。
+    # 長さの上限で放送の途中から始まる素材になったときは、範囲が合わないので使わない。
+    def joined_names(members, segments, start, edits)
+      return {} if start.positive? && edits.dig(segments[start].id, "continues_previous") == true
+
+      edits.fetch(members.last.id, {}).slice("joined_title", "joined_summary").select { |_, value| value.is_a?(String) && value.present? }
     end
 
     # 候補の境界をまたぐため素材を決められなかった語は、結合した素材の中に収まれば決まる。
@@ -254,11 +274,32 @@ module AiMaterials
       end
     end
 
-    def rewrite_analysis!(segment, analyses)
+    def rewrite_analysis!(segment, analyses, names)
       words = TranscriptWords.display_words(segment).to_a
-      analyses.first.update!(transcription: TranscriptWords.text(words), language: words.filter_map(&:language).first,
-        transcription_model: analyses.filter_map(&:transcription_model).flat_map { |models| models.split(",") }.uniq.join(",").presence,
-        transcribed_at: analyses.filter_map(&:transcribed_at).max)
+      first = analyses.first
+      models = [ analyses.map(&:text_model_transcription), analyses.map(&:transcription) ]
+      first.update!(transcription: TranscriptWords.text(words), language: words.filter_map(&:language).first,
+        transcription_model: analyses.filter_map(&:transcription_model).flat_map { |model| model.split(",") }.uniq.join(",").presence,
+        transcribed_at: analyses.filter_map(&:transcribed_at).max,
+        text_model_transcription: (TranscriptWords.join(models.transpose.map { |text, raw| text || raw.to_s }) if models.first.any?),
+        summary: joined_summary(analyses.map { |analysis| analysis.summary || {} }, names),
+        summary_model: analyses.filter_map(&:summary_model).first)
+    end
+
+    # 補正した本文と整形文は候補の順につなぐ。題名と要約は全体の分を使い、無ければ候補の分で補う。
+    def joined_summary(summaries, names)
+      text = ->(key) { TranscriptWords.join(summaries.filter_map { |summary| summary[key].presence }) }
+      terms = ->(key) { summaries.flat_map { |summary| Array(summary[key]) }.uniq }
+      { summary: names["joined_summary"] || summaries.filter_map { |summary| summary["summary"].presence }.join("\n"),
+        formatted_transcription: text.("formatted_transcription"), corrected_transcription: text.("corrected_transcription"),
+        correction_status: summaries.all? { |summary| summary["correction_status"] == "applied" } ? "applied" : "not_applied",
+        filename_title: names["joined_title"] || summaries.filter_map { |summary| summary["filename_title"].presence }.first,
+        category: summaries.filter_map { |summary| summary["category"].presence }.first.to_s, keywords: terms.("keywords"), entities: terms.("entities") }
+    end
+
+    # 登録する素材の題名。全体補正を反映していない（候補のまま確定した）ジョブと、名前を維持するジョブでは仮の名前にする。
+    def title_of(job, segment)
+      segment.ai_audio_analysis&.summary&.fetch("filename_title", nil).presence unless job.keep_names?
     end
 
     def publish(job_id, token, offset, intervals, files)
@@ -282,7 +323,7 @@ module AiMaterials
         folder ||= create_output_folder!(job, source, destination) if intervals.any? && job.processing_options&.fetch("folder_mode", nil) != "none"
         DriveItems::StorageQuota.new(job.organization).reserve!(files.sum { |file| file[:tempfile].size }) if intervals.any?
         part.zip(files) do |segment, file|
-          item = publish_segment!(job, folder || destination, file, segment.position, published)
+          item = publish_segment!(job, folder || destination, file, segment.position, published, title: title_of(job, segment))
           segment.update!(drive_item: item)
           # 解析は候補の間、元音声の版を指していた。以後は素材のファイルの版で変化を見分ける。
           segment.ai_audio_analysis&.update!(source_sha256: item.file_hash)
@@ -297,65 +338,19 @@ module AiMaterials
       published&.each { |path| FileUtils.rm_f(path) } unless committed
     end
 
-    # 判断の記録。何を言ったかは監査イベントに含めず、boundary_review（閲覧を記録する画面だけが返す）とモデルへの
-    # 送信本文（provider_posts。保持期間の後に消える）に残す。
-    def record!(job, payload, failure, candidates, boundaries, groups, model)
-      posts = Array(payload["provider_posts"]).first(8).grep(Hash)
-        .select { |post| post["destination"].to_s.match?(POST_DESTINATION) && post["body"].is_a?(Hash) }.map { |post| post.slice(*POST_KEYS) }
-      audit(job, "provider_post", OPERATION, provider_posts: posts) if posts.any?
-      if failure && failure["provider_response"].is_a?(String)
-        audit(job, "provider_response", OPERATION, **model.slice("gateway_request_id", "model", "failure_code").symbolize_keys,
-          provider_status: failure["provider_status"], provider_response: failure["provider_response"])
-      end
-      shown = boundaries.select { |boundary| boundary["rule"] != "keep" }
-      audit(job, "completed", OPERATION, **model.symbolize_keys, candidate_count: candidates.size, segment_count: groups.size,
-        merged_count: candidates.size - groups.size, kept_by_rule: boundaries.select { |boundary| boundary["rule"] == "keep" }.map { |boundary| boundary["reason"] }.tally,
+    # 判断の記録。何を言ったかは監査イベントに含めず、boundary_review（閲覧を記録する画面だけが返す）に残す。
+    def record!(job, candidates, boundaries, groups)
+      shown, others = boundaries.partition { |boundary| boundary["asked"] }
+      audit(job, "completed", OPERATION, **job.boundary_review.fetch("decision").symbolize_keys, candidate_count: candidates.size,
+        segment_count: groups.size, merged_count: candidates.size - groups.size, not_asked: others.pluck("reason").tally,
         boundaries: shown.first(AUDIT_BOUNDARIES).map { |boundary| boundary.except("left", "right") })
-    end
-
-    def request_id(payload, failure)
-      id = payload["gateway_request_id"] || failure&.fetch("gateway_request_id", nil)
-      id if id.is_a?(String) && id.match?(UUID)
-    end
-
-    def failure_code(failure)
-      code = failure["failure_code"]
-      code.is_a?(String) && code.match?(CODE) ? code : "decision_failed"
     end
 
     def audit(job, event, operation, **details)
       AiAuditEvent.create!(organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id, audio_job_id: job.id,
         event: event, operation: operation, details: details.compact)
       Rails.logger.info({ event: "#{operation}.#{event}", organization_id: job.organization_id, audio_job_id: job.id,
-        **details.except(:provider_posts, :provider_response, :boundaries).compact }.to_json)
+        **details.except(:boundaries).compact }.to_json)
     end
-
-    # 境界の付近の、文字起こしの時刻の確かさと欠け。
-    class EdgeTimes
-      def initialize(job, segments)
-        @segments = segments
-        words = job.ai_audio_transcript_words.order(:origin_ms, :position)
-          .pluck(:ai_audio_segment_id, :timing, :end_ms, :bound_start_ms, :bound_end_ms)
-        @unassigned, assigned = words.partition { |segment_id, *| segment_id.nil? }
-        @assigned = assigned.group_by(&:first)
-        @missing = TranscriptRecovery.missing_ranges(job)
-      end
-
-      # 語の時刻が無い・順序が合わない・境界を越えているとき、本文がどちらの素材のものかは確かでない。
-      def uncertain?(index)
-        left, right = @segments.values_at(index, index + 1)
-        before = @assigned.fetch(left.id, []).last(EDGE_WORDS)
-        after = @assigned.fetch(right.id, []).first(EDGE_WORDS)
-        (before + after).any? { |_, timing, *| timing != "timed" } || before.any? { |_, _, end_ms, *| end_ms && end_ms > right.start_ms } ||
-          @unassigned.any? { |_, _, _, from, to| from < right.start_ms && to > left.end_ms }
-      end
-
-      def missing?(index)
-        from = @segments[index].end_ms - TranscriptRecovery::NOTICEABLE_MS
-        to = @segments[index + 1].start_ms + TranscriptRecovery::NOTICEABLE_MS
-        @missing.any? { |start_ms, end_ms| start_ms < to && end_ms > from }
-      end
-    end
-    private_constant :EdgeTimes
   end
 end

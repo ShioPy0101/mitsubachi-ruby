@@ -70,12 +70,13 @@ module AiMaterials
       end
     end
 
-    def publish_segment!(job, folder, file, position, published)
+    # title: 全体補正で決まった題名。素材を補正の後に作るときに渡し、補正の反映（CollectionReview#apply）が付ける名前と同じ形にする。
+    def publish_segment!(job, folder, file, position, published, title: nil)
       storage_key = "#{SecureRandom.uuid}.mp3"
       path = DriveItem.storage_root.join(DriveItem.storage_relative_path_for(storage_key))
-      name = AiAudioSegment.provisional_name(position)
-      if job.processing_options&.key?("folder_mode")
-        name = "#{job.source.name.truncate_bytes(200, omission: '')}_#{name}"
+      name = title ? format("%03d-%s", position, title) : AiAudioSegment.provisional_name(position)
+      if title || job.processing_options&.key?("folder_mode")
+        name = "#{job.source.name.truncate_bytes(200, omission: '')}_#{name}" unless title
         name = DriveItems::NameConflict.new(organization: job.organization, parent_id: folder&.id,
           name: name, extension: "mp3").details.fetch(:suggested_name)
       end

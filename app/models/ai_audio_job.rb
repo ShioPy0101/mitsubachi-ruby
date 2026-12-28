@@ -21,10 +21,10 @@ class AiAudioJob < ApplicationRecord
     mode == "drive" ? where(ai_audio_submission_id: nil).or(where(ai_audio_submission_id: submissions)) : where(ai_audio_submission_id: submissions)
   }
 
-  # 一括文字起こしのジョブで、素材のファイルを文字起こしの後に作るときの段階（AiMaterials::MaterialFinalization）。
+  # 一括文字起こしのジョブで、素材のファイルを全体補正の後に作るときの段階（AiMaterials::MaterialFinalization）。
   #   candidates   … 無音で求めた区間（候補）を受け取っている途中
-  #   transcribing … 候補がそろい、文字起こしを待っている。state は running のまま、リースは持たない
-  #   finalizing   … 境界を確かめ、素材のファイルを作っている（失敗すれば state は failed になり、ここから再試行する）
+  #   transcribing … 候補がそろい、文字起こしと全体補正を待っている。state は running のまま、リースは持たない
+  #   finalizing   … 区間を確定し、素材のファイルを作っている（失敗すれば state は failed になり、ここから再試行する）
   #   finalized    … 素材ができた。state は completed
   # NULL は候補を経ないジョブで、分割と同時にファイルを作る。
   MATERIAL_PHASES = %w[candidates transcribing finalizing finalized].freeze

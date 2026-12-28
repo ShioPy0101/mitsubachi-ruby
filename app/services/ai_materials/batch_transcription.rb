@@ -726,8 +726,7 @@ module AiMaterials
         language: words.filter_map(&:language).first, transcription_segments: nil,
         text_model_transcription: nil, transcribed_at: Time.current, error_code: nil)
       batch_reservations(analysis).update_all({ state: "consumed", model: model }.compact)
-      # 候補の区間はまだ結合されることがある。要約は素材が確定してから、素材の数だけ予約する（MaterialFinalization#complete）。
-      SegmentAnalyses.new.enqueue_requested_summary!(analysis) unless analysis.ai_audio_segment.ai_audio_job.materials_pending?
+      SegmentAnalyses.new.enqueue_requested_summary!(analysis)
     end
 
     def batch_reservations(analysis)

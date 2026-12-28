@@ -62,18 +62,18 @@ module AiMaterials
     # 区間の境界は元音声全体の発話検出で決まり、送る単位には左右されない。受け取るたびにリースを延ばす。
     # 公開した区間は、分割が失敗しても残り、再試行のときに続きから処理する。
     #
-    # deferred: 区間は候補で、ファイルは無い。素材は文字起こしの後に作る（MaterialFinalization）。
-    def append(job_id:, token:, offset:, intervals:, files:, recognition: nil, deferred: false)
+    # deferred: 区間は候補で、ファイルは無い。素材は全体補正の後に作る（MaterialFinalization）。
+    def append(job_id:, token:, offset:, intervals:, files:, recognition: nil, deferred: false, cuts: nil)
       raise InvalidOutput if intervals.empty?
 
-      publish(job_id, token, offset, intervals, files, recognition, deferred) do |job, folder|
+      publish(job_id, token, offset, intervals, files, recognition, deferred, cuts) do |job, folder|
         job.update!(output_folder: folder, lease_expires_at: LEASE.from_now, **(deferred ? { material_phase: "candidates" } : {}))
       end
     end
 
     # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
-    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {}, transcription_batches: nil, deferred: false)
-      publish(job_id, token, offset, intervals, files, recognition, deferred) do |job, folder|
+    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {}, transcription_batches: nil, deferred: false, cuts: nil)
+      publish(job_id, token, offset, intervals, files, recognition, deferred, cuts) do |job, folder|
         segments = job.ai_audio_segments.order(:position).to_a
         # 区間が無ければ文字起こしも素材も無いので、そのまま終える。
         waiting = deferred && segments.any?
@@ -110,12 +110,13 @@ module AiMaterials
     private
 
     # 命名のみのジョブと候補の区間はファイルを受け取らず、区間は元ファイルの範囲を指す（フォルダも作らない）。
-    def publish(job_id, token, offset, intervals, files, recognition, deferred)
+    def publish(job_id, token, offset, intervals, files, recognition, deferred, cuts)
       job = AiAudioJob.find(job_id)
       ranges_only = job.naming_only? || deferred
       validate_files!(intervals, ranges_only ? nil : files)
       raise InvalidOutput if ranges_only && files.present?
       recognition = validate_recognition!(intervals, recognition)
+      cuts = validate_cuts!(intervals, cuts)
       published = []
       committed = false
       job.with_lock do
@@ -130,10 +131,10 @@ module AiMaterials
         folder ||= create_output_folder!(job, source, destination) if intervals.any? && !ranges_only && job.processing_options&.fetch("folder_mode", nil) != "none"
         # 生成した素材もテナントの使用量に数える。素材ごとではなく、受け取った分をまとめて確かめる。
         DriveItems::StorageQuota.new(job.organization).reserve!(files.sum { |file| file[:tempfile].size }) if intervals.any? && !ranges_only
-        intervals.zip(ranges_only ? [] : files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
+        intervals.zip(ranges_only ? [] : files, recognition, cuts).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges, cut), position|
           item = ranges_only ? source : publish_segment!(job, folder || destination, file, position, published)
           job.ai_audio_segments.create!(drive_item: item, position: position, start_ms: start_ms, end_ms: end_ms,
-            recognition_ranges: ranges)
+            recognition_ranges: ranges, **(deferred && cut && position > 1 ? { may_continue: cut["may_continue"], silence_before_ms: cut["silence_ms"] } : {}))
         end
         yield job, folder
       end
@@ -160,7 +161,7 @@ module AiMaterials
       split = split.merge(RecognitionRanges.split_options) if options["transcription"] == "cloud"
       # まとめて送る方式では、Go が録音の範囲から文字起こしの要求を計画し、分割の完了と一緒に送る。
       split = split.merge("plan_transcription" => true) if job.batch_transcription?
-      # 対応する Go は区間を候補として送る。知らない Go はこれまでどおりファイルを送り、分割と同時に素材ができる。
+      # 対応する Go は、尋ねる境界があれば区間を候補として送る。無いときと知らない Go は、これまでどおりファイルを送る。
       MaterialFinalization.defers?(job) ? split.merge("defer_materials" => true) : split
     end
 
@@ -174,6 +175,19 @@ module AiMaterials
       end
     rescue RecognitionRanges::Invalid
       raise InvalidOutput
+    end
+
+    # 候補ごとの、直前の候補との間（録音の最初は null）。結合してよいかを尋ねる境界は Go が決める。
+    # 送られなければ、どの境界も尋ねない。
+    def validate_cuts!(intervals, cuts)
+      return Array.new(intervals.length) if cuts.nil?
+
+      valid = cuts.is_a?(Array) && cuts.length == intervals.length && cuts.all? do |cut|
+        cut.nil? || (cut.is_a?(Hash) && [ true, false ].include?(cut["may_continue"]) && cut["silence_ms"].is_a?(Integer) && cut["silence_ms"] >= 0)
+      end
+      raise InvalidOutput unless valid
+
+      cuts
     end
 
     # 公開済みの区間の続きであることを確かめ、最初の区間の位置（0 始まり）を返す。
