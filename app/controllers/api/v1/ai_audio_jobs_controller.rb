@@ -51,7 +51,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
     end
 
     current_membership.with_lock do
-      if job.reload.state_failed? && jobs_for_membership.processed_by(job.processing_mode).where(state: %w[queued running]).count < max_sources_for(job.processing_mode)
+      if job.reload.state_failed? && jobs_for_membership.processed_by(job.processing_mode).preparing.count < max_sources_for(job.processing_mode)
         AiMaterials::SubmissionQuota.readmit!(job)
         job.update!(state: "queued", error_code: nil)
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user, audio_job_id: job.id,

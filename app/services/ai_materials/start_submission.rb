@@ -150,7 +150,7 @@ module AiMaterials
     def create_jobs!
       # 分割は推論枠を消費しないが、同じメンバーの保留ジョブで滞留しないよう上限を設ける。
       # 上限の値が入口ごとに違うので、保留も入口ごとに数える。
-      waiting = jobs.processed_by(@mode).where(state: %w[queued running]).count { |job| job.browser_run_state != "ended" }
+      waiting = jobs.processed_by(@mode).preparing.count { |job| job.browser_run_state != "ended" }
       if waiting + @sources.size > @max_sources
         raise Rejected.new(:too_many_audio_jobs, "処理待ちの音声素材が上限に達しました", :too_many_requests)
       end

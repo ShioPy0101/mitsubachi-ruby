@@ -62,6 +62,10 @@ module AiMaterials
         return dispatch_submission(request)
       end
 
+      if request.path_info.start_with?("/internal/ai/v1/audio_materials/")
+        return dispatch_materials(request)
+      end
+
       worker = WorkerJobs.new
       if request.path_info == "/internal/ai/v1/audio_jobs/claim"
         return respond(200, data: worker.claim)
@@ -77,16 +81,15 @@ module AiMaterials
       when "generating"
         worker.mark_generating(job_id: path[1], token: token)
       else
-        length = Integer(request.content_length, exception: false)
-        return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_OUTPUT_BYTES)
+        return respond(413, error: "invalid_content_length") unless (form = output_form(request))
 
-        form = request.POST
         part = { job_id: path[1], token: token, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []) }
+        # 区間が候補で、ファイルを文字起こしの後に作ること（split_options の defer_materials への返事）。
+        part[:deferred] = true if form["deferred"] == "true"
         # AI認識用の範囲（素材ごと）。送らない古い Go の区間は素材全体を送る。
         part[:recognition] = JSON.parse(form["recognition"]) if form.key?("recognition")
         # 区間を何回かに分けて送る Go は、公開済みの区間の数を offset で送る。
-        offset = Integer(form["offset"], exception: false) if form.key?("offset")
-        raise WorkerJobs::InvalidOutput if form.key?("offset") && offset.nil?
+        offset = part_offset(form)
 
         if path[2] == "segments"
           worker.append(**part, offset: offset)
@@ -98,6 +101,42 @@ module AiMaterials
         end
       end
       respond(200, data: nil)
+    end
+
+    # 文字起こしの後の、素材の確定と生成（MaterialFinalization）。知らない Go が取り違えないよう、分割とは別の入口にする。
+    def dispatch_materials(request)
+      worker = MaterialFinalization.new
+      return respond(200, data: worker.claim) if request.path_info == "/internal/ai/v1/audio_materials/claim"
+
+      path = %r{\A/internal/ai/v1/audio_materials/([1-9][0-9]*)/(boundaries|segments|complete|fail)\z}.match(request.path_info)
+      return respond(404, error: "not_found") unless path
+
+      job = { job_id: path[1], token: request.get_header("HTTP_X_AI_LEASE") }
+      case path[2]
+      when "fail" then worker.fail(**job)
+      when "boundaries"
+        length = Integer(request.content_length, exception: false)
+        return respond(413, error: "invalid_content_length") unless length&.between?(1, MAX_ANALYSIS_RESULT_BYTES)
+
+        return respond(200, data: worker.decide(**job, payload: JSON.parse(request.body.read(MAX_ANALYSIS_RESULT_BYTES + 1))))
+      else
+        return respond(413, error: "invalid_content_length") unless (form = output_form(request))
+
+        part = { **job, intervals: JSON.parse(form.fetch("intervals", "")), files: form.fetch("files", []), offset: part_offset(form) }
+        path[2] == "segments" ? worker.append(**part) : worker.complete(**part, metrics: AudioMetrics.reported_split(form["metrics"]))
+      end
+      respond(200, data: nil)
+    end
+
+    # ファイルを含む multipart。大きすぎるものは読まない。
+    def output_form(request)
+      request.POST if Integer(request.content_length, exception: false)&.between?(1, MAX_OUTPUT_BYTES)
+    end
+
+    def part_offset(form)
+      return unless form.key?("offset")
+
+      Integer(form["offset"], exception: false) || raise(WorkerJobs::InvalidOutput)
     end
 
     def dispatch_batch(request)

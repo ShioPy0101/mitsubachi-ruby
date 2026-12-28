@@ -29,7 +29,7 @@ module AiMaterials
     def self.pending_drive_item_ids(organization_id, file_ids)
       return Set.new if file_ids.empty? || !available?
 
-      AiAudioSegment.joins(:ai_audio_job)
+      AiAudioSegment.materialized
         .joins("INNER JOIN #{TABLE} ON #{TABLE}.audio_job_id = ai_audio_jobs.id")
         .where(drive_item_id: file_ids, ai_audio_jobs: { organization_id: organization_id })
         .where(TABLE => { state: %w[waiting running applying failed] })

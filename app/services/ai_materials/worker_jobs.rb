@@ -61,23 +61,31 @@ module AiMaterials
     # 長い音声の区間は、Go が何回かに分けて送る（計算資源とリクエストの大きさを抑えるための内部の分割）。
     # 区間の境界は元音声全体の発話検出で決まり、送る単位には左右されない。受け取るたびにリースを延ばす。
     # 公開した区間は、分割が失敗しても残り、再試行のときに続きから処理する。
-    def append(job_id:, token:, offset:, intervals:, files:, recognition: nil)
+    #
+    # deferred: 区間は候補で、ファイルは無い。素材は文字起こしの後に作る（MaterialFinalization）。
+    def append(job_id:, token:, offset:, intervals:, files:, recognition: nil, deferred: false)
       raise InvalidOutput if intervals.empty?
 
-      publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
-        job.update!(output_folder: folder, lease_expires_at: LEASE.from_now)
+      publish(job_id, token, offset, intervals, files, recognition, deferred) do |job, folder|
+        job.update!(output_folder: folder, lease_expires_at: LEASE.from_now, **(deferred ? { material_phase: "candidates" } : {}))
       end
     end
 
     # 最後の部分を受け取り、分割を終える。offset の無い呼び出しは、全区間を1回で送る従来の形。
-    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {}, transcription_batches: nil)
-      publish(job_id, token, offset, intervals, files, recognition) do |job, folder|
+    def complete(job_id:, token:, intervals:, files:, offset: nil, recognition: nil, metrics: {}, transcription_batches: nil, deferred: false)
+      publish(job_id, token, offset, intervals, files, recognition, deferred) do |job, folder|
         segments = job.ai_audio_segments.order(:position).to_a
+        # 区間が無ければ文字起こしも素材も無いので、そのまま終える。
+        waiting = deferred && segments.any?
+        job.update!(material_phase: "transcribing") if waiting
         if !job.batch_transcription? && job.processing_options&.fetch("transcription") == "cloud"
           segments.each { |segment| SegmentAnalyses.new.enqueue_organized_cloud!(segment, job) }
         end
         BatchTranscription.new.enqueue!(job, segments, transcription_batches) if job.batch_transcription?
-        job.update!(state: "completed", output_folder: folder, lease_token: nil, lease_expires_at: nil,
+        # 素材を待つ間は completed にしない。completed を見る閲覧・検索・全体補正に、ファイルの無い区間を渡さないため。
+        # split_stage は画面が知っている値だけを使う。
+        progress = waiting ? { state: "running", split_stage: "generating" } : { state: "completed" }
+        job.update!(**progress, output_folder: folder, lease_token: nil, lease_expires_at: nil,
           source_duration_ms: metrics[:source_duration_ms] || job.browser_vad&.fetch("duration_ms", nil))
         if segments.empty? && (run = BrowserRun.lease(job)) && run["state"] == "active"
           BrowserRun.transition(job, "handoff", run.fetch("lease_token"))
@@ -101,26 +109,29 @@ module AiMaterials
 
     private
 
-    # 命名のみのジョブは区間のファイルを受け取らず、区間は元ファイルの範囲を指す（フォルダも作らない）。
-    def publish(job_id, token, offset, intervals, files, recognition)
+    # 命名のみのジョブと候補の区間はファイルを受け取らず、区間は元ファイルの範囲を指す（フォルダも作らない）。
+    def publish(job_id, token, offset, intervals, files, recognition, deferred)
       job = AiAudioJob.find(job_id)
-      naming_only = job.naming_only?
-      validate_files!(intervals, naming_only ? nil : files)
-      raise InvalidOutput if naming_only && files.present?
+      ranges_only = job.naming_only? || deferred
+      validate_files!(intervals, ranges_only ? nil : files)
+      raise InvalidOutput if ranges_only && files.present?
       recognition = validate_recognition!(intervals, recognition)
       published = []
       committed = false
       job.with_lock do
         verify_lease!(job, token)
+        # 候補とファイルを混ぜない。候補を受け取り始めたジョブと、文字起こしの後に進んだジョブの分割も受け付けない。
+        raise InvalidOutput unless deferred ? MaterialFinalization.defers?(job) : job.material_phase.nil?
+
         DriveItems::LockPlan.new(organization: job.organization).lock_audio_placement! if job.processing_options&.key?("folder_mode")
         source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.source_path!(source)
         start = validate_part!(job, offset, intervals)
-        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !naming_only && job.processing_options&.fetch("folder_mode", nil) != "none"
+        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !ranges_only && job.processing_options&.fetch("folder_mode", nil) != "none"
         # 生成した素材もテナントの使用量に数える。素材ごとではなく、受け取った分をまとめて確かめる。
-        DriveItems::StorageQuota.new(job.organization).reserve!(files.sum { |file| file[:tempfile].size }) if intervals.any? && !naming_only
-        intervals.zip(naming_only ? [] : files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
-          item = naming_only ? source : publish_segment!(job, folder || destination, file, position, published)
+        DriveItems::StorageQuota.new(job.organization).reserve!(files.sum { |file| file[:tempfile].size }) if intervals.any? && !ranges_only
+        intervals.zip(ranges_only ? [] : files, recognition).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges), position|
+          item = ranges_only ? source : publish_segment!(job, folder || destination, file, position, published)
           job.ai_audio_segments.create!(drive_item: item, position: position, start_ms: start_ms, end_ms: end_ms,
             recognition_ranges: ranges)
         end
@@ -148,7 +159,9 @@ module AiMaterials
       # クラウドの文字起こし（まとめて送る方式・Whisper）は AI認識用の範囲だけを送る。
       split = split.merge(RecognitionRanges.split_options) if options["transcription"] == "cloud"
       # まとめて送る方式では、Go が録音の範囲から文字起こしの要求を計画し、分割の完了と一緒に送る。
-      job.batch_transcription? ? split.merge("plan_transcription" => true) : split
+      split = split.merge("plan_transcription" => true) if job.batch_transcription?
+      # 対応する Go は区間を候補として送る。知らない Go はこれまでどおりファイルを送り、分割と同時に素材ができる。
+      MaterialFinalization.defers?(job) ? split.merge("defer_materials" => true) : split
     end
 
     # 区間ごとの AI認識用の範囲。送られなかったときは区間の数だけ nil（素材全体を送る）。

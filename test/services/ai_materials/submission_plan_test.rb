@@ -121,6 +121,21 @@ module AiMaterials
       assert_equal 2, @plan.claim.fetch(:recordings).size
     end
 
+    test "素材を文字起こしの後に作る録音は、候補がそろったところで前処理を終えたものとして計画する" do
+      deferred = [ 2_000, 3_000 ].map { |length| create_job!(length: length) }
+      # 1件目は候補がそろって文字起こしを待ち、2件目はまだ候補を受け取っている。
+      deferred.first.update!(state: "running", material_phase: "transcribing")
+      deferred.last.update!(state: "running", material_phase: "candidates")
+      assert_nil @plan.claim
+      assert_empty MaterialFinalization.ready.where(id: deferred.map(&:id))
+
+      deferred.last.update!(material_phase: "transcribing")
+      save!(@plan.claim) { |plans| [ plans ] }
+      assert_equal deferred.map(&:id), @queue.lease_groups(limit: 10).pluck(:job_id)
+      batches.update_all(state: "completed")
+      assert_equal deferred.map(&:id), MaterialFinalization.ready.order(:id).ids
+    end
+
     test "ドライブ統合型のバッチは従来どおり待たずに貸し出す" do
       drive = create_submission!(mode: "drive")
       job = create_job!(length: 2_000, submission: drive)

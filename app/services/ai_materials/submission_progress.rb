@@ -52,6 +52,7 @@ module AiMaterials
         CASE
           WHEN ai_audio_jobs.state = 'failed' THEN 'failed'
           WHEN #{run} AND (ai_audio_jobs.state <> 'completed' OR (#{browser_pending})) THEN 'interrupted'
+          WHEN ai_audio_jobs.state <> 'completed' AND ai_audio_jobs.material_phase IN ('transcribing', 'finalizing') THEN 'processing'
           WHEN ai_audio_jobs.state <> 'completed' THEN 'preparing'
           WHEN #{analysis.call("analysis.error_code = '#{QuotaWaitCancel::CODE}'")} OR #{review.call("review.error_code = 'review_cancelled'")} THEN 'interrupted'
           WHEN #{review.call("review.state = 'failed'")} THEN 'failed'
