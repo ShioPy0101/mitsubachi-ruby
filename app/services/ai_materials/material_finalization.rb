@@ -45,15 +45,10 @@ module AiMaterials
       unfinished = AiAudioTranscriptionBatch.where("ai_audio_transcription_batches.ai_audio_job_id = ai_audio_jobs.id")
         .where(state: BatchTranscription::UNFINISHED_STATES)
       transcribed = AiAudioJob.where(material_phase: "transcribing", state: "running").where(unfinished.arel.exists.not)
-      transcribed = transcribed.where("NOT #{review_expected}", patience: REVIEW_PATIENCE.ago) if CollectionReview.available?
-      transcribed.or(AiAudioJob.where(material_phase: "finalizing", state: "queued"))
-        .or(AiAudioJob.where(material_phase: "finalizing", state: "running", lease_token: nil))
-    end
-
-    # 全体補正の答えを待つか。利用枠の回復待ちは長く続くので待たない。文字起こしに失敗した素材があると全体補正は始まらない。
-    def self.review_expected
-      <<~SQL.squish
-        EXISTS (SELECT 1 FROM #{CollectionReview::TABLE} AS review WHERE review.audio_job_id = ai_audio_jobs.id AND (
+      # 全体補正の答えを待つジョブを除く。利用枠の回復待ちは長く続くので待たない。文字起こしに失敗した素材があると
+      # 全体補正は始まらない。
+      transcribed = transcribed.where(<<~SQL.squish, patience: REVIEW_PATIENCE.ago) if CollectionReview.available?
+        NOT EXISTS (SELECT 1 FROM ai_audio_collection_reviews AS review WHERE review.audio_job_id = ai_audio_jobs.id AND (
           (review.state IN ('running', 'applying') AND review.lease_expires_at > :patience) OR
           (review.state = 'waiting' AND COALESCE(review.error_code, '') <> 'quota_waiting'
             AND (review.updated_at > :patience OR EXISTS (SELECT 1 FROM ai_audio_transcription_batches AS moved
@@ -62,8 +57,9 @@ module AiMaterials
               LEFT JOIN ai_audio_analyses AS analysis ON analysis.ai_audio_segment_id = candidate.id
               WHERE candidate.ai_audio_job_id = ai_audio_jobs.id AND analysis.transcription_state IS DISTINCT FROM 'succeeded'))))
       SQL
+      transcribed.or(AiAudioJob.where(material_phase: "finalizing", state: "queued"))
+        .or(AiAudioJob.where(material_phase: "finalizing", state: "running", lease_token: nil))
     end
-    private_class_method :review_expected
 
     # 全体補正に尋ねる境界。まだ区間を確定していないジョブだけが尋ねる。
     #

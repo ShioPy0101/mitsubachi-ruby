@@ -66,7 +66,9 @@ module AiMaterials
 
     # 素材を候補のまま確定する間、Go が全体補正を始めないようにする（始まっていれば、その状態が見えるまで待つ）。
     def self.hold(job_id)
-      connection.execute("SELECT 1 FROM #{TABLE} WHERE audio_job_id = #{Integer(job_id)} FOR UPDATE") if available?
+      return unless available?
+
+      connection.select_value("SELECT 1 FROM ai_audio_collection_reviews WHERE audio_job_id = $1 FOR UPDATE", "Hold AI collection review", [ job_id_bind(job_id) ])
     end
 
     # 反映のときに素材のファイルが無かったジョブに、ファイルができてからタグを付ける。反映していなければ何もしない
