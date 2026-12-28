@@ -18,7 +18,7 @@ module AiMaterials
 
       # undetermined … 応答は届いたが、採用できるかの判定が残っていないもの
       VERDICTS = %w[answered unusable provider_error no_answer undetermined].freeze
-      OPERATIONS = %w[transcription summary collection_review].freeze
+      OPERATIONS = %w[transcription summary collection_review material_boundary].freeze
       STAGES = %w[text station_names].freeze
       KEY = /\A(?:t(?<request>[1-9][0-9]{0,18})|(?<kind>[pce])(?<event>[1-9][0-9]{0,18})(?:\.(?<index>[0-9]{1,3}))?)\z/
       UUID = /\A\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/

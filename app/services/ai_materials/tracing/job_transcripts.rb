@@ -18,6 +18,7 @@ module AiMaterials
         changes = changes_by_segment(rows)
         @missing = TranscriptRecovery.missing_ranges(@job)
         { data: rows.map { |segment| segment_json(segment, delivered[segment.id] || [], changes[segment.id] || []) },
+          material_boundaries: number == 1 ? @job.boundary_review&.fetch("boundaries", nil) : nil,
           unassigned: unassigned, meta: { current_page: number, per_page: PER_PAGE, total_count: total, total_pages: [ (total.to_f / PER_PAGE).ceil, 1 ].max } }
       end
 

@@ -48,7 +48,11 @@ module AiMaterials
 
         case @job.state
         when "queued" then { status: ended? ? "cancelled" : "waiting", reason: (@job.browser_vad_pending? ? "browser_vad" : "queue"), **times }
-        when "running" then { status: "running", reason: @job.split_stage, **times }
+        when "running"
+          # 区間の候補はそろっている。素材が確定して揃うのは文字起こしの後なので、まだ終わったとはしない。
+          return { status: "running", reason: "material_#{@job.material_phase}", counts: { segments: @segment_count }, **times.except(:finished_at) } if @job.materials_pending?
+
+          { status: "running", reason: @job.split_stage, **times }
         when "failed" then { status: "failed", reason: @job.error_code, **times, finished_at: iso(event("failed", "split")&.created_at) }
         else { status: "succeeded", counts: { segments: @segment_count }, **times }
         end
@@ -57,7 +61,7 @@ module AiMaterials
       def transcription
         return { status: "unrecorded" } if @options.nil? && @analyses.empty?
         return { status: "not_applicable", reason: "not_requested" } if @options && @options["transcription"] == "none" && @analyses.empty?
-        return before_split if @job.state != "completed"
+        return before_split unless @job.state == "completed" || %w[transcribing finalizing].include?(@job.material_phase)
         return { status: "not_applicable", reason: "no_segments" } if @segment_count.zero?
 
         states = @analyses.pluck(:transcription)
