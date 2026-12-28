@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_29_050000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_29_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -60,6 +60,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_29_050000) do
     t.datetime "updated_at", null: false
     t.datetime "admitted_at"
     t.boolean "refund_on_failure", default: true, null: false
+    t.bigint "merged_from_id"
     t.index "COALESCE(admitted_at, created_at)", name: "index_ai_audio_analysis_usages_on_accounting_time"
     t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
     t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
@@ -137,6 +138,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_29_050000) do
     t.jsonb "recognition_ranges"
     t.bigint "start_ms", null: false
     t.datetime "updated_at", null: false
+    t.boolean "may_continue"
+    t.bigint "silence_before_ms"
     t.index [ "ai_audio_job_id", "position" ], name: "index_ai_audio_segments_on_ai_audio_job_id_and_position", unique: true
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
     t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"
