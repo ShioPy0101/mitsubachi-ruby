@@ -413,13 +413,27 @@ module AiMaterials
         source_filename: source.filename, folder_name: folder&.name || source.name, items: records,
         snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
       }
-      # 補正が利用枠を待つ間に素材のファイルができると snapshot は変わるが、補正が読む内容は変わらない。Go は、これが
-      # 同じなら保存済みの結果の続きから進め、同じ素材をモデルに送り直さない。
-      if job.material_phase
-        input[:content_key] = Digest::SHA256.hexdigest(records.map { |record| record.slice(:id, :start_ms, :end_ms, :raw, :corrected, :transcript_missing) }.to_json)
-      end
       input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
+      input[:content_key] = content_key(input, segments, items) if job.material_phase
       { input: input, source: source, folder: folder, analyses: analyses, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    # 補正が利用枠を待つ間に素材のファイルができると snapshot は変わるが、補正が読む内容は変わらない。Go は、これが
+    # 同じなら保存済みの結果の続きから進め、同じ素材をモデルに送り直さない。
+    #
+    # モデルに渡す入力のすべて（語、録音名、フォルダ名、振り分け先の候補を含む）から求め、ファイルができたことだけで
+    # 変わるものを除く。後から入力に加えた項目も自動で含まれるので、除くものだけをここで決める。
+    # - snapshot と、ファイルができた後は尋ねない境界の印
+    # - 分割が付けた仮の素材名。利用者が付けた名前は残すので、変えれば補正し直す
+    # タグは snapshot と同じく含めない（#input が後から加える）。
+    def content_key(input, segments, items)
+      records = input.fetch(:items).zip(segments).map do |record, segment|
+        provisional = /(\A|_)#{Regexp.escape(AiAudioSegment.provisional_name(segment.position))}(（\d+）)?\z/
+        item = items.fetch(segment.drive_item_id)
+        unnamed = item.id == segment.ai_audio_job.source_id || item.name.match?(provisional)
+        record.except(:may_continue, :silence_ms, *(:filename if unnamed))
+      end
+      Digest::SHA256.hexdigest(input.except(:snapshot, :items).merge(items: records).to_json)
     end
 
     # 命名のみ：区間ごとの補正結果は保存し、元ファイルは移動・分割せず名前（拡張子は残す）だけを変える。

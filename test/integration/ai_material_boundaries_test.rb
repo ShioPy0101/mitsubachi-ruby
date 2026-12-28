@@ -139,6 +139,54 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_equal [ nil, "transcript_missing", "no_speech" ], reasons
   end
 
+  test "境界から離れていても、文字起こしの欠けた素材の前後は尋ねない" do
+    job = split!([ [ 0, 2_000 ], [ 3_000, 23_000 ], [ 24_000, 26_000 ], [ 27_000, 28_000 ] ])
+    lease = @batches.claim
+    answer = result(lease, %w[一 二 三 四])
+    # 2つ目の素材の中ほど。どちらの境界からも5秒以上離れている。
+    answer["recovery"] = { "status" => "partial", "reasons" => [ "provider_incomplete" ], "missing" => [ { "start_ms" => 11_000, "end_ms" => 13_000 } ], "gaps" => [] }
+    @batches.complete(lease[:id], lease[:lease_token], answer)
+    assert_equal [ nil, nil, nil, true ], read_review!(job)["items"].pluck("may_continue")
+  end
+
+  test "保存済みの補正結果は、モデルに渡す内容が変わったら使わない" do
+    # 保存形式を指定したジョブでは、仮の素材名に録音名が付く。
+    job = split!([ [ 0, 2_000 ], [ 3_000, 4_000 ] ], settings: { scope: "full", mode: "server", model: "auto", folder_mode: "original" })
+    transcribe!([ "まもなく2番線に", "電車がまいります。" ])
+    before = read_review!(job)
+    review_state!(job, state: "waiting", error_code: "quota_waiting")
+    lease = materials(:claim)
+    publish(lease, "complete", lease["intervals"], offset: 0)
+    key = -> { read_review!(job.reload)["content_key"] }
+    assert_equal before["content_key"], key.(), "ファイルができただけでは変わらない"
+
+    material = job.ai_audio_segments.order(:position).first.drive_item
+    word = job.ai_audio_transcript_words.order(:origin_ms).first
+    changes = {
+      "語の区切り" => [ word, { text: "まもなく2番線" } ], "録音名" => [ @source.reload, { name: "別の録音" } ],
+      "フォルダ名" => [ job.output_folder, { name: "別のフォルダ" } ], "利用者が付けた素材名" => [ material, { name: "到着放送" } ]
+    }
+    changes.each do |label, (record, change)|
+      previous = record.attributes.slice(*change.keys.map(&:to_s))
+      record.update_columns(change)
+      assert_not_equal before["content_key"], key.(), label
+      record.update_columns(previous)
+    end
+    assert_equal before["content_key"], key.()
+  end
+
+  test "振り分け先の候補が変わったら、保存済みの補正結果を使わない" do
+    destination = @organization.drive_items.create!(name: "振り分け先", owner_user: @actor, item_type: :directory)
+    job = split!([ [ 0, 2_000 ], [ 3_000, 4_000 ] ], settings: { scope: "full", mode: "server", model: "auto", routing: true }, destination: destination)
+    transcribe!([ "まもなく2番線に", "電車がまいります。" ])
+    before = read_review!(job)
+    assert before.key?("destinations")
+    @organization.drive_items.create!(name: "到着", owner_user: @actor, item_type: :directory, parent_id: job.destination_id)
+    after = read_review!(job)
+    assert_not_equal before["destinations"], after["destinations"]
+    assert_not_equal before["content_key"], after["content_key"]
+  end
+
   test "候補の境界をまたいで素材を決められなかった語は、結合した素材の語になる" do
     job = split!([ [ 0, 2_000 ], [ 3_000, 4_000 ] ])
     lease = @batches.claim
@@ -454,15 +502,16 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     { id: id, title: title, summary: summary, text: text, formatted: nil, model: "gemini-3.5-flash-lite", **more }
   end
 
-  def start!(source: @source, settings: nil)
+  def start!(source: @source, settings: nil, destination: nil)
     input = { "source_ids" => [ source.id ], "submission_id" => SecureRandom.uuid, "organize" => true }
     input["settings"] = settings.deep_stringify_keys if settings
+    input["destination_id"] = destination.id if destination
     AiMaterials::StartSubmission.new(user: @actor, membership: @membership, organization: @organization, mode: "drive", input: input).call
     AiMaterials::WorkerJobs.new.claim
   end
 
-  def split!(intervals, source: @source, deferred: true, maximum_batch_ms: AiMaterials::BatchTranscription::MAXIMUM_MS, cuts: nil, settings: nil)
-    lease = start!(source: source, settings: settings)
+  def split!(intervals, source: @source, deferred: true, maximum_batch_ms: AiMaterials::BatchTranscription::MAXIMUM_MS, cuts: nil, settings: nil, destination: nil)
+    lease = start!(source: source, settings: settings, destination: destination)
     assert lease.dig(:split_options, "defer_materials")
     response = post_split(lease, "complete", intervals, offset: 0, deferred: deferred, batches: plan(intervals, maximum_batch_ms), cuts: cuts)
     assert_equal 200, response.status, response.body
