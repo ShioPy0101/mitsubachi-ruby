@@ -3622,6 +3622,9 @@ paths:
             the recording has no station names to check or its AI usage policy left
             proper noun correction off; see processing_options.proper_noun_correction). Unfinished text and names
             are never returned; files and folders change when its state is succeeded.
+            material_phase is null when the files are made with the split. Otherwise it tells how far the materials are:
+            candidates, transcribing, finalizing or finalized. Until finalized, state is running (or failed), generated_count
+            counts candidates of which some may be merged, and no material file is listed.
         "404":
           $ref: "#/components/responses/NotFound"
   /api/v1/organizations/{organization_id}/ai_audio_jobs/{ai_audio_job_id}/analyses:
@@ -3761,6 +3764,8 @@ paths:
         conditions separates the user's request, the settings fixed at the start and the models used; what was not stored
         stays null. stages use succeeded, failed, running, waiting, cancelled, not_applicable, blocked and unrecorded, and
         partial or no_result when a stage ended but only some, or none, of its targets have a result.
+        material_boundaries (null when the materials did not wait for the transcription) lists the candidates found by
+        silence, the result, reason and decider of each boundary, and the final segments, without what was said.
       responses:
         "200": { description: "Job, conditions, stages, audio lengths, materials, batches, events and provider requests. No transcript content." }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -3774,7 +3779,7 @@ paths:
       parameters:
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
       responses:
-        "200": { description: "Per material: assigned, text_model, corrected, changes and delivered; and the words assigned to no material." }
+        "200": { description: "Per material: assigned, text_model, corrected, changes and delivered; the words assigned to no material; and, on page 1, material_boundaries with the text on both sides of each boundary." }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: The audio job was not found. }
         "503": { description: "The access could not be recorded, so nothing is returned." }
@@ -3789,7 +3794,7 @@ paths:
         (gateway_call), each row has only its own outcome.
       parameters:
         - { name: request_id, in: query, schema: { type: string }, description: "t54, p120.0, e7 or c9.1. A bare number is a transcription request." }
-        - { name: operation, in: query, schema: { type: string, enum: [transcription, summary, collection_review] } }
+        - { name: operation, in: query, schema: { type: string, enum: [transcription, summary, collection_review, material_boundary] } }
         - { name: stage, in: query, schema: { type: string, enum: [text, station_names] } }
         - { name: verdict, in: query, schema: { type: string, enum: [answered, unusable, provider_error, no_answer, undetermined] } }
         - { name: audio_job_id, in: query, schema: { type: integer, minimum: 1 } }
