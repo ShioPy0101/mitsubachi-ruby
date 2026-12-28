@@ -3765,7 +3765,7 @@ paths:
         stays null. stages use succeeded, failed, running, waiting, cancelled, not_applicable, blocked and unrecorded, and
         partial or no_result when a stage ended but only some, or none, of its targets have a result.
         material_boundaries (null when the materials did not wait for the transcription) lists the candidates found by
-        silence, the result, reason and decider of each boundary, and the final segments, without what was said.
+        silence, the silence, answer, result and reason of each boundary, and the final segments, without what was said.
       responses:
         "200": { description: "Job, conditions, stages, audio lengths, materials, batches, events and provider requests. No transcript content." }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -3794,7 +3794,7 @@ paths:
         (gateway_call), each row has only its own outcome.
       parameters:
         - { name: request_id, in: query, schema: { type: string }, description: "t54, p120.0, e7 or c9.1. A bare number is a transcription request." }
-        - { name: operation, in: query, schema: { type: string, enum: [transcription, summary, collection_review, material_boundary] } }
+        - { name: operation, in: query, schema: { type: string, enum: [transcription, summary, collection_review] } }
         - { name: stage, in: query, schema: { type: string, enum: [text, station_names] } }
         - { name: verdict, in: query, schema: { type: string, enum: [answered, unusable, provider_error, no_answer, undetermined] } }
         - { name: audio_job_id, in: query, schema: { type: integer, minimum: 1 } }
