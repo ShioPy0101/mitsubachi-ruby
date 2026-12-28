@@ -14,3 +14,6 @@ Rails.application.config.filter_parameters += [ /\A(?:transcription|corrected_tr
 
 # Discord の OAuth のコールバックで受け取る認可コードと照合値。
 Rails.application.config.filter_parameters += [ /\Acode\z/, /\Astate\z/ ]
+
+# 紹介リンクの経路。識別子から、誰のリンクで登録したかをログの上でたどれないようにする。
+Rails.application.config.filter_parameters += [ :referral_route ]

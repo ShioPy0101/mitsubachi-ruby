@@ -74,6 +74,9 @@
 - 残り0回（枯渇）は回数を足すと再開する。`revoked_at`（無効化）は元に戻せない
 - `organization_reservations.registrant_user_id` の一意制約で、1人が複数のテナントを作ることを DB でも防ぐ
 - リンクは誰でも手に入るため、メールアドレスを確かめるまで `users` を作らず変更もしない。登録済みのアドレスにはログイン用のリンクを送り、応答を変えない
+- 紹介リンクの経路（`ReferralRoute`）は LP が作り、ブラウザから届く未検証の値。認証・認可・受付の判定には使わない。Discord での登録だけが受け取り、認可画面へ移動する間は `discord_authentication_requests`、登録の確定後は `organization_reservations.referral_route` に残す。登録済みの利用者のログインでは残さない
+- 紹介リンクで登録方法を Discord に絞るのは画面の役割。サーバーは元の招待リンクの `registration_method` だけを強制するので、経路を消したり作ったりしても、できることは元のリンクより広がらない
+- 経路の要素は `{ id, source, ts }`。同じ `id` を含む登録は同じコピーから伝わったもので、`OrganizationSignupLinks::ReferralPropagation` が、コピーごとに直接の登録者と、その先を含む登録数を求める。同じリンクは何人でも開け、経路も時刻も書き換えられるため、誰がコピーしたか・誰が誰を紹介したかは断定しない。監査の記録にも使わない
 - 登録メールには、申し込んだ人が決められる文字列（組織名）を載せない。発行者の名前とメールアドレスも公開しない
 
 ## Discord Authentication

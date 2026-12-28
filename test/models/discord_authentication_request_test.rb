@@ -6,7 +6,7 @@ class DiscordAuthenticationRequestTest < ActiveSupport::TestCase
     row = DiscordAuthenticationRequest.sole
     [ token, "state", "verifier" ].each { |value| assert_not_includes row.attributes.values.map(&:to_s), value }
     consumed = consume(token)
-    assert_equal [ "verifier", nil, users(:one).id ], consumed.to_h.values
+    assert_equal [ "verifier", nil, users(:one).id, nil ], consumed.to_h.values
     assert_nil row.reload.code_verifier_ciphertext
     assert_nil consume(token)
   end

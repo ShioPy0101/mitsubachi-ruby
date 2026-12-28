@@ -5,7 +5,7 @@ class DiscordAuthenticationRequest < ApplicationRecord
   VERIFIER_SALT = "mitsubachi discord authentication code verifier"
 
   # 使用した要求から取り出した値。
-  Consumed = Data.define(:code_verifier, :organization_signup_link_id, :user_id)
+  Consumed = Data.define(:code_verifier, :organization_signup_link_id, :user_id, :referral_route)
 
   belongs_to :organization_signup_link, optional: true
   # アカウント連携を始めた利用者。登録とログインでは nil。
@@ -14,10 +14,10 @@ class DiscordAuthenticationRequest < ApplicationRecord
   scope :expired, ->(now = Time.current) { where(expires_at: ..now) }
 
   # @return [String] 認証を始めたブラウザの Cookie にだけ置く ID。DB には残らない
-  def self.issue!(state:, code_verifier:, organization_signup_link: nil, user: nil)
+  def self.issue!(state:, code_verifier:, organization_signup_link: nil, user: nil, referral_route: nil)
     token = SecureRandom.urlsafe_base64(32)
     create!(token_digest: digest(token), state_digest: digest(state), code_verifier_ciphertext: encryptor.encrypt_and_sign(code_verifier),
-      organization_signup_link: organization_signup_link, user: user, expires_at: TTL.from_now)
+      organization_signup_link: organization_signup_link, user: user, referral_route: referral_route, expires_at: TTL.from_now)
     token
   end
 
@@ -38,7 +38,8 @@ class DiscordAuthenticationRequest < ApplicationRecord
       request.update!(used_at: Time.current, code_verifier_ciphertext: nil)
       next unless ActiveSupport::SecurityUtils.secure_compare(request.state_digest, digest(state))
 
-      Consumed.new(code_verifier: code_verifier, organization_signup_link_id: request.organization_signup_link_id, user_id: request.user_id)
+      Consumed.new(code_verifier: code_verifier, organization_signup_link_id: request.organization_signup_link_id, user_id: request.user_id,
+        referral_route: request.referral_route)
     end
   end
 

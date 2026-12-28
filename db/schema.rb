@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_28_000300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_28_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -398,12 +398,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_000300) do
     t.datetime "expires_at", null: false
     t.datetime "used_at"
     t.datetime "created_at", null: false
+    t.jsonb "referral_route"
     t.index [ "expires_at" ], name: "index_discord_authentication_requests_on_expires_at"
     t.index [ "organization_signup_link_id" ], name: "index_discord_authentication_requests_on_signup_link_id"
     t.index [ "token_digest" ], name: "index_discord_authentication_requests_on_token_digest", unique: true
     t.index [ "user_id" ], name: "index_discord_authentication_requests_on_user_id"
     t.check_constraint "(used_at IS NULL) = (code_verifier_ciphertext IS NOT NULL)", name: "discord_authentication_requests_verifier_until_used"
     t.check_constraint "organization_signup_link_id IS NULL OR user_id IS NULL", name: "discord_authentication_requests_single_purpose"
+    t.check_constraint "referral_route IS NULL OR organization_signup_link_id IS NOT NULL", name: "discord_authentication_requests_referral_requires_signup_link"
   end
 
   create_table "drive_item_access_logs", force: :cascade do |t|
@@ -628,6 +630,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_000300) do
     t.datetime "updated_at", null: false
     t.bigint "organization_signup_link_id"
     t.bigint "registrant_user_id"
+    t.jsonb "referral_route"
     t.index [ "ai_usage_policy_id" ], name: "index_organization_reservations_on_ai_usage_policy_id"
     t.index [ "created_by_user_id" ], name: "index_organization_reservations_on_created_by_user_id"
     t.index [ "organization_id" ], name: "index_organization_reservations_on_organization_id", unique: true
@@ -636,6 +639,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_000300) do
     t.check_constraint "(organization_id IS NULL) = (completed_at IS NULL)", name: "organization_reservations_completion"
     t.check_constraint "(organization_signup_link_id IS NULL) = (registrant_user_id IS NULL)", name: "organization_reservations_signup_registrant"
     t.check_constraint "completed_at IS NULL OR cancelled_at IS NULL", name: "organization_reservations_single_outcome"
+    t.check_constraint "referral_route IS NULL OR organization_signup_link_id IS NOT NULL", name: "organization_reservations_referral_requires_signup_link"
   end
 
   create_table "organization_signup_links", force: :cascade do |t|
