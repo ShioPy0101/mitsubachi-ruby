@@ -590,7 +590,8 @@ module AiMaterials
     # 一括処理のバッチはどちらにも含めない（先に送ると、残りの録音とまとめられず要求が増える）。
     def ready_batches(now, planned: false)
       relation = AiAudioTranscriptionBatch.available(now).joins(:ai_audio_job)
-        .where(ai_audio_jobs: { state: "completed", cloud_transcription_provider: "gemini_transcribe" })
+        .where(ai_audio_jobs: { cloud_transcription_provider: "gemini_transcribe" })
+        .where("ai_audio_jobs.state = 'completed' OR (ai_audio_jobs.state = 'running' AND ai_audio_jobs.material_phase = 'transcribing')")
       relation = if planned
         # 組の一部がまだ送られているか、結果を1つずつ保存している途中なら、残りがそろうまで待つ。
         relation.where.not(dispatch_group: nil).where(<<~SQL, now: now)
@@ -617,7 +618,7 @@ module AiMaterials
     end
 
     def eligible?(job)
-      job.batch_transcription? && job.state_completed? &&
+      job.batch_transcription? && job.transcribable? &&
         job.organization_membership.organization_id == job.organization_id &&
         AnalysisAccess.allowed?(job.organization_membership, "transcription") &&
         ProcessingOptions.permits?(job, "transcription") &&

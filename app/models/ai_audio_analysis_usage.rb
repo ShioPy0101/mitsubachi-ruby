@@ -20,11 +20,14 @@ class AiAudioAnalysisUsage < ApplicationRecord
       ai_audio_analysis_usages.state <> 'unknown' OR (NOT ai_audio_analysis_usages.refund_on_failure AND NOT EXISTS (
         SELECT 1 FROM ai_audio_analysis_usages AS later
         WHERE later.ai_audio_analysis_id = ai_audio_analysis_usages.ai_audio_analysis_id
+          AND later.merged_from_id IS NOT DISTINCT FROM ai_audio_analysis_usages.merged_from_id
           AND later.operation = ai_audio_analysis_usages.operation
           AND (later.state IN ('reserved', 'consumed') OR (later.state = 'unknown' AND NOT later.refund_on_failure))
           AND later.id > ai_audio_analysis_usages.id))
     SQL
   }
+  # 再試行の上限に数える試行。候補の結合で付け替えた行は、別の候補の試行なので数えない。
+  scope :attempts, ->(operation) { where(operation: operation, merged_from_id: nil).where.not(state: "released") }
   # 期間に数える時刻。受け付けた時刻（無ければ予約した時刻）。
   scope :accounted_since, ->(time) { where("COALESCE(ai_audio_analysis_usages.admitted_at, ai_audio_analysis_usages.created_at) >= ?", time) }
 

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_28_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_29_060000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -60,6 +60,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_010000) do
     t.datetime "updated_at", null: false
     t.datetime "admitted_at"
     t.boolean "refund_on_failure", default: true, null: false
+    t.bigint "merged_from_id"
     t.index "COALESCE(admitted_at, created_at)", name: "index_ai_audio_analysis_usages_on_accounting_time"
     t.index [ "ai_audio_analysis_id" ], name: "index_ai_audio_analysis_usages_on_ai_audio_analysis_id"
     t.index [ "created_at" ], name: "index_ai_audio_analysis_usages_on_created_at"
@@ -112,8 +113,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_010000) do
     t.string "source_sha256"
     t.bigint "source_duration_ms"
     t.bigint "ai_audio_submission_id"
+    t.string "material_phase"
+    t.jsonb "boundary_review"
     t.index [ "ai_audio_submission_id" ], name: "index_ai_audio_jobs_on_ai_audio_submission_id"
     t.index [ "destination_id" ], name: "index_ai_audio_jobs_on_destination_id"
+    t.index [ "id" ], name: "idx_ai_audio_jobs_material_pending", where: "((material_phase)::text = ANY ((ARRAY['transcribing'::character varying, 'finalizing'::character varying])::text[]))"
     t.index [ "organization_id" ], name: "index_ai_audio_jobs_on_organization_id"
     t.index [ "organization_membership_id", "submission_id", "source_id" ], name: "idx_ai_audio_job_request", unique: true
     t.index [ "organization_membership_id" ], name: "index_ai_audio_jobs_on_organization_membership_id"
@@ -121,6 +125,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_010000) do
     t.index [ "source_id" ], name: "index_ai_audio_jobs_on_source_id"
     t.index [ "state", "id" ], name: "index_ai_audio_jobs_on_state_and_id"
     t.check_constraint "cloud_transcription_provider::text = ANY (ARRAY['whisper'::character varying, 'gemini_transcribe'::character varying]::text[])", name: "ai_audio_jobs_cloud_transcription_provider"
+    t.check_constraint "material_phase IS NULL OR (material_phase::text = ANY (ARRAY['candidates'::character varying, 'transcribing'::character varying, 'finalizing'::character varying, 'finalized'::character varying]::text[]))", name: "ai_audio_jobs_material_phase"
     t.check_constraint "state::text = ANY (ARRAY['queued'::character varying, 'running'::character varying, 'completed'::character varying, 'failed'::character varying]::text[])", name: "ai_audio_jobs_state"
   end
 
@@ -133,6 +138,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_28_010000) do
     t.jsonb "recognition_ranges"
     t.bigint "start_ms", null: false
     t.datetime "updated_at", null: false
+    t.boolean "may_continue"
+    t.bigint "silence_before_ms"
     t.index [ "ai_audio_job_id", "position" ], name: "index_ai_audio_segments_on_ai_audio_job_id_and_position", unique: true
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_segments_on_ai_audio_job_id"
     t.index [ "drive_item_id" ], name: "index_ai_audio_segments_on_drive_item_id"

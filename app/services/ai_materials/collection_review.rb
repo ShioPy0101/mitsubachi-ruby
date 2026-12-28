@@ -3,6 +3,8 @@ module AiMaterials
     class Unavailable < StandardError; end
     # The materials changed after the review read them: the plan is stale.
     class SourceChanged < Unavailable; end
+    # 素材のファイルを作っている途中。少し待てば読める。
+    class NotReady < StandardError; end
     class InvalidOutput < StandardError; end
 
     TABLE = "ai_audio_collection_reviews"
@@ -29,7 +31,7 @@ module AiMaterials
     def self.pending_drive_item_ids(organization_id, file_ids)
       return Set.new if file_ids.empty? || !available?
 
-      AiAudioSegment.joins(:ai_audio_job)
+      AiAudioSegment.materialized
         .joins("INNER JOIN #{TABLE} ON #{TABLE}.audio_job_id = ai_audio_jobs.id")
         .where(drive_item_id: file_ids, ai_audio_jobs: { organization_id: organization_id })
         .where(TABLE => { state: %w[waiting running applying failed] })
@@ -45,6 +47,7 @@ module AiMaterials
         "AND review.state IN ('waiting', 'running', 'applying'))")
     end
 
+    # 結合した素材では、結果の本文は元の候補ごとに分かれている。つないだ本文は、反映のときに素材の補正結果にしてある。
     def self.final_texts(job_id)
       return {} unless job_id && available?
 
@@ -54,7 +57,31 @@ module AiMaterials
       SQL
       return {} unless result
 
-      JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
+      texts = JSON.parse(result).fetch("items").to_h { |item| [ item.fetch("id"), item["text"] ] }
+      joined = AiAudioJob.where(id: job_id).pick(Arel.sql("boundary_review->'members'")).to_h.select { |_, members| members.any? { |id| texts[id] } }
+      return texts if joined.empty?
+
+      texts.merge(AiAudioAnalysis.where(ai_audio_segment_id: joined.keys).pluck(:ai_audio_segment_id, Arel.sql("summary->>'corrected_transcription'")).to_h)
+    end
+
+    # 素材を候補のまま確定する間、Go が全体補正を始めないようにする（始まっていれば、その状態が見えるまで待つ）。
+    def self.hold(job_id)
+      return unless available?
+
+      connection.select_value("SELECT 1 FROM ai_audio_collection_reviews WHERE audio_job_id = $1 FOR UPDATE", "Hold AI collection review", [ job_id_bind(job_id) ])
+    end
+
+    # 反映のときに素材のファイルが無かったジョブに、ファイルができてからタグを付ける。反映していなければ何もしない
+    # （後で反映するときに付く）。
+    #
+    # @param items [Hash{Integer => DriveItem}] 補正を尋ねた区間の ID から、そのファイル
+    # @return [Hash] 監査に残す件数
+    def self.assign_tags!(job, items)
+      return {} unless available?
+
+      offered, selected = connection.select_rows("SELECT input->'tags', result->'tags' FROM #{TABLE} WHERE audio_job_id = #{job.id} AND state = 'succeeded'").first
+      offered, selected = [ offered, selected ].map { |value| value.is_a?(String) ? JSON.parse(value) : value }
+      AutoTagging.new(job).apply!(offered: offered, selected: selected, items: items)
     end
 
     # 確定した結果が、意思決定モデルの判断を経たものか。経ていなければ、文章生成モデルの結果がそのまま最終結果である。
@@ -100,7 +127,7 @@ module AiMaterials
           analyses.each do |analysis|
             next unless analysis.transcription_state == "succeeded" && analysis.transcription.present?
 
-            if analysis.ai_audio_analysis_usages.where(operation: "summary").where.not(state: "released").count >= SegmentAnalyses::MAX_ATTEMPTS
+            if analysis.ai_audio_analysis_usages.attempts("summary").count >= SegmentAnalyses::MAX_ATTEMPTS
               raise SegmentAnalyses::Rejected, "解析の再試行上限に達しました"
             end
 
@@ -194,6 +221,8 @@ module AiMaterials
           apply_source_name!(job, token, data, saved, plan, edits)
           next
         end
+        # 素材のファイルはまだ無い。補正した本文を候補に反映してから、答えに従って区間を確定する。
+        pending = job.materials_pending?
 
         renamed_count = 0
         # 名前の案があったか、案を使ったかの記録。反映が済んだことと、名前が付いたことは別なので分けて残す。
@@ -204,6 +233,8 @@ module AiMaterials
           analysis = data.fetch(:analyses).fetch(segment.id)
           save_organized_analysis!(analysis, edit) if job.two_stage_collection?
           TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
+          next if pending
+
           title = job.keep_names? ? nil : clean_name(edit.fetch("title", nil))
           titles << title
           next if title.nil? || title == item.name.sub(/\A\d{3}[-_](?=.)/, "")
@@ -212,6 +243,13 @@ module AiMaterials
           siblings = job.organization.drive_items.active.where(parent_id: item.parent_id, extension: item.extension).where.not(id: item.id)
           item.update!(name: available_folder_name(siblings, name))
           renamed_count += 1
+        end
+        if pending
+          offered = saved.fetch("items").filter_map { |before| before["id"] if before["may_continue"] == true }.to_set
+          MaterialFinalization.new.settle_reviewed!(job, offered: offered, edits: edits)
+          # 名前は素材を登録するときに付く。案と同じ名前の素材はまだ無いので、案の数だけ変わる。
+          titles = job.keep_names? ? [] : job.ai_audio_segments.reload.includes(:ai_audio_analysis).map { |segment| segment.ai_audio_analysis.summary&.fetch("filename_title", nil).presence }
+          renamed_count = titles.compact.size
         end
         TranscriptSentences.rebuild!(job)
         unless job.keep_names?
@@ -250,11 +288,12 @@ module AiMaterials
           revised = edits.fetch(before.fetch("id"))["text"]
           revised.present? && revised != (before["corrected"].presence || before["raw"])
         end
-        tagging = assign_tags!(job, data, saved, plan)
+        # ファイルができる前なら、タグは素材を登録し終えたときに付ける（MaterialFinalization#complete）。
+        tagging = pending ? {} : assign_tags!(job, data, saved, plan)
         AiAuditEvent.create!(
           organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
           audio_job_id: job.id, event: "completed", operation: "collection_review",
-          details: { source_id: source.id, output_folder_id: output&.id, segment_count: edits.size,
+          details: { source_id: source.id, output_folder_id: output&.id, segment_count: pending ? job.ai_audio_segments.size : edits.size,
             corrected_count: corrected_count, renamed_count: renamed_count,
             folder_renamed: output&.name != previous_folder[0], folder_moved: output&.parent_id != previous_folder[1], naming: naming.presence, **tagging,
             **(job.keep_names? ? { keep_names: true } : {}) }.compact
@@ -294,9 +333,11 @@ module AiMaterials
             AND lease_token = #{connection.quote(token)} AND lease_expires_at > CURRENT_TIMESTAMP
           FOR UPDATE
         SQL
+        raise NotReady if review && state == "running" && job.state_running? && job.material_phase == "finalizing"
+
         membership = job.organization_membership
         policy = AccessPolicy.new(user: membership.user, organization: job.organization)
-        unless review && job.state_completed? && job.processing_options&.fetch("gemini") &&
+        unless review && (job.state_completed? || MaterialFinalization.reviewable?(job)) && job.processing_options&.fetch("gemini") &&
             membership.active? && membership.organization_id == job.organization_id &&
             policy.enabled? && ProcessingOptions.permits?(job, "summary")
           raise Unavailable
@@ -319,9 +360,12 @@ module AiMaterials
     end
 
     def snapshot(job)
-      segments = job.ai_audio_segments.order(:position).to_a
+      segments = job.ai_audio_segments.order(:position).includes(:ai_audio_analysis).to_a
       analyses = AiAudioAnalysis.where(ai_audio_segment_id: segments.map(&:id)).order(:id).lock.index_by(&:ai_audio_segment_id)
       naming_only = job.naming_only?
+      # 候補の区間は、素材のファイルを作るまで元ファイルの範囲を指す。
+      pending = job.materials_pending?
+      offered = MaterialFinalization.offer(job, segments)
       ids = [ job.source_id, job.output_folder_id, *segments.map(&:drive_item_id) ].compact
       items = job.organization.drive_items.active.where(id: ids).order(:id).lock.index_by(&:id)
       source = items.fetch(job.source_id) { raise Unavailable }
@@ -338,7 +382,7 @@ module AiMaterials
       records = segments.map do |segment|
         item = items.fetch(segment.drive_item_id) { raise Unavailable }
         analysis = analyses[segment.id]
-        material = naming_only ? item.id == source.id : item.extension == "mp3" && item.parent_id == (folder&.id || job.destination_id)
+        material = naming_only || pending ? item.id == source.id : item.extension == "mp3" && item.parent_id == (folder&.id || job.destination_id)
         unless item.file? && material &&
             analysis&.transcription_state == "succeeded" && item.file_hash == analysis.source_sha256 &&
             !analysis.invalid_browser_transcript? &&
@@ -351,7 +395,7 @@ module AiMaterials
         identity << [ item.id, item.name, item.updated_at, analysis.updated_at, item.file_hash ]
         {
           id: segment.id, position: segment.position, start_ms: segment.start_ms, end_ms: segment.end_ms,
-          filename: item.filename, raw: analysis.transcription.to_s,
+          filename: pending ? "#{AiAudioSegment.provisional_name(segment.position)}.mp3" : item.filename, raw: analysis.transcription.to_s,
           # The material's words, which the review may mark as sentence starts (bounded like the Gateway input).
           units: TranscriptWords.display_words(segment).limit(1001).pluck(:text).then { |units| units.size <= 1000 ? units : nil },
           corrected: analysis.summary&.fetch("corrected_transcription", nil),
@@ -359,7 +403,9 @@ module AiMaterials
           proposed_filename: analysis.summary&.fetch("filename_title", nil),
           entities: analysis.summary&.fetch("entities", []) || [],
           # 欠けた発話をモデルに補わせないための印。欠けの無い素材では項目ごと省き、これまでの入力（と snapshot）を変えない。
-          **(TranscriptRecovery.missing?(segment, missing) ? { transcript_missing: true } : {})
+          **(TranscriptRecovery.missing?(segment, missing) ? { transcript_missing: true } : {}),
+          # 直前の素材と同じ一続きの放送かを尋ねる境界。
+          **(offered.key?(segment.id) ? { may_continue: true, silence_ms: offered[segment.id] } : {})
         }
       end
       # 命名のみでは、録音全体に提案された名前（folder_title）を元ファイルの名前にする。
@@ -368,7 +414,26 @@ module AiMaterials
         snapshot: Digest::SHA256.hexdigest([ identity, records ].to_json)
       }
       input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
+      input[:content_key] = content_key(input, segments, items) if job.material_phase
       { input: input, source: source, folder: folder, analyses: analyses, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    # 補正が利用枠を待つ間に素材のファイルができると snapshot は変わるが、補正が読む内容は変わらない。Go は、これが
+    # 同じなら保存済みの結果の続きから進め、同じ素材をモデルに送り直さない。
+    #
+    # モデルに渡す入力のすべて（語、録音名、フォルダ名、振り分け先の候補を含む）から求め、ファイルができたことだけで
+    # 変わるものを除く。後から入力に加えた項目も自動で含まれるので、除くものだけをここで決める。
+    # - snapshot と、ファイルができた後は尋ねない境界の印
+    # - 分割が付けた仮の素材名。利用者が付けた名前は残すので、変えれば補正し直す
+    # タグは snapshot と同じく含めない（#input が後から加える）。
+    def content_key(input, segments, items)
+      records = input.fetch(:items).zip(segments).map do |record, segment|
+        provisional = /(\A|_)#{Regexp.escape(AiAudioSegment.provisional_name(segment.position))}(（\d+）)?\z/
+        item = items.fetch(segment.drive_item_id)
+        unnamed = item.id == segment.ai_audio_job.source_id || item.name.match?(provisional)
+        record.except(:may_continue, :silence_ms, *(:filename if unnamed))
+      end
+      Digest::SHA256.hexdigest(input.except(:snapshot, :items).merge(items: records).to_json)
     end
 
     # 命名のみ：区間ごとの補正結果は保存し、元ファイルは移動・分割せず名前（拡張子は残す）だけを変える。

@@ -29,6 +29,7 @@ SQL やサーバーログを直接見ずに、AI処理で何が起き、提供�
 | 提供元が 2xx 以外で返した本文 | 保存しない | なし |
 | 送信した音声 | 保存しない（開発環境の `MITSUBACHI_AI_CAPTURE_AUDIO_DIR` だけ） | なし |
 | 送信した音声の構成（元音声のどこを、どの順で送ったか） | `ai_audio_transcription_requests.parts` | あり |
+| 無音で求めた素材の候補、境界ごとの判断と前後の本文、確定した区間 | `ai_audio_jobs.boundary_review` | なし（今後の分から） |
 | 開始時の指定、その時点のポリシー | `ai_audio_submissions.requested_settings`・`policy_snapshot` | なし（今後の分から） |
 
 残っていないものは、画面でも API でも「保存していない」「記録がない」と理由を付けて示す。解析後のデータを生の応答として返したり、
@@ -54,6 +55,14 @@ Rails が展開できることと大きさを確かめてファイルに置く�
   除いた所の前後の語は、1つの文につながない（`TranscriptSentences` の gap）。
 - `recovery` が無いのは、何も除かなかった応答か、記録を始める前の要求。どちらかは区別できない。
 - 反復した語の並びは本文なので、詳細の JSON には語数だけを含め、`content/recovery` で読んだときに `operation_logs` に残す。
+
+## 素材の境界の判断
+
+無音で切った候補を結合したか、維持したかの記録（[素材の境界の検証](ai-material-boundaries.md)）。
+
+- 処理履歴の詳細の `material_boundaries` に、候補・境界ごとの無音の長さ・尋ねたか（`asked`）・全体補正の答え（`continues_previous`）・結果・理由と、確定した区間を返す。`decision.decided_by` は、答えで確定したなら `collection_review`、候補のまま確定したなら `fallback`。
+- 境界の前後の本文は、閲覧を記録する `transcripts` の応答（1ページ目）だけに含める。監査イベントと処理履歴の詳細には含めない。
+- モデルに尋ねるのは全体補正の要求の中なので、送信本文と生の応答は、その要求（`operation=collection_review`）で読める。
 
 ## 呼び出し1回の単位
 

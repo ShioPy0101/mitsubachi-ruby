@@ -88,7 +88,7 @@ module AiMaterials
     UNPLANNED = { state: "queued", dispatch_group: nil, attempts: 0, ai_audio_transcription_request_id: nil }.freeze
 
     def ready(now)
-      preparing = AiAudioJob.where("ai_audio_jobs.ai_audio_submission_id = ai_audio_submissions.id").where(state: %w[queued running])
+      preparing = AiAudioJob.preparing.where("ai_audio_jobs.ai_audio_submission_id = ai_audio_submissions.id")
       # 利用者が終えたブラウザ処理は再開を待たない。中断は再開できるので、進展がない時間で判断する。
       if BrowserRun.available?
         preparing = preparing.where("NOT EXISTS (SELECT 1 FROM #{BrowserRun::TABLE} AS run WHERE run.audio_job_id = ai_audio_jobs.id AND run.state = 'ended')")

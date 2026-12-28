@@ -17,11 +17,14 @@ module AiMaterials
 
       # 読み込み済みの区間から数える。詳細の応答は進み具合のために区間をすべて読んでいる。
       def count_for(job)
-        job.naming_only? ? 0 : job.ai_audio_segments.size
+        return 0 if job.naming_only?
+        return job.ai_audio_segments.size unless job.materials_pending?
+
+        job.ai_audio_segments.count { |segment| segment.drive_item_id != job.source_id }
       end
 
       def generated
-        AiAudioSegment.joins(:ai_audio_job).where("(ai_audio_jobs.processing_options->>'naming_only') IS DISTINCT FROM 'true'")
+        AiAudioSegment.materialized.where("(ai_audio_jobs.processing_options->>'naming_only') IS DISTINCT FROM 'true'")
       end
     end
 

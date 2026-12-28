@@ -16,7 +16,7 @@ module AiMaterials
           **row, output_folder: folder_json, destination_id: @job.destination_id,
           conditions: JobConditions.new(@job).to_h,
           stages: JobStages.new(@job, events: events, review: review).to_a,
-          audio: audio, materials: materials, batches: batches,
+          audio: audio, materials: materials, material_boundaries: material_boundaries, batches: batches,
           review: review&.slice("state", "error_code", "retry_count", "next_attempt_at", "updated_at"),
           events: events.last(EVENTS).map { |event| event_json(event) }, event_count: events.size,
           requests: RequestReport.new(requests).list
@@ -58,6 +58,22 @@ module AiMaterials
           preprocessing_ms compression_stages pauses_removed_ms stationary_removed_ms total_reduction_percent]
         { source_duration_ms: @job.source_duration_ms }.stringify_keys.compact
           .merge(split.slice(*keys)).merge(total.slice(*keys, "gap_ms", "logical_input_ms", "sent_audio_ms", "send_attempts", "transcribe_ms", "transcription_prepare_ms"))
+          .merge(published.slice("material_count", "material_ms", "encode_ms"))
+      end
+
+      # 分割の時点の素材の数と長さは候補のもの。文字起こしの後に作ったジョブでは、確定した素材の値で置き換える。
+      def published
+        events.reverse.find { |event| event.event == "completed" && event.operation == "material_publish" }&.[]("facts") || {}
+      end
+
+      # 無音で求めた候補から素材を確定するまでの判断。境界の本文は含めず、あることだけを伝える（本文は JobTranscripts）。
+      # 候補を経ないジョブでは nil。boundary_review が nil なら、まだ判定していない。
+      def material_boundaries
+        return unless @job.material_phase
+
+        review = @job.boundary_review || {}
+        { phase: @job.material_phase, candidates: review["candidates"], segments: review["segments"], decision: review["decision"],
+          decided_at: review["decided_at"], boundaries: review["boundaries"]&.map { |boundary| boundary.except("left", "right") } }
       end
 
       # 作った素材（命名のみでは、元ファイルの中の区間）。今の名前と状態を返し、別の組織へ移した素材は unavailable になる。

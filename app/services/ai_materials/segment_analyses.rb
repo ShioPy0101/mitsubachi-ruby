@@ -133,7 +133,7 @@ module AiMaterials
     end
 
     def enqueue_locked!(analysis, operation, changes = {})
-      if analysis.ai_audio_analysis_usages.where(operation: operation).where.not(state: "released").count >= MAX_ATTEMPTS
+      if analysis.ai_audio_analysis_usages.attempts(operation).count >= MAX_ATTEMPTS
         raise Rejected, "解析の再試行上限に達しました"
       end
 

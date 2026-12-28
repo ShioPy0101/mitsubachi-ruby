@@ -148,7 +148,7 @@ module AiMaterials
 
     # 分割の途中の録音も含めて最新を選ぶ（プレビューと同じ）。対象にするかは settled_jobs で決める。
     def latest_segments
-      AiAudioSegment.joins(:ai_audio_job).where(ai_audio_jobs: { organization_id: @organization.id })
+      AiAudioSegment.materialized.where(ai_audio_jobs: { organization_id: @organization.id })
         .where("ai_audio_segments.drive_item_id IN (SELECT id FROM items)")
         .select("DISTINCT ON (ai_audio_segments.drive_item_id) ai_audio_segments.*").order(:drive_item_id, id: :desc)
     end

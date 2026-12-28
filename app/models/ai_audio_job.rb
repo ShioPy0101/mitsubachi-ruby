@@ -21,6 +21,28 @@ class AiAudioJob < ApplicationRecord
     mode == "drive" ? where(ai_audio_submission_id: nil).or(where(ai_audio_submission_id: submissions)) : where(ai_audio_submission_id: submissions)
   }
 
+  # 一括文字起こしのジョブで、素材のファイルを全体補正の後に作るときの段階（AiMaterials::MaterialFinalization）。
+  #   candidates   … 無音で求めた区間（候補）を受け取っている途中
+  #   transcribing … 候補がそろい、文字起こしと全体補正を待っている。state は running のまま、リースは持たない
+  #   finalizing   … 区間を確定し、素材のファイルを作っている（失敗すれば state は failed になり、ここから再試行する）
+  #   finalized    … 素材ができた。state は completed
+  # NULL は候補を経ないジョブで、分割と同時にファイルを作る。
+  MATERIAL_PHASES = %w[candidates transcribing finalizing finalized].freeze
+
+  # 分割（区間の検出）がまだ終わっていないジョブ。文字起こしを待つ候補の区間は、分割を終えたものとして扱う。
+  scope :preparing, -> { where(state: %w[queued running]).where("material_phase IS NULL OR material_phase = 'candidates'") }
+  scope :awaiting_materials, -> { where(material_phase: %w[transcribing finalizing]) }
+
+  # 区間が確定しておらず、素材のファイルもまだ揃っていない。
+  def materials_pending?
+    %w[candidates transcribing finalizing].include?(material_phase)
+  end
+
+  # 区間が決まり、文字起こしを進めてよいジョブか。候補の区間を文字起こしする間、state は completed にならない。
+  def transcribable?
+    state_completed? || (state_running? && material_phase == "transcribing")
+  end
+
   def processing_mode
     ai_audio_submission&.processing_mode || "drive"
   end
@@ -39,7 +61,7 @@ class AiAudioJob < ApplicationRecord
     cloud_transcription_provider == "gemini_transcribe" && processing_options&.fetch("transcription", nil) == "cloud"
   end
   scope :ready_to_split, -> {
-    ready = where(state: "queued").where(
+    ready = preparing.where(state: "queued").where(
       "browser_vad IS NOT NULL OR COALESCE(processing_options->>'detection', '') <> 'browser_vad'"
     )
     if AiMaterials::BrowserRun.available?
@@ -92,7 +114,7 @@ class AiAudioJob < ApplicationRecord
   def status_json
     {
       id: id, submission_id: submission_id, processing_mode: processing_mode, source_id: source_id, source_name: source.name, destination_id: destination_id,
-      output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil,
+      output_folder_id: output_folder_id, state: state, error_code: error_code, split_stage: state_running? ? split_stage : nil, material_phase: material_phase,
       processing_options: processing_options&.slice("detection", "transcription", "gemini", "mode", "model", "collection_pipeline", "proper_noun_correction", "auto_tagging", "naming_only", "keep_names", "folder_mode"),
       collection_review: AiMaterials::CollectionReview.status(id),
       browser_run_state: browser_run_state,
