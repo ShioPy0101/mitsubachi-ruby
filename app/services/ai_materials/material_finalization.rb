@@ -153,7 +153,7 @@ module AiMaterials
       end
       missing = TranscriptRecovery.missing_ranges(job)
       segments.each_cons(2).with_index.map do |(left, right), index|
-        withheld = MaterialBoundaries.withheld(*sides[index, 2], may_continue: right.may_continue == true, missing: missing_near?(missing, left, right))
+        withheld = MaterialBoundaries.withheld(*sides[index, 2], may_continue: right.may_continue == true, missing: missing?(missing, left, right))
         { "id" => index + 1, "segment_id" => right.id, "silence_ms" => right.silence_before_ms, "asked" => withheld.nil?, "reason" => withheld,
           "left" => sides[index].text.last(EDGE_CHARS), "right" => sides[index + 1].text.first(EDGE_CHARS) }
       end
@@ -176,7 +176,12 @@ module AiMaterials
       { intervals: rows.map { |start_ms, end_ms, _| [ start_ms, end_ms ] }, published_segments: rows.count { |_, _, item| item != job.source_id } }
     end
 
-    def missing_near?(missing, left, right)
+    # どちらかの素材に文字起こしの欠けがあれば、境界から離れていても尋ねない。欠けた素材の本文では、放送がどこで
+    # 終わったかを確かめられない。素材の中の欠けは、画面とモデルに「欠けている」と示すもの（TranscriptRecovery.missing?）を
+    # 数え、境界の付近はそれより短い欠けも数える。
+    def missing?(missing, left, right)
+      return true if [ left, right ].any? { |segment| TranscriptRecovery.missing?(segment, missing) }
+
       from = left.end_ms - TranscriptRecovery::NOTICEABLE_MS
       to = right.start_ms + TranscriptRecovery::NOTICEABLE_MS
       missing.any? { |start_ms, end_ms| start_ms < to && end_ms > from }
