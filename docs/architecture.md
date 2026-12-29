@@ -147,6 +147,7 @@
 - `AiMaterials::AutoTagging` - 全体補正の入力に組織のタグを添え、意思決定モデルが選んだタグを素材ごとに付ける
 - `Tags::UpdateAssignments` - 利用者による既存タグの付与・解除を、1件でも複数件でも1つのトランザクションで行う
 - `DriveItems::DeliveryService` - 配信対象ファイルの検証、操作履歴記録、`X-Accel-Redirect` 用レスポンスヘッダー生成を担当する
+- `MediaPreviews::PlaybackDeliveryService` - MP3 の再生専用ファイルを用意し、操作履歴記録と `X-Accel-Redirect` 用レスポンスヘッダー生成を担当する
 - `DriveItems::BulkDownloadService` - 複数 drive_item から ZIP を作成し、directory 配下の active file を再帰的に含める
 - `DriveItems::StoredFileInspector` - アップロードファイルを保存しながらサイズ、SHA-256、Content-Type を算出する
 - `DriveItems::IntegrityChecker` - DB に記録されたサイズ、SHA-256、Content-Type と実ファイルの整合性を検査する
@@ -177,6 +178,14 @@
 - `X-Accel-Redirect` の内部 URI は `DriveItem.storage_relative_path_for(storage_key)` から生成し、ユーザー入力を直接連結しない
 - `storage_key` が不正、対象が directory、実ファイルが存在しない場合は配信しない
 - Range Request は Rails では独自解析せず、内部リダイレクト先の Nginx に委譲する
+
+### MP3 の再生専用ファイル（`playback`）
+- Chromium は MP3 のシーク先を推定で決めるため、VBR では表示と音声が数秒ずれる。`playback` は音声を再エンコードせず、時刻表を持つ MP4 に格納し直した複製を返す
+- `stream` は波形生成・AI 解析・素材分割・文字起こしも読むので、これまでどおり Original を返す。`preview`・`download` も変えない
+- 初回の request の中で FFmpeg を実行し（上限60秒）、`previews/organization-*/drive-item-*/playback-v1/` に置く。同じファイルの同時 request は file lock で1回の変換にまとめる
+- cache の版は `file_hash` だけから決めるので、改名・タグ・移動では作り直さない。完全削除では item directory ごと消す
+- 変換できないときは 422 / 503 を返し、10分間は再変換しない。同じ URL で Original を返すと Range request の途中で中身が入れ替わるため、frontend が `stream` へ切り替える
+- Original とほぼ同じ容量を使う。`MediaPlaybackCacheCleanupJob` が1時間ごとに、14日再生されていないものと、合計が `MEDIA_PLAYBACK_CACHE_MAX_BYTES`（既定 20 GiB）を超えた分を、最後の再生が古い順に消す。直近1時間に再生されたものは消さない
 
 ## Bulk Download
 - `Api::V1::DriveItemsController#bulk_download` は `DriveItems::BulkDownloadService` に ZIP 作成を委譲する
