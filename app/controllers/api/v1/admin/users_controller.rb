@@ -1,4 +1,10 @@
 class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
+  class AuditFailed < StandardError; end
+
+  rescue_from AuditFailed, with: -> {
+    render_api_error(:audit_failed, "監査ログを記録できなかったため、変更を取り消しました", status: :internal_server_error)
+  }
+
   SORT_COLUMNS = {
     "created_at" => :created_at,
     "last_sign_in_at" => :last_sign_in_at,
@@ -33,22 +39,25 @@ class Api::V1::Admin::UsersController < Api::V1::Admin::BaseController
 
     # 本人が Discord の連携を解除するのと同時にメールアドレスを空にすると、ログインの手段が無くなる。
     # 行をロックして読み直し、今の連携の状態で検証する。
-    before = nil
+    #
+    # OperationLog.visible_to は、権限の記録が無い旧ログの公開可否を role の変更ログで判定する。変更だけが先に見えると
+    # 降格した system_admin の旧ログが組織管理者に公開されるため、変更と監査ログを同じトランザクションで確定する。
     updated = user.with_lock do
       before = user.slice("name", "email", "role")
-      user.update(attributes)
-    end
-    if updated
+      next false unless user.update(attributes)
+
+      # Recorder は保存に失敗すると nil を返す。例外にしないと、記録の無い変更が確定する。
       record_admin_operation!(
         operation_type: "user.updated",
         target: user,
         organization: user.organization,
         changes: changed_values(before, user.slice("name", "email", "role"))
-      )
-      render json: { data: user_json(user) }
-    else
-      render_validation_error(user)
+      ) || raise(AuditFailed)
+      true
     end
+    return render_validation_error(user) unless updated
+
+    render json: { data: user_json(user) }
   end
 
   def suspend
