@@ -8,34 +8,52 @@ module MediaPreviews
   # ブラウザが両方をつないで壊れた音声として読むため、呼び出し側が別の URL（stream）へ切り替える。
   class PlaybackGenerator
     CONTENT_TYPES = %w[audio/mpeg audio/mp3].freeze
-    # 壊れたファイルの再変換を抑えつつ、一時的な失敗（容量不足など）からは自動で復帰する。
+    # 壊れたファイルの再変換を抑えつつ、一時的な失敗からは自動で復帰する。
     FAILURE_TTL = 10.minutes
 
     Result = Data.define(:success?, :status, :error_message, :cache_hit)
 
-    def initialize(drive_item:, remuxer: Mp3Remuxer.new)
+    def initialize(drive_item:, remuxer: Mp3Remuxer.new, gate: PlaybackConversionGate.new, capacity: nil)
       @drive_item = drive_item
       @cache_path = PlaybackCachePath.new(drive_item:)
       @remuxer = remuxer
+      @gate = gate
+      @capacity = capacity
     end
 
     def call
       return failure(:unsupported_media_type, "このファイル形式は変換の対象ではありません") unless mp3?
-      return success(cache_hit: true) if cached?
+      return success(cache_hit: true) if reuse_cache
       return conversion_failure if recently_failed?
 
-      FileUtils.mkdir_p(path.dirname, mode: 0o755)
-      File.open(@cache_path.lock_path, File::RDWR | File::CREAT, 0o640) do |lock|
-        # 同じファイルの同時 request は、先に始めた 1 つの完了を待ってその結果を使う。
-        lock.flock(File::LOCK_EX)
-        return success(cache_hit: true) if cached?
-        return conversion_failure if recently_failed?
+      @gate.enter do
+        # 待っている間に、別の request が同じファイルの変換を終えたか、失敗している場合がある。
+        next success(cache_hit: true) if reuse_cache
+        next conversion_failure if recently_failed?
 
-        generate!
+        convert
       end
+    rescue PlaybackConversionGate::Busy => error
+      log_failure(error)
+      failure(:service_unavailable, "ほかの音声を変換しています")
+    rescue SystemCallError => error
+      # gate や cache の directory を読み書きできない。Original の問題ではないので記憶しない。
+      log_failure(error)
+      failure(:service_unavailable, "再生専用ファイルの作成機能を利用できません")
+    end
+
+    private
+
+    # 失敗の記録までを gate の中で終える。gate を出てから記録すると、待っていた request が記録の前に入り、同じ失敗を繰り返す。
+    def convert
+      (@capacity || PlaybackCacheCapacity.new).make_room_for!(File.size(@drive_item.absolute_storage_path))
+      generate!
       return failure(:not_found, "指定されたファイルが見つかりません") if discarded_after_purge?
 
       success(cache_hit: false)
+    rescue PlaybackCacheCapacity::Insufficient => error
+      log_failure(error)
+      failure(:service_unavailable, "再生専用ファイルを保存する容量が足りません")
     rescue Mp3Remuxer::ToolUnavailable => error
       log_failure(error)
       failure(:service_unavailable, "再生専用ファイルの作成機能を利用できません")
@@ -45,8 +63,6 @@ module MediaPreviews
       conversion_failure
     end
 
-    private
-
     def path
       @cache_path.absolute_path
     end
@@ -55,13 +71,29 @@ module MediaPreviews
       CONTENT_TYPES.include?(@drive_item.content_type.to_s.downcase)
     end
 
-    def cached?
-      return false unless File.size?(path)
+    # 「あることを確かめて使った時刻を残す」までを容量整理の削除と排他にする。整理は lock の中で時刻が変わって
+    # いないことを確かめてから消すので、ここで true を返したファイルは IN_USE_FOR の間残る。
+    # lock は一瞬しか持たれないため、変換中でも再利用は待たされない。
+    def reuse_cache
+      return false unless File.exist?(path)
 
-      # 容量整理は最後の再生が古い順に消す。mp4 の mtime は Nginx の ETag になり、再生の途中で変えられないため、
-      # 使った時刻は lock file の側に残す。
-      FileUtils.touch(@cache_path.lock_path)
-      true
+      with_cache_lock(File::LOCK_SH) do
+        next false unless File.size?(path)
+
+        # mp4 の mtime は Nginx の ETag になり、再生の途中で変えられないため、使った時刻は lock file の側に残す。
+        FileUtils.touch(@cache_path.lock_path)
+        true
+      end
+    rescue Errno::ENOENT
+      # 完全削除で directory ごと消えた。
+      false
+    end
+
+    def with_cache_lock(mode)
+      File.open(@cache_path.lock_path, File::RDWR | File::CREAT, 0o640) do |lock|
+        lock.flock(mode)
+        yield
+      end
     end
 
     def recently_failed?
@@ -73,6 +105,7 @@ module MediaPreviews
     def generate!
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       source = @drive_item.absolute_storage_path
+      FileUtils.mkdir_p(path.dirname, mode: 0o755)
       temporary_path = path.dirname.join(".#{path.basename('.mp4')}.tmp-#{SecureRandom.hex(8)}.mp4").to_s
       @remuxer.call(input_path: source.to_s, output_path: temporary_path)
       raise "remuxer did not create a playback file" unless File.size?(temporary_path)
@@ -80,8 +113,10 @@ module MediaPreviews
       File.chmod(0o644, temporary_path)
       # Nginx の ETag は mtime とサイズから決まる。整理後に作り直しても同じ値になるよう Original に揃える。
       File.utime(Time.now, File.mtime(source), temporary_path)
-      File.rename(temporary_path, path)
-      FileUtils.touch(@cache_path.lock_path)
+      with_cache_lock(File::LOCK_EX) do
+        File.rename(temporary_path, path)
+        FileUtils.touch(@cache_path.lock_path)
+      end
       FileUtils.rm_f(@cache_path.failure_path)
       delete_previous_versions
       log("cache_miss duration_ms=#{((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round} " \
