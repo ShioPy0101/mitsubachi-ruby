@@ -12,7 +12,7 @@ class Api::V1::DriveItemsController < ApplicationController
   before_action :require_drive_organization!
   before_action :set_active_drive_item, only: %i[show ai_analysis transcript_matches audio_split_relations audio_transcripts audio_transcript_spans audio_transcript_revisions create_audio_transcript_revision create_audio_export download_audio_export update move destroy]
   before_action :set_deleted_drive_item, only: %i[restore restore_preview purge]
-  before_action :set_deliverable_drive_item, only: %i[preview thumbnail download stream]
+  before_action :set_deliverable_drive_item, only: %i[preview thumbnail playback download stream]
   around_action :observe_upload_request, only: :create
 
   def index
@@ -646,6 +646,23 @@ class Api::V1::DriveItemsController < ApplicationController
 
   def thumbnail
     deliver_thumbnail
+  end
+
+  # シークの正確な MP3 の再生専用ファイル。Original をそのまま読む波形生成・解析・download は stream / download を使う。
+  def playback
+    result = MediaPreviews::PlaybackDeliveryService.new(
+      drive_item: @drive_item,
+      current_user: current_user,
+      request: request
+    ).call
+    unless result.success?
+      code = result.status == :unsupported_media_type ? :unsupported_media_type : error_code_for_status(result.status)
+      render_api_error(code, result.error_message, status: result.status)
+      return
+    end
+
+    result.headers.each { |key, value| response.headers[key] = value }
+    head result.status
   end
 
   def download

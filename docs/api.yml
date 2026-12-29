@@ -1194,6 +1194,26 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /api/v1/drive_items/{id}/playback:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1DriveItemPlayback
+      tags: [DriveItems]
+      summary: Create or reuse the seek-accurate MP4 copy of an MP3 and deliver it through X-Accel-Redirect.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+        "415":
+          description: The item is not an MP3. Play the original instead.
+        "422":
+          description: The playback file could not be created. Play the original instead.
+        "503":
+          $ref: "#/components/responses/Error"
   /api/v1/drive_items/{id}/download:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -1666,6 +1686,27 @@ paths:
           $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/organizations/{organization_id}/drive_items/{id}/playback:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getApiV1OrganizationDriveItemPlayback
+      tags: [DriveItems]
+      summary: Create or reuse the seek-accurate MP4 copy of an MP3 and deliver it through X-Accel-Redirect.
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/Error"
+        "415":
+          description: The item is not an MP3. Play the original instead.
+        "422":
+          description: The playback file could not be created. Play the original instead.
         "503":
           $ref: "#/components/responses/Error"
   /api/v1/organizations/{organization_id}/drive_items/{id}/download:
@@ -2627,6 +2668,36 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/public/shares/{token}/items/{drive_item_id}/playback:
+    get:
+      operationId: getApiV1PublicShareItemPlayback
+      tags: [DriveItems]
+      summary: Create or reuse the seek-accurate MP4 copy of an MP3 and deliver it through X-Accel-Redirect.
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: drive_item_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          $ref: "#/components/responses/AccelRedirect"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          description: The item is not an MP3. Play the original instead.
+        "422":
+          description: The playback file could not be created. Play the original instead.
         "503":
           $ref: "#/components/responses/Error"
   /api/v1/public/shares/{token}/items/{drive_item_id}/download:

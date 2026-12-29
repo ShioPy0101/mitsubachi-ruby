@@ -125,6 +125,29 @@ class Api::V1::Public::SharesController < ApplicationController
     head result.status
   end
 
+  def playback
+    drive_item = item_scope.find_item(params[:drive_item_id])
+    policy = ExternalShares::AccessPolicy.new(external_share: @external_share)
+    return render_public_not_found unless policy.can_preview?(drive_item)
+
+    # stream の重複抑止は利用者で数えるため、利用者のいない共有では別の共有リンクの履歴まで消える。preview で残す。
+    result = MediaPreviews::PlaybackDeliveryService.new(
+      drive_item: drive_item,
+      current_user: nil,
+      request: request,
+      action: :preview,
+      external_share: @external_share
+    ).call
+    unless result.success?
+      render_api_error(thumbnail_error_code(result.status), result.error_message, status: result.status)
+      return
+    end
+
+    result.headers.each { |key, value| response.headers[key] = value }
+    response.headers["Cache-Control"] = "private, no-store"
+    head result.status
+  end
+
   def bulk_download
     rate_limit_download_request!
     policy = ExternalShares::AccessPolicy.new(external_share: @external_share)
