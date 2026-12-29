@@ -5,7 +5,7 @@
 ## 分類と命名
 
 - `OperationLog`: 認証、設定変更、メンバー・権限変更、DriveItemの状態変更、外部共有設定、拒否操作。`operation_type` は `対象.過去形`（例 `drive_item.deleted`）、成否は `result` で表す。
-- `DriveItemAccessLog`: `preview`、`stream`、`download`、`bulk_download`、`download_folder`、`download_audio_segments`。ファイル名・hash・size・content type・client typeは `metadata` にスナップショット保存する。Rangeごとには作成せず、streamは5分間重複抑止する。
+- `DriveItemAccessLog`: `preview`、`stream`、`download`、`bulk_download`、`download_folder`、`download_audio_segments`。ファイル名・hash・size・content type・client typeは `metadata` にスナップショット保存する。Rangeごとには作成せず、streamは5分間重複抑止する。MP3の再生専用ファイル（`playback`）は、ログイン利用者では `stream`、外部共有では `preview` として残す。
 - `SystemEvent`: mail、storage、worker、maintenance等の構造化された内部イベント。`event_type` は `source.事象`、重要度は `severity` で表す。ユーザー操作は保存しない。
 
 新規イベントは「誰が何をしたか」が重要ならOperationLog、「どのファイル内容へアクセスしたか」ならDriveItemAccessLog、「内部で何が起きたか」が重要ならSystemEventへ記録する。ユーザー操作を契機に非同期処理が失敗した場合だけ、操作と内部失敗を別々の事実として保存できる。

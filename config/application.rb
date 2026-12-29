@@ -58,5 +58,8 @@ module MitsubachiRuby
 
     config.x.file_storage_root = ENV.fetch("FILE_STORAGE_ROOT", Rails.root.join("storage").to_s)
     config.x.max_upload_size_bytes = ENV.fetch("MAX_UPLOAD_SIZE_BYTES", 10.gigabytes.to_s).to_i
+    # MP3 の再生専用ファイル（派生 cache）の合計容量の上限と、変換後も残す disk の空き容量。
+    config.x.media_playback_cache_max_bytes = ENV.fetch("MEDIA_PLAYBACK_CACHE_MAX_BYTES", 20.gigabytes.to_s).to_i
+    config.x.media_playback_min_free_bytes = ENV.fetch("MEDIA_PLAYBACK_MIN_FREE_BYTES", 10.gigabytes.to_s).to_i
   end
 end

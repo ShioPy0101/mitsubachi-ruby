@@ -23,3 +23,6 @@ production:
   expire_ai_contents:
     class: AiContentRetentionJob
     schedule: every day at 4:40am
+  clean_up_media_playback_cache:
+    class: MediaPlaybackCacheCleanupJob
+    schedule: every hour at minute 50

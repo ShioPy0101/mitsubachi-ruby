@@ -37,6 +37,7 @@ Rails.application.routes.draw do
         get "shares/:token/items/:drive_item_id", to: "shares#item"
         get "shares/:token/items/:drive_item_id/preview", to: "shares#preview"
         get "shares/:token/items/:drive_item_id/thumbnail", to: "shares#thumbnail"
+        get "shares/:token/items/:drive_item_id/playback", to: "shares#playback"
         get "shares/:token/items/:drive_item_id/download", to: "shares#download"
         post "shares/:token/bulk_download", to: "shares#bulk_download"
       end
@@ -130,6 +131,7 @@ Rails.application.routes.draw do
           member do
             get :preview
             get :thumbnail
+            get :playback
             get :download
             get :stream
             get :ai_analysis
@@ -234,6 +236,7 @@ Rails.application.routes.draw do
         member do
           get :preview
           get :thumbnail
+          get :playback
           get :download
           get :stream
           patch :move
@@ -260,6 +263,7 @@ Rails.application.routes.draw do
           member do
             get :preview
             get :thumbnail
+            get :playback
             get :download
             get :stream
             get :ai_analysis

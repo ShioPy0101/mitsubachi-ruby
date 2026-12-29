@@ -156,3 +156,10 @@ Rails の API ルートと OpenAPI を照合する際、作業開始時の main 
 - 困った点: Rack は `.ru` を外部エンコーディングで読むので、US-ASCII では日本語のコメントがあるだけで `invalid byte sequence in US-ASCII` になり、起動しない。通常の Ruby のソースは UTF-8 として読まれるため、同じ書き方でも `.ru` だけが失敗する。
 - 望ましい改善: `.ru` も Ruby のソースと同じく、既定で UTF-8 として読まれるとよい。
 - 今回の回避策: 起動する側で `LANG=C.UTF-8` を設定した。
+
+## 2026-12-29 `File.utime` と `ActiveSupport::TimeWithZone`
+
+- 状況: 再生専用ファイルの更新時刻を `File.utime(Time.current, ...)` で設定した。タイムゾーンを設定していない環境のテストは通り、Rails のテストで初めて失敗した。
+- 困った点: `Time.current` はタイムゾーンの設定がなければ `Time`、あれば `TimeWithZone` を返す。`TimeWithZone` は比較や計算では `Time` と同じに使えるが、`File.utime` のような C 実装の引数では `TypeError` になる。
+- 望ましい改善: `File.utime` が `to_time` を持つ値を受け取れるか、`Time.current` の戻り値の型が設定で変わらないとよい。
+- 今回の回避策: ファイルの時刻の設定には `Time.now` か `to_time` を使った。
