@@ -41,7 +41,15 @@ system_admin のファイルアクセスも省略せず記録し、閲覧だけ�
 - 実行者の権限は、アクセス時点の値を `drive_item_access_logs.actor_system_admin` に保存する。後の権限変更では書き換えない。
 - 閲覧者の権限は、取得時点の値で判定する。`/api/v1/organization_management/organizations/:organization_id/drive_item_access_logs` は、system_admin 以外には `true` の履歴を返さず、件数とページ数にも含めない。
 - `NULL` は権限を保存する前の履歴で、当時の権限が不明であることを表す。現在の role から推測せず、従来どおり表示する。
-- フォルダのダウンロードは操作履歴（`drive_item.download_folder`）にも残るため、`metadata.actor_system_admin` を保存して同じ公開範囲にする。それ以外の操作履歴の公開範囲は変えない。
+### システム管理者による操作履歴
+
+- 操作履歴は操作種別に関係なく、記録時の権限を `operation_logs.metadata.actor_system_admin` に保存する。呼び出し側の metadata で上書きできない。
+- `/api/v1/organization_management/organizations/:organization_id/operation_logs` は、system_admin による操作をページ分割前に除外する。システム管理 API は引き続き全履歴を返す。
+- 旧操作履歴に権限がない場合、現在の権限または成功した `user.updated` の role 変更履歴に system_admin が含まれる実行者のログを安全側に倒して非公開とする。過去の一般ユーザー時代の操作も非公開になる可能性がある。権限変更が記録されていない元管理者については判定できない場合がある。
+- `/api/v1/admin/users/:id` の更新は、変更と `user.updated` を同じトランザクションで確定する。記録できなければ変更も取り消し、`audit_failed`（500）を返す。降格だけが確定して旧操作履歴が公開されることを防ぐため。
+- 既に権限のスナップショットがあるログは、その値を優先する。外部共有経由・匿名の操作は引き続き操作種別の許可リストに従う。
+
+### 過去のファイルアクセス履歴の補完
 
 過去のアクセス履歴のうち、操作履歴の role 変更（`user.updated`）が前後ともそろい、その間 system_admin だったと分かるものは次のタスクで印を付けられる。既定は件数の表示だけで、判定できない履歴は変更しない。操作履歴に残らない role 変更（コンソール等）は検出できないため、該当する変更があった場合は実行前に確認する。
 

@@ -18,10 +18,28 @@ class OperationLogs::RecorderTest < ActiveSupport::TestCase
     assert_equal target.filename, log.metadata["target_name"]
     assert log.metadata["target_path"].end_with?(target.filename)
     assert_equal organization.name, log.metadata["organization_name"]
+    assert_equal false, log.metadata["actor_system_admin"]
     assert_equal actor.email, log.metadata["actor_email"]
     assert_equal actor.display_name, log.metadata["actor_display_name"]
   end
 
+
+  test "records immutable actor permissions and ignores caller overrides" do
+    actor = users(:one)
+    actor.update!(role: :system_admin)
+    log = OperationLogs::Recorder.record!(
+      operation_type: "external_share.created", actor_user: actor,
+      metadata: { actor_system_admin: false, "actor_system_admin" => false }
+    )
+    assert_equal true, log.metadata.fetch("actor_system_admin")
+    actor.update!(role: :member)
+    assert_equal true, log.reload.metadata.fetch("actor_system_admin")
+    member_log = OperationLogs::Recorder.record!(
+      operation_type: "drive_item.created", actor_user: actor,
+      metadata: { "actor_system_admin" => true }
+    )
+    assert_equal false, member_log.metadata.fetch("actor_system_admin")
+  end
 
   test "canonical snapshots cannot be overwritten by caller metadata" do
     target = drive_items(:one)
