@@ -28,7 +28,7 @@ module OperationLogs
         target_type: @target&.class&.name,
         target_id: @target&.id,
         change_set: sanitized_hash(@changes),
-        metadata: sanitized_hash(@metadata.merge(snapshot_metadata)),
+        metadata: sanitized_hash(@metadata.to_h.deep_stringify_keys.merge(snapshot_metadata.stringify_keys)),
         ip_address: @request&.remote_ip,
         user_agent: @request&.user_agent.to_s,
         request_id: @request&.request_id.to_s,
@@ -62,6 +62,7 @@ module OperationLogs
         target_name: target_name,
         target_path: target_path,
         organization_name: @organization&.name,
+        actor_system_admin: @actor_user.present? && @actor_user.system_admin?,
         actor_email: @actor_user&.email,
         actor_display_name: @actor_user&.display_name
       }.compact
