@@ -106,7 +106,7 @@ class MediaPreviewsPlaybackGeneratorTest < ActiveSupport::TestCase
     refute File.exist?(path)
 
     @remuxer.error = nil
-    expired = MediaPreviews::PlaybackGenerator::FAILURE_TTL.ago - 1
+    expired = MediaPreviews::PlaybackGenerator::FAILURE_TTL.ago.to_time - 1
     File.utime(expired, expired, MediaPreviews::PlaybackCachePath.new(drive_item: @item).failure_path)
     assert generate.success?
   end

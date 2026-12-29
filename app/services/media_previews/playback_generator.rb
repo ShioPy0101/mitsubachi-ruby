@@ -79,7 +79,7 @@ module MediaPreviews
 
       File.chmod(0o644, temporary_path)
       # Nginx の ETag は mtime とサイズから決まる。整理後に作り直しても同じ値になるよう Original に揃える。
-      File.utime(Time.current, File.mtime(source), temporary_path)
+      File.utime(Time.now, File.mtime(source), temporary_path)
       File.rename(temporary_path, path)
       FileUtils.touch(@cache_path.lock_path)
       FileUtils.rm_f(@cache_path.failure_path)
