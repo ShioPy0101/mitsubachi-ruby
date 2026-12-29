@@ -178,24 +178,68 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  test "操作履歴でもシステム管理者のフォルダダウンロードだけをシステム管理者に限定する" do
+  test "システム管理者の全操作を組織管理者のログから件数とページを含めて除外する" do
     item = drive_items(:one)
     actor = create_system_admin("operation-actor")
-    hidden = create_operation(@organization, "drive_item.download_folder", item, actor: actor, metadata: { actor_system_admin: true })
-    visible = [
-      create_operation(@organization, "drive_item.download_folder", item, metadata: { actor_system_admin: false }),
+    share = @organization.external_shares.create!(created_by_user: actor, name: "共有", token_digest: SecureRandom.hex(32))
+    hidden = [
       create_operation(@organization, "drive_item.download_folder", item, actor: actor),
-      create_operation(@organization, "drive_item.deleted", item, actor: actor)
-    ].map(&:id)
+      create_operation(@organization, "drive_item.deleted", item, actor: actor),
+      create_operation(@organization, "external_share.created", share, actor: actor)
+    ]
+    # 旧ログには権限のスナップショットがない。現在の管理者の操作は非公開にする。
+    legacy = create_operation(@organization, "external_share.created", share, actor: actor)
+    legacy.update!(metadata: legacy.metadata.except("actor_system_admin"))
+    hidden << legacy
+
+    promoted = users(:two)
+    promoted.update!(role: :member)
+    before_promotion = create_operation(@organization, "drive_item.created", item, actor: promoted)
+    promoted.update!(role: :system_admin)
+    visible = [
+      create_operation(@organization, "drive_item.download_folder", item),
+      create_operation(@organization, "external_share.created", share),
+      before_promotion
+    ]
+    visible << OperationLogs::Recorder.record!(
+      organization: @organization, operation_type: "external_share.opened", target: share, actor_external_share: share
+    )
+    old_member = create_operation(@organization, "drive_item.created", item)
+    old_member.update!(metadata: old_member.metadata.except("actor_system_admin"))
+    visible << old_member
+    foreign = create_operation(@other, "drive_item.created", drive_items(:two), actor: actor)
 
     sign_in_with_magic_link(@user)
+    ids = [ 1, 2 ].flat_map do |page|
+      get "#{@path}/operation_logs", params: { page: page, per_page: 3 }
+      assert_response :ok
+      assert_equal [ 5, 2 ], response.parsed_body.fetch("meta").values_at("total_count", "total_pages")
+      response.parsed_body.fetch("data").pluck("id")
+    end
+    assert_equal visible.map(&:id).sort, ids.sort
+
+    # 降格後も記録済みの権限と旧ログの管理者履歴を引き続き考慮する。
+    actor.update!(role: :member)
+    OperationLogs::Recorder.record!(
+      operation_type: "user.updated", actor_user: promoted, target: actor,
+      changes: { role: [ "system_admin", "member" ] }
+    )
     get "#{@path}/operation_logs"
-    assert_equal visible.sort, response.parsed_body.fetch("data").pluck("id").sort
-    assert_equal visible.size, response.parsed_body.dig("meta", "total_count")
+    assert_response :ok
+    assert_equal visible.map(&:id).sort, response.parsed_body.fetch("data").pluck("id").sort
 
     @user.update!(role: :system_admin)
     get "#{@path}/operation_logs"
-    assert_equal [ *visible, hidden.id ].sort, response.parsed_body.fetch("data").pluck("id").sort
+    assert_response :ok
+    assert_equal (visible + hidden).map(&:id).sort, response.parsed_body.fetch("data").pluck("id").sort
+    get api_v1_admin_operation_logs_url, params: { per_page: 100 }
+    assert_response :ok
+    assert_empty (visible + hidden + [ foreign ]).map(&:id) - response.parsed_body.fetch("data").pluck("id")
+
+    @user.update!(role: :member)
+    get "#{@path}/operation_logs"
+    assert_response :ok
+    assert_equal visible.map(&:id).sort, response.parsed_body.fetch("data").pluck("id").sort
   end
 
   private
