@@ -57,9 +57,11 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ "今日は", "first" ], [ "晴れです。", "review" ], [ "明日は雨です。", "review" ] ], review.call(%w[今日は 晴れです。 明日は雨です。])
     # 答えの無い再実行は、前の根拠を消さない。
     assert_equal 3, review.call(nil).size
-    # 照合できない答えでは区切りを作らず、句読点に戻る。語・時刻・本文は、どの答えでも変わらない。
-    assert_equal punctuated, review.call([ "関係のない話。" ])
-    assert_equal punctuated, review.call([ "明日は雨です。", "今日は晴れです。" ])
+    # 使えない答えは、最初の文についての答えも含めて捨て、前の根拠を残す。
+    kept = marks.call
+    [ [], nil, [ "関係のない話。" ] ].each { |sentences| assert_equal 3, review.call(sentences, false).size }
+    assert_equal kept, marks.call
+    # 語・時刻・本文は、どの答えでも変わらない。
     assert_equal before, analysis.ai_audio_transcript_words.order(:position).pluck(:start_ms, :end_ms, :text)
 
     # 固有名詞などの補正と合わせて使える。
