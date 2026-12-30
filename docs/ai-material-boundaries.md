@@ -46,9 +46,10 @@ Ruby 補正で決まった名前で素材を登録し、タグを付ける      
 
 1. Gateway が `sentences` と、素材の最初の文が新しい文かどうか（`starts_sentence`）を返す。`formatted` は `sentences` を
    改行でつないだもの。
-2. Go は、`sentences` をつないだものが、申告された `changes` と句読点を除いて元の本文と同じかを確かめる。違えば（文の脱落・
-   重複・並べ替えなど）、その素材の `sentences`・`starts_sentence`・`formatted` だけを捨てる。補正・題名・要約は残し、再要求はしない。
-   駅名の補正は `formatted` に行い、`sentences` は変えない。
+2. Go は、`sentences` をつないだものが、元の本文に申告された `changes` を適用して（またはしないで）できるものかを確かめる。
+   句読点の違いは問わない。本文に無い語句の `changes` は使わない。違えば（文の脱落・追加・重複・並べ替えなど）、その素材の
+   `sentences`・`starts_sentence` だけを捨てる。`formatted` は、Go が適用した補正だけを含むときに使い、そうでなければ補正済みの
+   本文にする。補正・題名・要約は残し、再要求はしない。駅名の補正は `formatted` に行い、`sentences` は変えない。
 3. Rails の `ReviewSentences` が `sentences` を元の語列と照合し、語ごとに「文の始まり」「文の途中」「決まらない」を残す。
    本文の先頭からと末尾からの照合が一致した語だけを決める。
 4. `TranscriptSentences` が、決まった語はその答えで、決まらない語の前は句読点で区切る。
