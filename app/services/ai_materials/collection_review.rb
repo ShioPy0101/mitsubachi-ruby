@@ -232,7 +232,8 @@ module AiMaterials
           edit = edits.fetch(segment.id) { raise InvalidOutput }
           analysis = data.fetch(:analyses).fetch(segment.id)
           save_organized_analysis!(analysis, edit) if job.two_stage_collection?
-          TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
+          TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"])
+          ReviewSentences.store!(analysis, sentences: edit["sentences"], starts_sentence: edit["starts_sentence"])
           next if pending
 
           title = job.keep_names? ? nil : clean_name(edit.fetch("title", nil))
@@ -442,7 +443,8 @@ module AiMaterials
         edit = edits.fetch(segment.id) { raise InvalidOutput }
         analysis = data.fetch(:analyses).fetch(segment.id)
         save_organized_analysis!(analysis, edit) if job.two_stage_collection?
-        TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"], breaks: edit["breaks"])
+        TranscriptCorrections.correct!(analysis, edit["text"], changes: edit["changes"])
+        ReviewSentences.store!(analysis, sentences: edit["sentences"], starts_sentence: edit["starts_sentence"])
       end
       TranscriptSentences.rebuild!(job)
       source = data.fetch(:source)

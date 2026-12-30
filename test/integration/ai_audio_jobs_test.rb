@@ -31,7 +31,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 0, 500, texts[0] ], [ 1000, 1500, texts[1] ] ], [ first, second ].map { |word| [ word.start_ms, word.end_ms, word.text ] }
   end
 
-  test "全体補正の文の区切りは文の根拠として残し、句読点の無いところを区切る" do
+  test "全体補正が分けた文は句読点より優先し、照合できない語の前だけを句読点で区切る" do
     segment = create_analysis_segment!
     segment.update!(end_ms: 10_000)
     texts = %w[今日は 晴れです。 明日は 雨です。]
@@ -40,28 +40,55 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     store_words!(analysis)
     job = segment.ai_audio_job
     before = analysis.ai_audio_transcript_words.order(:position).pluck(:start_ms, :end_ms, :text)
-    sentences = -> { job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_basis) }
-    assert_equal [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
+    review = lambda do |sentences, starts_sentence = nil|
+      AiMaterials::ReviewSentences.store!(analysis, sentences: sentences, starts_sentence: starts_sentence)
+      AiMaterials::TranscriptSentences.rebuild!(job)
+      job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_basis)
+    end
+    marks = -> { analysis.ai_audio_transcript_words.order(:position).pluck(:review_start) }
+    punctuated = [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "punctuation" ] ]
+    assert_equal punctuated, review.call(nil)
+    assert_equal [ nil ] * 4, marks.call
 
-    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 3 ])
-    AiMaterials::TranscriptSentences.rebuild!(job)
-    words = analysis.ai_audio_transcript_words.order(:position).to_a
-    assert_equal before, words.map { |word| [ word.start_ms, word.end_ms, word.text ] }
-    # 素材の最初の語は、文の始まりと答えたときだけ根拠を持つ。
-    assert_equal [ nil, false, true, false ], words.map(&:review_start)
-    assert_equal [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
+    assert_equal [ [ "今日は晴れです。", "first" ], [ "明日は雨です。", "review" ] ], review.call(%w[今日は晴れです 明日は雨です], true)
+    assert_equal [ true, false, true, false ], marks.call
+    # 句読点のある所も、1文だという答えならつなぐ。句読点の無い所も、文が変わるという答えなら区切る。
+    assert_equal [ [ "今日は晴れです。明日は雨です。", "first" ] ], review.call([ texts.join ])
+    assert_equal [ [ "今日は", "first" ], [ "晴れです。", "review" ], [ "明日は雨です。", "review" ] ], review.call(%w[今日は 晴れです。 明日は雨です。])
+    # 答えの無い再実行は、前の根拠を消さない。
+    assert_equal 3, review.call(nil).size
+    # 照合できない答えでは区切りを作らず、句読点に戻る。語・時刻・本文は、どの答えでも変わらない。
+    assert_equal punctuated, review.call([ "関係のない話。" ])
+    assert_equal punctuated, review.call([ "明日は雨です。", "今日は晴れです。" ])
+    assert_equal before, analysis.ai_audio_transcript_words.order(:position).pluck(:start_ms, :end_ms, :text)
 
-    # 区切りは集合として読む（順序・重複は問わない）。範囲外を含む答えは使わない。
-    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 3, 1, 3 ])
-    assert_equal [ true, false, true, false ], analysis.ai_audio_transcript_words.order(:position).pluck(:review_start)
-    AiMaterials::TranscriptCorrections.correct!(analysis, nil, breaks: [ 2, 5 ])
-    assert_equal [ true, false, true, false ], analysis.ai_audio_transcript_words.order(:position).pluck(:review_start)
+    # 固有名詞などの補正と合わせて使える。
+    AiMaterials::TranscriptCorrections.correct!(analysis, texts.join.sub("晴れ", "快晴"))
+    assert_equal [ [ "今日は快晴です。", "first" ], [ "明日は雨です。", "review" ] ], review.call(%w[今日は快晴です。 明日は雨です。])
+  end
 
-    # 全体補正が文の始まりとした語は、句読点が無くても区切る。続きという判断（区切りに含めない）は、
-    # 句読点のある区切りを消さない。全体補正の番号はずれることがあるため。
-    AiMaterials::TranscriptCorrections.correct!(analysis, texts.join.sub("晴れ", "快晴"), breaks: [ 2 ])
-    AiMaterials::TranscriptSentences.rebuild!(job)
-    assert_equal [ [ "今日は", "first" ], [ "快晴です。", "review" ], [ "明日は雨です。", "punctuation" ] ], sentences.call
+  test "離れた素材の最初の語が新しい文なら、句点の無い文も直前の素材の文につなげない" do
+    segment = create_analysis_segment!
+    job = segment.ai_audio_job
+    segment.update!(start_ms: 0, end_ms: 1_700)
+    # 本番のジョブ408の形。「です。」は68秒先の素材に割り当てられたまま（第2段階で直す）だが、文は68秒をまたがない。
+    later = job.ai_audio_segments.create!(drive_item: segment.drive_item, position: 2, start_ms: 69_700, end_ms: 73_700)
+    first, second = [ [ segment, %w[次は 来日、 来日] ], [ later, %w[です。 次は 中筋です。] ] ].map do |material, texts|
+      material.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription_state: "succeeded", transcription: texts.join,
+        transcription_segments: texts.each_with_index.map { |text, i| { "start" => i * 0.4, "end" => i * 0.4 + 0.3, "text" => text } }).tap { |analysis| store_words!(analysis) }
+    end
+    sentences = lambda do
+      AiMaterials::TranscriptSentences.rebuild!(job)
+      job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_ms, :end_ms)
+    end
+    assert_equal [ [ "次は来日、来日です。", 0, 70_000 ], [ "次は中筋です。", 70_100, 70_800 ] ], sentences.call
+
+    AiMaterials::ReviewSentences.store!(first, sentences: %w[次は来日、来日], starts_sentence: nil)
+    AiMaterials::ReviewSentences.store!(second, sentences: %w[です。 次は中筋です。], starts_sentence: true)
+    assert_equal [ [ "次は来日、来日", 0, 1_100 ], [ "です。", 69_700, 70_000 ], [ "次は中筋です。", 70_100, 70_800 ] ], sentences.call
+    # 直前の素材の文の続きだという答えでは、素材が分かれていてもつなぐ。
+    AiMaterials::ReviewSentences.store!(second, sentences: %w[です。 次は中筋です。], starts_sentence: false)
+    assert_equal "次は来日、来日です。", sentences.call.first.first
   end
 
   test "時刻の無い語・ゼロ長の語も保存し、文の範囲にはありうる範囲を含める" do

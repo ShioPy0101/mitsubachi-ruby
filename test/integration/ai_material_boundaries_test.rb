@@ -51,9 +51,10 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     first, second, third = input["items"].pluck("id")
     apply_review!(job, input, [
       edit(first, title: "2番線", summary: "前半", keywords: %w[2番線], entities: %w[2番線]),
-      edit(second, title: "電車", summary: "後半", text: "列車がまいります。", changes: [ { before: "電車", after: "列車", reason: "表記" } ], breaks: [],
+      edit(second, title: "電車", summary: "後半", text: "列車がまいります。", changes: [ { before: "電車", after: "列車", reason: "表記" } ],
+        sentences: %w[列車がまいります。], starts_sentence: false,
         keywords: %w[列車 2番線], continues_previous: true, joined_title: "2番線到着", joined_summary: "2番線に列車が来る案内"),
-      edit(third, title: "次の駅", continues_previous: false)
+      edit(third, title: "次の駅", continues_previous: false, sentences: %w[次は鶴橋です。], starts_sentence: true)
     ])
 
     lease = materials(:claim)
