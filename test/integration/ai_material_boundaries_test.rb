@@ -48,6 +48,7 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     input = read_review!(job)
     assert_equal [ [ nil, nil ], [ true, 1_500 ], [ true, 3_000 ] ], input["items"].map { |item| item.values_at("may_continue", "silence_ms") }
     assert_equal %w[segment_001.mp3 segment_002.mp3 segment_003.mp3], input["items"].pluck("filename")
+    assert(input["items"].none? { |item| item.key?("units") }, "本文と同じ語を番号付きで重ねて送らない")
     first, second, third = input["items"].pluck("id")
     apply_review!(job, input, [
       edit(first, title: "2番線", summary: "前半", keywords: %w[2番線], entities: %w[2番線]),

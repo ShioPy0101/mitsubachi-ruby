@@ -397,8 +397,6 @@ module AiMaterials
         {
           id: segment.id, position: segment.position, start_ms: segment.start_ms, end_ms: segment.end_ms,
           filename: pending ? "#{AiAudioSegment.provisional_name(segment.position)}.mp3" : item.filename, raw: analysis.transcription.to_s,
-          # The material's words, which the review may mark as sentence starts (bounded like the Gateway input).
-          units: TranscriptWords.display_words(segment).limit(1001).pluck(:text).then { |units| units.size <= 1000 ? units : nil },
           corrected: analysis.summary&.fetch("corrected_transcription", nil),
           formatted: analysis.summary&.fetch("summary", nil),
           proposed_filename: analysis.summary&.fetch("filename_title", nil),
@@ -422,7 +420,7 @@ module AiMaterials
     # 補正が利用枠を待つ間に素材のファイルができると snapshot は変わるが、補正が読む内容は変わらない。Go は、これが
     # 同じなら保存済みの結果の続きから進め、同じ素材をモデルに送り直さない。
     #
-    # モデルに渡す入力のすべて（語、録音名、フォルダ名、振り分け先の候補を含む）から求め、ファイルができたことだけで
+    # モデルに渡す入力のすべて（本文、録音名、フォルダ名、振り分け先の候補を含む）から求め、ファイルができたことだけで
     # 変わるものを除く。後から入力に加えた項目も自動で含まれるので、除くものだけをここで決める。
     # - snapshot と、ファイルができた後は尋ねない境界の印
     # - 分割が付けた仮の素材名。利用者が付けた名前は残すので、変えれば補正し直す
