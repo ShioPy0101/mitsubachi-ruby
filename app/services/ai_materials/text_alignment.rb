@@ -16,6 +16,21 @@ module AiMaterials
       @revised[locate(from)...locate(to)].join
     end
 
+    # 元の本文の位置（文字と文字の間）に当たる補正後の位置。前後の文字がどちらも両方の本文で対応するときだけ
+    # 答える。slice と違い、違いに接する位置を前後のどちらかに寄せない。
+    #
+    # @return [Integer, nil] 違いに接していて決まらないときは nil
+    def position_of(position)
+      shift = 0
+      @changes.each do |from, to, _revised_from, revised_to|
+        break if position < from
+        return if position <= to
+
+        shift = revised_to - to
+      end
+      position + shift
+    end
+
     private
 
     # 元の本文の位置に当たる補正後の位置。置き換えの途中と、文の終わりへの挿入（句読点など）は前の範囲に含める。
