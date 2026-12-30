@@ -98,6 +98,28 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_not_includes event.details.to_json, "番線", "話した内容は監査の一覧に出さない"
   end
 
+  test "文の途中で切れた素材は、素材を分けたままでも、続きだという答えで1つの文になる" do
+    # 句点では、どちらの境目も同じに見える。切れ目が文の途中かどうかは starts_sentence だけが表す。
+    job = split!([ [ 0, 2_000 ], [ 3_000, 5_000 ], [ 6_000, 8_000 ] ])
+    review!(job, %w[お乗り換えの方は 2番線です 次は鶴橋です]) do |ids|
+      [ edit(ids[0], sentences: %w[お乗り換えの方は]), edit(ids[1], continues_previous: false, sentences: %w[2番線です。], starts_sentence: false),
+        edit(ids[2], continues_previous: false, sentences: %w[次は鶴橋です。], starts_sentence: true) ]
+    end
+    assert_equal 3, job.ai_audio_segments.count
+    assert_equal [ [ "お乗り換えの方は2番線です", 100, 3_500 ], [ "次は鶴橋です", 6_100, 6_500 ] ],
+      job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_ms, :end_ms)
+  end
+
+  test "本文と一致せず Go が文を捨てた素材は、補正と名前だけを反映し、句読点で区切る" do
+    job = split!([ [ 0, 2_000 ], [ 3_000, 5_000 ] ])
+    segments = review!(job, %w[電車がまいります。 次は鶴橋です。]) do |ids|
+      [ edit(ids[0], title: "到着", text: "列車がまいります。", changes: [ { before: "電車", after: "列車", reason: "表記" } ]), edit(ids[1], title: "次の駅", continues_previous: false) ]
+    end
+    assert_equal %w[001-到着 002-次の駅], segments.map { |segment| segment.drive_item.name }
+    assert_equal [ [ "列車がまいります。", "first" ], [ "次は鶴橋です。", "punctuation" ] ], job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_basis)
+    assert_equal [ nil ], job.ai_audio_transcript_words.distinct.pluck(:review_start)
+  end
+
   test "続けて一続きと答えた候補は1つの素材にまとめ、放送の先頭からの題名を使う" do
     job = split!([ [ 0, 1_000 ], [ 2_000, 3_000 ], [ 4_000, 5_000 ], [ 6_000, 7_000 ] ])
     segments = review!(job, %w[次は 鶴橋 です。 終点です。]) do |ids|
