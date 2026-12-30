@@ -228,6 +228,8 @@ module AiMaterials
         # 名前の案があったか、案を使ったかの記録。反映が済んだことと、名前が付いたことは別なので分けて残す。
         naming = {}
         titles = []
+        # 補正・文・名前は、語を移した後の本文についての答え。
+        SeamWords.move!(data[:segments].keys, edits, data.fetch(:analyses))
         data[:segments].each do |segment, item|
           edit = edits.fetch(segment.id) { raise InvalidOutput }
           analysis = data.fetch(:analyses).fetch(segment.id)
@@ -407,6 +409,7 @@ module AiMaterials
           **(offered.key?(segment.id) ? { may_continue: true, silence_ms: offered[segment.id] } : {})
         }
       end
+      mark_uncertain_seams!(job, segments, records) if job.two_stage_collection?
       # 命名のみでは、録音全体に提案された名前（folder_title）を元ファイルの名前にする。
       input = {
         source_filename: source.filename, folder_name: folder&.name || source.name, items: records,
@@ -415,6 +418,22 @@ module AiMaterials
       input[:destinations] = destination_candidates(job) if job.processing_options["routing"]
       input[:content_key] = content_key(input, segments, items) if job.material_phase
       { input: input, source: source, folder: folder, analyses: analyses, segments: segments.to_h { |segment| [ segment, items.fetch(segment.drive_item_id) ] } }
+    end
+
+    # 直前の素材との間で語を分け直してよいかを尋ねる素材に印を付ける。両側の語は、答えが語の境目にあるかを Go が
+    # 確かめるためのもので、モデルには渡らない。
+    #
+    # 欠けのある素材は、境目の語がそろっていないので尋ねない。個別に補正した本文は、語の並びと一致しないので尋ねない。
+    def mark_uncertain_seams!(job, segments, records)
+      uncertain = SeamWords.uncertain(job, segments)
+      segments.zip(records).each_cons(2) do |sides|
+        (_, before), (segment, record) = sides
+        next unless uncertain.include?(segment.id)
+        next if [ before, record ].any? { |side| side[:raw].blank? || side[:corrected].present? || side[:transcript_missing] }
+
+        record[:boundary_uncertain] = true
+        sides.each { |side, item| item[:words] ||= TranscriptWords.display_words(side).pluck(:text) }
+      end
     end
 
     # 補正が利用枠を待つ間に素材のファイルができると snapshot は変わるが、補正が読む内容は変わらない。Go は、これが
@@ -437,6 +456,7 @@ module AiMaterials
 
     # 命名のみ：区間ごとの補正結果は保存し、元ファイルは移動・分割せず名前（拡張子は残す）だけを変える。
     def apply_source_name!(job, token, data, saved, plan, edits)
+      SeamWords.move!(data[:segments].keys, edits, data.fetch(:analyses))
       data[:segments].each_key do |segment|
         edit = edits.fetch(segment.id) { raise InvalidOutput }
         analysis = data.fetch(:analyses).fetch(segment.id)

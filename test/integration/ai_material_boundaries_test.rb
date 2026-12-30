@@ -98,6 +98,72 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_not_includes event.details.to_json, "番線", "話した内容は監査の一覧に出さない"
   end
 
+  # 本番のジョブ408の時刻（元音声の時刻は820秒を引いたもの）。「で」は挟んだ無音（136190〜136440）の中、「す。」は次の範囲の
+  # 中で始まる。語の間隔はどれも約0.224秒で、無音をまたいで等間隔に付いている。
+  SEAM = [ [ "次は", 135_260, 1_848 ], [ "来", 135_484, 2_072 ], [ "日、", 135_707, 2_295 ], [ "来", 135_931, 2_519 ], [ "日", 136_155, 2_743 ],
+    [ "で", 136_378, 71_072 ], [ "す。", 136_602, 71_234 ], [ "お", 136_825, 71_457 ], [ "客", 137_049, 71_681 ], [ "様に。", 137_272, 71_904 ] ].freeze
+  SEAM_TIMELINE = [ { "sent_start_ms" => 133_412, "sent_end_ms" => 136_190, "source_start_ms" => 0, "source_end_ms" => 2_778 },
+    { "sent_start_ms" => 136_440, "sent_end_ms" => 138_440, "source_start_ms" => 71_072, "source_end_ms" => 73_072 } ].freeze
+
+  def transcribe_seam!(words: SEAM, timeline: SEAM_TIMELINE)
+    lease = @batches.claim
+    @batches.permit(lease[:id], lease[:lease_token])
+    given = words.each_with_index.map do |(text, sent, source), index|
+      { "index" => index, "text" => text, "provider_start_ms" => sent, "provider_end_ms" => sent + 224, "timing" => "timed",
+        "start_ms" => source, "end_ms" => source + 30, "bound_start_ms" => source, "bound_end_ms" => source + 30 }
+    end
+    @batches.complete(lease[:id], lease[:lease_token], { "words" => given, "timeline" => timeline, "request_ms" => 140_000, "provider_times" => "provider", "model" => "gemini-transcribe-1" })
+  end
+
+  test "無音の中で始まる語のある境目だけを尋ね、答えた語数を前の素材へ移して、ありうる範囲を付け直す" do
+    job = split!([ [ 0, 2_900 ], [ 71_000, 73_100 ] ])
+    transcribe_seam!
+    given = -> { job.ai_audio_transcript_words.order(:origin_ms, :position).pluck(:id, :text, :provider_start_ms, :provider_end_ms) }
+    before = given.call
+    input = read_review!(job)
+    first, second = input["items"]
+    assert_equal [ [ "次は来日、来日", nil ], [ "です。お客様に。", true ] ], [ first, second ].map { |item| item.values_at("raw", "boundary_uncertain") }
+    assert_equal [ %w[次は 来 日、 来 日], %w[で す。 お 客 様に。] ], [ first, second ].pluck("words")
+
+    # 「で」だけでなく、次の範囲の中で始まる「す。」も移る。補正は、移した後の本文についてのもの。
+    apply_review!(job, input, [
+      edit(first["id"], title: "来日", text: "次は来日、来日でございます。", changes: [ { before: "です。", after: "でございます。", reason: "表記" } ], sentences: %w[次は来日、来日でございます。]),
+      edit(second["id"], title: "お願い", moved_words: 2, sentences: %w[お客様に。], starts_sentence: true) ])
+    assert_equal before, given.call, "語・順序・提供元の時刻は変わらない"
+    left, right = job.ai_audio_segments.order(:position).to_a
+    assert_equal %w[次は来日、来日です。 お客様に。], [ left, right ].map { |segment| segment.ai_audio_analysis.transcription }
+    assert_equal "次は来日、来日でございます。", left.ai_audio_analysis.summary["corrected_transcription"]
+    moved = job.ai_audio_transcript_words.where(text: %w[で す。]).order(:position).to_a
+    assert_equal [ [ left.id, "bounds", "outside", nil, nil, 2_743, 2_900 ] ] * 2,
+      moved.map { |word| word.values_at(:ai_audio_segment_id, :attribution, :timing, :start_ms, :end_ms, :bound_start_ms, :bound_end_ms) }
+    assert_equal [ [ "次は来日、来日でございます。", 1_848, 2_900, false ], [ "お客様に。", 71_457, 71_934, true ] ],
+      job.ai_audio_transcript_sentences.order(:position).pluck(:text, :start_ms, :end_ms, :precise)
+  end
+
+  test "前の素材の末尾の語も後ろへ移せ、移さない答えでは語も時刻も変えない" do
+    [ [ -2, [ "次は来日、", "来日です。お客様に。" ], [ 71_000, 71_102 ] ], [ 0, [ "次は来日、来日", "です。お客様に。" ], nil ], [ nil, [ "次は来日、来日", "です。お客様に。" ], nil ] ].each do |moved, texts, range|
+      job = split!([ [ 0, 2_900 ], [ 71_000, 73_100 ] ], source: create_audio!)
+      transcribe_seam!
+      input = read_review!(job)
+      ids = input["items"].pluck("id")
+      apply_review!(job, input, [ edit(ids[0]), edit(ids[1], **(moved.nil? ? {} : { moved_words: moved })) ])
+      segments = job.ai_audio_segments.order(:position).to_a
+      assert_equal texts, segments.map { |segment| segment.ai_audio_analysis.transcription }
+      words = job.ai_audio_transcript_words.order(:origin_ms, :position).to_a
+      assert_equal (range ? 2 : 0), words.count { |word| word.timing == "outside" }
+      assert_equal [ range ] * 2, words.select { |word| word.timing == "outside" }.map { |word| [ word.bound_start_ms, word.bound_end_ms ] } if range
+      assert_equal SEAM.map(&:first), words.map(&:text)
+      review_state!(job, state: "succeeded")
+    end
+  end
+
+  test "無音の中で始まる語が無い境目と、1つの素材の中の無音は尋ねない" do
+    job = split!([ [ 0, 2_900 ], [ 71_000, 73_100 ] ])
+    transcribe_seam!(words: SEAM.reject { |text, _, _| text == "で" })
+    assert_equal [ nil, nil ], read_review!(job)["items"].pluck("boundary_uncertain")
+    assert(read_review!(job)["items"].none? { |item| item.key?("words") })
+  end
+
   test "文の途中で切れた素材は、素材を分けたままでも、続きだという答えで1つの文になる" do
     # 句点では、どちらの境目も同じに見える。切れ目が文の途中かどうかは starts_sentence だけが表す。
     job = split!([ [ 0, 2_000 ], [ 3_000, 5_000 ], [ 6_000, 8_000 ] ])
