@@ -9,7 +9,9 @@ module AiMaterials
     MAX_ATTEMPTS = 3
     # One request carries less than an hour of audio (Go plans within it).
     MAXIMUM_MS = 3_599_000
-    # Go が要求の中で、元音声が PAUSE_MS 以上途切れる範囲どうしの間に入れる無音。
+    # Go は、元音声が PAUSE_MS 以上途切れる範囲どうしの間に無音を入れる。長さは元の間隔のままで、ジョブの
+    # maximum_pause_ms（共通設定）まで。発話の切れ目が送信音声でも分かるようにするため（Go の audio.PauseLimit と同じ決まり）。
+    # 1つの要求にまとめた録音どうしの間は、元の間隔に関係なく PAUSE_MS（Go の GroupPaddingMS）。
     PAUSE_MS = 250
     MAX_BATCHES = 1_000
     LEASE = 15.minutes
@@ -43,7 +45,7 @@ module AiMaterials
       return if segments.empty?
 
       plans = begin
-        self.class.plan!(planned, segments)
+        self.class.plan!(planned, segments, maximum_pause_ms: job.maximum_pause_ms)
       rescue InvalidResult
         raise WorkerJobs::InvalidOutput
       end
@@ -62,7 +64,7 @@ module AiMaterials
     # each part as long as its source range, the source ranges in order,
     # never overlapping, and inside the materials. Returns the rows to
     # create, with the materials each request touches.
-    def self.plan!(planned, segments)
+    def self.plan!(planned, segments, maximum_pause_ms:)
       raise InvalidResult unless planned.is_a?(Array) && planned.size <= MAX_BATCHES
 
       ordered = segments.sort_by(&:start_ms)
@@ -75,8 +77,8 @@ module AiMaterials
           raise InvalidResult unless part.is_a?(Hash)
 
           start, finish, from, to = part.values_at("start_ms", "end_ms", "source_start_ms", "source_end_ms")
-          # 範囲は 0 から順に、隙間なく並ぶか、元音声が PAUSE_MS 以上途切れるところで PAUSE_MS 空ける。
-          paused = [ start, from ].all?(Integer) && sent.positive? && start == sent + PAUSE_MS && from - cursor >= PAUSE_MS
+          # 範囲は 0 から順に、隙間なく並ぶか、元音声が途切れるところで決まった長さだけ空ける。
+          paused = [ start, from ].all?(Integer) && sent.positive? && planned_pause?(start - sent, from - cursor, maximum_pause_ms)
           unless [ start, finish, from, to ].all?(Integer) && (start == sent || paused) && finish > start && to - from == finish - start && from >= cursor &&
               ordered.sum { |segment| [ [ to, segment.end_ms ].min - [ from, segment.start_ms ].max, 0 ].max } == to - from
             raise InvalidResult
@@ -90,6 +92,14 @@ module AiMaterials
         ids = ordered.select { |segment| parts.any? { |part| part["source_start_ms"] < segment.end_ms && part["source_end_ms"] > segment.start_ms } }.map(&:id)
         { duration_ms: sent, parts: parts, segment_ids: ids }
       end
+    end
+
+    # 元音声で gap だけ離れた範囲の間に、Go が pause の無音を入れることがあるか。
+    #
+    # 一律に PAUSE_MS を入れる計画も受け付ける。maximum_pause_ms を知らない Go が、配備の途中や戻したときに計画した
+    # 分割や組み直しを拒否して、ジョブを失敗させないため。
+    def self.planned_pause?(pause, gap, maximum_pause_ms)
+      gap >= PAUSE_MS && [ PAUSE_MS, [ gap, maximum_pause_ms ].min ].include?(pause)
     end
 
     # バッチの範囲が元音声のどこを占めるか。分け方だけが違う計画どうしを比べる。
@@ -507,7 +517,7 @@ module AiMaterials
         job = batch.ai_audio_job
         { id: batch.id, job_id: job.id, organization_id: job.organization_id, membership_id: job.organization_membership_id,
           lease_token: tokens.fetch(batch.id), duration_ms: batch.duration_ms, attempt: rows.fetch(batch.id).first,
-          audio_speed: job.audio_speed, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts,
+          audio_speed: job.audio_speed, maximum_pause_ms: job.maximum_pause_ms, source_path: inputs.fetch(batch.id), exclusive: batch.exclusive, parts: batch.parts,
           submission_id: (job.ai_audio_submission_id if batch.dispatch_group), dispatch_group: batch.dispatch_group,
           saved_response: TranscriptionRequests.saved_response(batch) }.compact
       end
@@ -564,6 +574,7 @@ module AiMaterials
         claimed_at: now, permitted_at: nil)
       { id: batch.id, job_id: batch.ai_audio_job_id, organization_id: batch.ai_audio_job.organization_id,
         lease_token: batch.lease_token, duration_ms: batch.duration_ms, attempt: batch.attempts, audio_speed: batch.ai_audio_job.audio_speed,
+        maximum_pause_ms: batch.ai_audio_job.maximum_pause_ms,
         source_path: path, exclusive: batch.exclusive, parts: batch.parts, saved_response: TranscriptionRequests.saved_response(batch) }.compact
     end
 
@@ -571,7 +582,7 @@ module AiMaterials
     # size). The new requests must carry exactly the same source ranges.
     def replace!(batch, replacement, maximum, now, attempts:, **details)
       segments = batch.ai_audio_job.ai_audio_segments.where(id: batch.segment_ids).to_a
-      first, *remaining = self.class.plan!(replacement, segments)
+      first, *remaining = self.class.plan!(replacement, segments, maximum_pause_ms: batch.ai_audio_job.maximum_pause_ms)
       raise InvalidResult unless first && self.class.source_ranges([ first, *remaining ].flat_map { |plan| plan[:parts] }) == self.class.source_ranges(batch.parts)
 
       previous_retry_count = [ batch.attempts - 1, 0 ].max

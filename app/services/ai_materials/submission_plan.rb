@@ -36,7 +36,7 @@ module AiMaterials
         id: submission.id, organization_id: submission.organization_id,
         request_max_audio_ms: submission.request_max_audio_ms, request_max_recordings: submission.request_max_recordings,
         recordings: batches.group_by(&:ai_audio_job).map do |job, list|
-          { job_id: job.id, audio_speed: job.audio_speed,
+          { job_id: job.id, audio_speed: job.audio_speed, maximum_pause_ms: job.maximum_pause_ms,
             batches: list.map { |batch| { id: batch.id, duration_ms: batch.duration_ms, parts: batch.parts } } }
         end
       }
@@ -144,7 +144,7 @@ module AiMaterials
     def layout!(job, batches, list)
       previous = batches.select { |batch| batch.ai_audio_job_id == job.id }
       segments = job.ai_audio_segments.where(id: previous.flat_map(&:segment_ids).uniq).to_a
-      plans = BatchTranscription.plan!(list.map(&:last), segments)
+      plans = BatchTranscription.plan!(list.map(&:last), segments, maximum_pause_ms: job.maximum_pause_ms)
       unless BatchTranscription.source_ranges(plans.flat_map { |plan| plan[:parts] }) == BatchTranscription.source_ranges(previous.flat_map(&:parts))
         raise BatchTranscription::InvalidResult
       end
