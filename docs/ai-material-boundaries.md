@@ -45,12 +45,15 @@ Ruby 補正で決まった名前で素材を登録し、タグを付ける      
 文章区間の区切りは、全体補正が本文を1文ずつに分けた `sentences` で決める。素材の境界とは別の判断である。
 
 1. Gateway が `sentences` と、素材の最初の文が新しい文かどうか（`starts_sentence`）を返す。`formatted` は `sentences` を
-   改行でつないだもの。Go は `sentences` をそのまま渡し、駅名の補正は `formatted` に行う。
-2. Rails の `ReviewSentences` が `sentences` を元の語列と照合し、語ごとに「文の始まり」「文の途中」「決まらない」を残す。
+   改行でつないだもの。
+2. Go は、`sentences` をつないだものが、申告された `changes` と句読点を除いて元の本文と同じかを確かめる。違えば（文の脱落・
+   重複・並べ替えなど）、その素材の `sentences`・`starts_sentence`・`formatted` だけを捨てる。補正・題名・要約は残し、再要求はしない。
+   駅名の補正は `formatted` に行い、`sentences` は変えない。
+3. Rails の `ReviewSentences` が `sentences` を元の語列と照合し、語ごとに「文の始まり」「文の途中」「決まらない」を残す。
    本文の先頭からと末尾からの照合が一致した語だけを決める。
-3. `TranscriptSentences` が、決まった語はその答えで、決まらない語の前は句読点で区切る。
+4. `TranscriptSentences` が、決まった語はその答えで、決まらない語の前は句読点で区切る。
 
-`sentences` は区切りの位置を調べるためだけに使う。文を落としたり重ねたりした答えでも、語・順序・時刻・本文は変わらない。
+`sentences` は区切りの位置を調べるためだけに使う。どの答えでも、語・順序・時刻・本文は変わらない。
 `formatted_transcription` には、駅名の補正が済んだ `formatted` を保存する。`sentences` から作り直すと、補正前の駅名に戻る。
 
 語の素材への帰属は、この仕組みでは変わらない。隣の素材に割り当てられた語は、文が正しく分かれてもその素材に残る。
