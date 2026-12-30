@@ -160,7 +160,7 @@ module AiMaterials
       # クラウドの文字起こし（まとめて送る方式・Whisper）は AI認識用の範囲だけを送る。
       split = split.merge(RecognitionRanges.split_options) if options["transcription"] == "cloud"
       # まとめて送る方式では、Go が録音の範囲から文字起こしの要求を計画し、分割の完了と一緒に送る。
-      split = split.merge("plan_transcription" => true) if job.batch_transcription?
+      split = split.merge("plan_transcription" => true, "maximum_pause_ms" => job.maximum_pause_ms) if job.batch_transcription?
       # 対応する Go は、尋ねる境界があれば区間を候補として送る。無いときと知らない Go は、これまでどおりファイルを送る。
       MaterialFinalization.defers?(job) ? split.merge("defer_materials" => true) : split
     end
