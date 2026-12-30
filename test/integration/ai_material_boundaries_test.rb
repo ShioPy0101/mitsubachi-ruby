@@ -163,9 +163,9 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_equal before["content_key"], key.(), "ファイルができただけでは変わらない"
 
     material = job.ai_audio_segments.order(:position).first.drive_item
-    word = job.ai_audio_transcript_words.order(:origin_ms).first
+    analysis = job.ai_audio_segments.order(:position).first.ai_audio_analysis
     changes = {
-      "語の区切り" => [ word, { text: "まもなく2番線" } ], "録音名" => [ @source.reload, { name: "別の録音" } ],
+      "本文" => [ analysis, { transcription: "まもなく3番線に" } ], "録音名" => [ @source.reload, { name: "別の録音" } ],
       "フォルダ名" => [ job.output_folder, { name: "別のフォルダ" } ], "利用者が付けた素材名" => [ material, { name: "到着放送" } ]
     }
     changes.each do |label, (record, change)|
@@ -174,6 +174,8 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
       assert_not_equal before["content_key"], key.(), label
       record.update_columns(previous)
     end
+    # 語の区切りはモデルに渡さず、文の照合は反映のときの語で行うので、本文が同じなら結果を使える。
+    job.ai_audio_transcript_words.order(:origin_ms).first.update_columns(text: "まもなく2番線")
     assert_equal before["content_key"], key.()
   end
 
