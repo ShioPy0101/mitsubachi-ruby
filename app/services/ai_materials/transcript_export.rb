@@ -15,15 +15,21 @@ module AiMaterials
     MAX_SELECTION = 5000
     # 再生画面の「音量を自動調整」の倍率（dB、0 は元の音量）。音声全体の最大振幅から求めた 1 つの値。
     MAX_GAIN_DB = 30
+    # 出力するチャンネル構成（source は元のまま）と、モノラル・ステレオにするときに使う側。
+    CHANNEL_OUTPUTS = %w[source mono stereo].freeze
+    CHANNEL_USES = %w[both left right].freeze
     MAX_DURATION_MS = 12.hours.in_milliseconds.to_i
     MAX_PADDING_MS = 30_000
     TTL = 5.minutes
     module_function
 
-    def issue!(query:, job:, user:, ids:, before_ms:, after_ms:, selection: "spans", gain_db: 0)
+    def issue!(query:, job:, user:, ids:, before_ms:, after_ms:, selection: "spans", gain_db: 0, channel_output: "source", channel_use: "both")
       raise Invalid unless ids.is_a?(Array) && ids.size.between?(1, MAX_SELECTION) && ids.all? { |id| id.is_a?(Integer) && id.positive? } && ids.uniq == ids
       raise Invalid unless [ before_ms, after_ms ].all? { |ms| ms.is_a?(Integer) && ms.between?(0, MAX_PADDING_MS) }
       raise Invalid unless gain_db.is_a?(Numeric) && gain_db.finite? && gain_db.between?(-MAX_GAIN_DB, MAX_GAIN_DB)
+      raise Invalid unless CHANNEL_OUTPUTS.include?(channel_output) && CHANNEL_USES.include?(channel_use)
+      # 元の構成のまま片側だけを使う、という指定には意味が無い。
+      raise Invalid if channel_output == "source" && channel_use != "both"
       raise Invalid unless query.source_verified?(job)
 
       groups = case selection
@@ -44,7 +50,7 @@ module AiMaterials
       token = SecureRandom.hex(32)
       AiAudioExportRequest.where(expires_at: ..Time.current).delete_all
       AiAudioExportRequest.create!(ai_audio_job: job, user: user, token_digest: digest(token), ranges: ranges,
-        selected_count: ids.size, gain_db: gain_db.to_f.round(3), expires_at: TTL.from_now)
+        selected_count: ids.size, gain_db: gain_db.to_f.round(3), channel_output: channel_output, channel_use: channel_use, expires_at: TTL.from_now)
       { token: token, duration_ms: total }
     end
 
@@ -80,7 +86,8 @@ module AiMaterials
 
         path = AudioSource.source_path!(source)
         result = { source_path: path, ranges: request.ranges, selected_count: request.selected_count,
-          source_duration_ms: job.source_duration_ms, filename: source.name, job_id: job.id, gain_db: request.gain_db }
+          source_duration_ms: job.source_duration_ms, filename: source.name, job_id: job.id, gain_db: request.gain_db,
+          channel_output: request.channel_output, channel_use: request.channel_use }
         record_access!(request, job, source, organization)
         request.destroy!
         result

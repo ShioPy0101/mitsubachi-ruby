@@ -487,6 +487,21 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     get "#{path}/audio_exports/#{token}/download"
     assert_equal(-0.97, AiMaterials::TranscriptExport.claim!(token)[:gain_db])
 
+    # チャンネルの指定も生成側へそのまま渡す。省くと元の構成のまま。
+    assert_equal %w[source both], manifest.values_at(:channel_output, :channel_use)
+    export = { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0 }
+    [ %w[mono both], %w[mono left], %w[mono right], %w[stereo left], %w[stereo right] ].each do |output, use|
+      post "#{path}/audio_transcripts/#{job.id}/exports", params: { **export, channel_output: output, channel_use: use }, as: :json
+      assert_response :created
+      token = response.parsed_body.dig("data", "token")
+      get "#{path}/audio_exports/#{token}/download"
+      assert_equal [ output, use ], AiMaterials::TranscriptExport.claim!(token).values_at(:channel_output, :channel_use)
+    end
+    [ %w[source left], %w[quad both], %w[mono center], [ nil, "both" ], [ "mono", 1 ] ].each do |output, use|
+      post "#{path}/audio_transcripts/#{job.id}/exports", params: { **export, channel_output: output, channel_use: use }, as: :json
+      assert_response :unprocessable_entity, [ output, use ].inspect
+    end
+
     [ -30.5, 30.5, "12", nil ].each do |gain|
       post "#{path}/audio_transcripts/#{job.id}/exports", params: { span_ids: chosen, selection: "materials", before_ms: 0, after_ms: 0,
         gain_db: gain }, as: :json

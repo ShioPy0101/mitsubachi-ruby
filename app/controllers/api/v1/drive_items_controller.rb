@@ -371,7 +371,7 @@ class Api::V1::DriveItemsController < ApplicationController
     job = query.find_job(params[:job_id])
     result = AiMaterials::TranscriptExport.issue!(query: query, job: job, user: current_user,
       ids: params[:span_ids], selection: params.fetch(:selection, "spans"), before_ms: params.fetch(:before_ms, 1000), after_ms: params.fetch(:after_ms, 1000),
-      gain_db: params.fetch(:gain_db, 0))
+      gain_db: params.fetch(:gain_db, 0), channel_output: params.fetch(:channel_output, "source"), channel_use: params.fetch(:channel_use, "both"))
     render json: { data: result }, status: :created
   rescue AiMaterials::TranscriptExport::Invalid
     render_api_error(:unprocessable_entity, "ダウンロードする音声区間を確認してください", status: :unprocessable_entity)
