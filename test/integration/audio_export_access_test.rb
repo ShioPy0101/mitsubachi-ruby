@@ -49,6 +49,30 @@ class AudioExportAccessTest < ActionDispatch::IntegrationTest
     assert_empty @admin.organization_memberships.where(organization: @organization)
   end
 
+  test "元音声全体を素材に依存せず加工して書き出し、アクセス履歴も残す" do
+    sign_in_with_magic_link(@owner)
+    params = { span_ids: [], selection: "source", before_ms: 0, after_ms: 0,
+      gain_db: 6.5, channel_output: "stereo", channel_use: "left" }
+    post "#{@base}/audio_transcripts/#{@job.id}/exports", params: params, as: :json
+    assert_response :created
+    data = response.parsed_body.fetch("data")
+    assert_equal 90_000, data.fetch("duration_ms")
+    allow!(data.fetch("token"))
+    status, manifest = claim(data.fetch("token"))
+    assert_equal 200, status
+    assert_equal [ [ [ 0, 90_000 ] ], 1, 6.5, "stereo", "left" ],
+      manifest.fetch("data").values_at("ranges", "selected_count", "gain_db", "channel_output", "channel_use")
+    assert_equal 90_000, access_logs.sole.metadata.fetch("duration_ms")
+
+    [ { span_ids: [ @segment.id ] }, { before_ms: 1000 }, { after_ms: 1000 } ].each do |invalid|
+      post "#{@base}/audio_transcripts/#{@job.id}/exports", params: params.merge(invalid), as: :json
+      assert_response :unprocessable_entity
+    end
+    @job.update!(source_sha256: "0" * 64)
+    post "#{@base}/audio_transcripts/#{@job.id}/exports", params: params, as: :json
+    assert_response :unprocessable_entity
+  end
+
   test "システム管理者のダウンロードの履歴はシステム管理者だけに見せ、一般メンバーの履歴は組織管理者にも見せる" do
     sign_in_system_admin
     download!
