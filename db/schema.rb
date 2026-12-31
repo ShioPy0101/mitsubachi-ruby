@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_020000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_31_030000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -84,10 +84,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_020000) do
     t.string "authorized_ip_address"
     t.text "authorized_user_agent"
     t.string "authorized_request_id"
+    t.string "channel_output", default: "source", null: false
+    t.string "channel_use", default: "both", null: false
     t.index [ "ai_audio_job_id" ], name: "index_ai_audio_export_requests_on_ai_audio_job_id"
     t.index [ "expires_at" ], name: "index_ai_audio_export_requests_on_expires_at"
     t.index [ "token_digest" ], name: "index_ai_audio_export_requests_on_token_digest", unique: true
     t.index [ "user_id" ], name: "index_ai_audio_export_requests_on_user_id"
+    t.check_constraint "(channel_output::text = ANY (ARRAY['source'::character varying, 'mono'::character varying, 'stereo'::character varying]::text[])) AND (channel_use::text = ANY (ARRAY['both'::character varying, 'left'::character varying, 'right'::character varying]::text[])) AND (channel_output::text <> 'source'::text OR channel_use::text = 'both'::text)", name: "ai_audio_export_request_channels"
     t.check_constraint "gain_db >= '-30'::integer::double precision AND gain_db <= 30::double precision", name: "ai_audio_export_request_gain"
   end
 
