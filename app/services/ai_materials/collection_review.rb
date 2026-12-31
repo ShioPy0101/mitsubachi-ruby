@@ -213,7 +213,8 @@ module AiMaterials
           end
         end
         input = data.fetch(:input)
-        # snapshot には含めない。ほかの人がタグやフォルダを変えただけで、補正の結果を古いものとして捨てないため。
+        # snapshot には含めない。ほかの人がタグやフォルダ、命名の設定を変えただけで、補正の結果を古いものとして捨てないため。
+        input = input.merge(NamingExamples.for_input(job))
         input = input.merge(tags: AutoTagging.new(job).offered) if AutoTagging.enabled?(job)
         AutoPlacement.enabled?(job) ? input.merge(placement: AutoPlacement.new(job).offered) : input
       end
