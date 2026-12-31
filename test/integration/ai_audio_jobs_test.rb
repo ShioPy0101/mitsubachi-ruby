@@ -1358,15 +1358,17 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     worker.permit(id: job[:id], token: job[:lease_token])
     worker.complete(id: job[:id], token: job[:lease_token], result: {
       # The model the Gateway chose from its pool, and a summary longer than
-      # the old 4,000-character limit, are stored as answered.
+      # the old 4,000-character limit, are stored as answered. A Gateway from
+      # before keywords, entities and the category were dropped still sends them.
       "summary" => "東京への案内" + "。" * 5000, "model" => "gemini-3.5-flash-lite", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
-      "keywords" => [ "東京" ] + Array.new(40) { |i| "語#{i}" }, "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
+      "keywords" => [ "東京" ], "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
       "correction_status" => "applied", "estimated_cost_micro_usd" => 200_000
     })
     get endpoint
     assert_response :ok
     assert_equal "東京への案内" + "。" * 5000, response.parsed_body.dig("data", 0, "analysis", "summary", "summary")
-    assert_equal "gemini-3.5-flash-lite", segment.ai_audio_analysis.reload.summary_model
+    assert_empty segment.ai_audio_analysis.reload.summary.keys & %w[category keywords entities]
+    assert_equal "gemini-3.5-flash-lite", segment.ai_audio_analysis.summary_model
     assert_equal "次は東京です。", response.parsed_body.dig("data", 0, "analysis", "corrected_transcription")
     assert_equal "次は東経です", response.parsed_body.dig("data", 0, "analysis", "transcription")
     assert_equal item.id, response.parsed_body.dig("data", 0, "drive_item_id")
@@ -1573,7 +1575,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       job = worker.claim
       assert_equal "summary", job[:operation]
       worker.complete(id: job[:id], token: job[:lease_token], result: {
-        "summary" => "新宿駅の案内", "category" => "案内", "keywords" => [], "entities" => [], "model" => "mock"
+        "summary" => "新宿駅の案内", "model" => "mock"
       })
       analysis = segment.ai_audio_analysis.reload
       assert_equal [ "succeeded", nil, nil ], [ analysis.summary_state, analysis.error_code, analysis.available_at ]
@@ -2117,6 +2119,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal "新徳でございます。", analysis.text_model_transcription
     assert_equal "新得です。", analysis.summary.fetch("formatted_transcription")
     assert_equal "到着案内", analysis.summary.fetch("summary")
+    # 廃止前に作られた案に残っていても保存しない。
+    assert_empty analysis.summary.keys & %w[category keywords entities]
     assert_equal "consumed", analysis.ai_audio_analysis_usages.sole.state
     assert_equal "succeeded", job.status_json.dig(:collection_review, "state")
   end

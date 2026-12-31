@@ -281,13 +281,12 @@ module AiMaterials
     end
 
     def validate_summary!(result, usage)
-      text, category, keywords, entities, model = result.values_at("summary", "category", "keywords", "entities", "model")
+      text, model = result.values_at("summary", "model")
       correction, status, version, cost = result.values_at("corrected_transcription", "correction_status", "railway_data_version", "estimated_cost_micro_usd")
       # What the provider answered is stored as it is: only the types are
       # checked, not lengths or counts. The model is the one the Gateway
       # used from its pool.
-      unless text.is_a?(String) && text.present? && category.is_a?(String) &&
-          [ keywords, entities ].all? { |items| items.is_a?(Array) && items.all?(String) } &&
+      unless text.is_a?(String) && text.present? &&
           model.is_a?(String) && model.match?(MODEL_NAME) &&
           [ nil, "applied", "not_applied", "non_transit" ].include?(status) &&
           (status == "applied" ? correction.is_a?(String) && correction.present? : correction.nil?) &&
@@ -296,7 +295,7 @@ module AiMaterials
         raise InvalidResult
       end
       usage.update!(estimated_cost_micro_usd: cost) unless cost.nil?
-      { summary: { summary: text, category: category, keywords: keywords, entities: entities,
+      { summary: { summary: text,
         filename_title: SegmentFilename.clean(result["filename_title"]), corrected_transcription: correction,
         correction_status: status, railway_data_version: version }, summary_model: model }
     end
