@@ -144,6 +144,7 @@
 - `DriveItems::Query` - organization 境界内の DriveItem 一覧、詳細、配信対象取得を集約する
 - `Tags::Catalog` - 候補の名前を組織のタグに結び付け、無ければ作る。改名・削除したタグを元の名前で作り直さない
 - `Tags::AssignAutomatically` - 自動処理が選んだタグを付ける。すでにある付与と、利用者が外した記録には触れない
+- `AiMaterials::NamingExamples` - 組織が希望する素材名の形式や具体例を検証し、全体補正の入力に添える（文章補正・命名のモデルだけが参考にする）
 - `AiMaterials::AutoTagging` - 全体補正の入力に組織のタグを添え、意思決定モデルが選んだタグを素材ごとに付ける
 - `Tags::UpdateAssignments` - 利用者による既存タグの付与・解除を、1件でも複数件でも1つのトランザクションで行う
 - `DriveItems::DeliveryService` - 配信対象ファイルの検証、操作履歴記録、`X-Accel-Redirect` 用レスポンスヘッダー生成を担当する

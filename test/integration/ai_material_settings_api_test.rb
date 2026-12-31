@@ -114,6 +114,44 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
   end
 
+  test "命名の参考例は組織の管理者だけが変更でき、自組織にだけ保存して操作ログに残す" do
+    configure_ai!(@organization, { "enabled" => true })
+    path = "#{@base_path}/audio_preferences"
+    body = { naming_examples: [ "駅名_放送種別", "", " 東京駅_発車放送 " ] }
+    patch path, params: body, as: :json
+    assert_response :unauthorized
+
+    sign_in_with_magic_link(@member)
+    @membership.update!(role: :member)
+    patch path, params: body, as: :json
+    assert_response :forbidden
+    get path
+    assert_equal [ [], false ], response.parsed_body.fetch("data").values_at("naming_examples", "can_manage")
+
+    @membership.update!(role: :organization_admin)
+    patch path, params: body, as: :json
+    assert_response :ok
+    assert_equal [ [ "駅名_放送種別", "東京駅_発車放送" ], true ], response.parsed_body.fetch("data").values_at("naming_examples", "can_manage")
+    assert_equal [ "駅名_放送種別", "東京駅_発車放送" ], @organization.reload.naming_examples
+    log = @organization.operation_logs.where(operation_type: "organization.naming_examples_updated").sole
+    assert_equal [ [], [ "駅名_放送種別", "東京駅_発車放送" ] ], log.change_set.fetch("naming_examples")
+
+    # 他組織は、存在も分からないようにする。
+    patch "/api/v1/organizations/#{organizations(:two).id}/audio_preferences", params: body, as: :json
+    assert_response :not_found
+    assert_empty organizations(:two).reload.naming_examples
+
+    [ "駅名", [ "あ" * 51 ], [ 1 ], 21.times.map(&:to_s) ].each do |bad|
+      patch path, params: { naming_examples: bad }, as: :json
+      assert_response :unprocessable_content, bad.inspect
+    end
+    assert_equal 2, @organization.reload.naming_examples.size
+
+    patch path, params: { naming_examples: [] }, as: :json
+    assert_response :ok
+    assert_empty @organization.reload.naming_examples
+  end
+
   test "通常の音声限定アップロードはAI有効化とは独立し、拡張子の偽装を拒否する" do
     sign_in_with_magic_link(@member)
     @organization.update!(audio_only_uploads: true)

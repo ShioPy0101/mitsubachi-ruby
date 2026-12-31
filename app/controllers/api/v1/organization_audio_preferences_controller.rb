@@ -1,6 +1,7 @@
 class Api::V1::OrganizationAudioPreferencesController < ApplicationController
   before_action :authenticate_user!
   before_action :set_current_organization
+  before_action :require_preferences_manager!, only: :update
 
   def show
     response.headers["Cache-Control"] = "private, no-store"
@@ -17,7 +18,38 @@ class Api::V1::OrganizationAudioPreferencesController < ApplicationController
       processing_modes: AiUsagePolicy::PROCESSING_MODES.index_with { |mode| policy.can_start?(mode) },
       batch_max_sources: policy.can_start?("batch") ? current_organization.ai_usage_policy.batch_max_sources : nil,
       # 入力の確認と案内のための値。最終的な判定は各 API が行う。
-      limits: enabled ? AiMaterials::Limits.for_client : nil
+      limits: enabled ? AiMaterials::Limits.for_client : nil,
+      naming_examples: enabled ? current_organization.naming_examples : nil,
+      can_manage: enabled && preferences_manager?
     } }
+  end
+
+  # 変えられるのは、素材の命名の参考例だけ。処理方式や利用量は AI 利用ポリシーで管理する。
+  def update
+    examples = AiMaterials::NamingExamples.normalize(params[:naming_examples])
+    current_organization.with_lock do
+      current_organization.update!(naming_examples: examples)
+      changes = current_organization.previous_changes.slice("naming_examples")
+      if changes.any?
+        record_operation!(operation_type: "organization.naming_examples_updated", target: current_organization,
+          organization: current_organization, changes: changes)
+      end
+    end
+    show
+  rescue AiMaterials::NamingExamples::Invalid
+    render_validation_failed([ "素材の名前は1件#{AiMaterials::NamingExamples::MAX_LENGTH}文字以内、#{AiMaterials::NamingExamples::MAX_COUNT}件までで入力してください。" ])
+  end
+
+  private
+
+  # ほかのメンバーが処理する素材の名前にも影響するので、タグの改名と同じく組織の管理者に限る。
+  def require_preferences_manager!
+    return if preferences_manager?
+
+    render_api_error(:forbidden, "素材の命名の設定を変更する権限がありません", status: :forbidden)
+  end
+
+  def preferences_manager?
+    current_user.system_admin? || current_membership&.organization_admin? || false
   end
 end

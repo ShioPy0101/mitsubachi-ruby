@@ -69,6 +69,7 @@ Rails.application.routes.draw do
         resource :storage_usage, only: :show, controller: :organization_storage_usages
         resource :upload_policy, only: :show, controller: :organization_upload_policies
         resource :audio_preferences, only: :show, controller: :organization_audio_preferences
+        patch "audio_preferences", to: "organization_audio_preferences#update"
         resources :ai_audio_uploads, only: :create
         resources :ai_audio_submissions, only: %i[index show create] do
           get :materials, on: :member
