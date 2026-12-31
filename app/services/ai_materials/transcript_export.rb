@@ -24,7 +24,6 @@ module AiMaterials
     module_function
 
     def issue!(query:, job:, user:, ids:, before_ms:, after_ms:, selection: "spans", gain_db: 0, channel_output: "source", channel_use: "both")
-      raise Invalid unless ids.is_a?(Array) && ids.size.between?(1, MAX_SELECTION) && ids.all? { |id| id.is_a?(Integer) && id.positive? } && ids.uniq == ids
       raise Invalid unless [ before_ms, after_ms ].all? { |ms| ms.is_a?(Integer) && ms.between?(0, MAX_PADDING_MS) }
       raise Invalid unless gain_db.is_a?(Numeric) && gain_db.finite? && gain_db.between?(-MAX_GAIN_DB, MAX_GAIN_DB)
       raise Invalid unless CHANNEL_OUTPUTS.include?(channel_output) && CHANNEL_USES.include?(channel_use)
@@ -32,25 +31,34 @@ module AiMaterials
       raise Invalid if channel_output == "source" && channel_use != "both"
       raise Invalid unless query.source_verified?(job)
 
-      groups = case selection
-      when "materials" then query.selected_materials(job, ids)
-      when "sentences" then query.selected_sentences(job, ids)
-      when "spans" then query.groups(job, query.leaders(job).where(id: ids).to_a)
-      else raise Invalid
-      end
-      raise Invalid unless groups.size == ids.size
-      raise Invalid unless groups.all? { |group| group[:downloadable] }
       duration = job.source_duration_ms
-      ranges = TranscriptWords.merge_ranges(groups.flat_map { |group| group[:source_ranges] }.map do |start_ms, end_ms|
-        [ [ 0, start_ms - before_ms ].max, [ duration, end_ms + after_ms ].min ]
-      end)
+      if selection == "source"
+        # 素材の ID や余白に依存せず、未発話区間も含めた元音声全体を1区間として書き出す。
+        raise Invalid unless (ids.nil? || ids == []) && before_ms.zero? && after_ms.zero?
+        ranges = [ [ 0, duration ] ]
+        selected_count = 1
+      else
+        raise Invalid unless ids.is_a?(Array) && ids.size.between?(1, MAX_SELECTION) && ids.all? { |id| id.is_a?(Integer) && id.positive? } && ids.uniq == ids
+        groups = case selection
+        when "materials" then query.selected_materials(job, ids)
+        when "sentences" then query.selected_sentences(job, ids)
+        when "spans" then query.groups(job, query.leaders(job).where(id: ids).to_a)
+        else raise Invalid
+        end
+        raise Invalid unless groups.size == ids.size
+        raise Invalid unless groups.all? { |group| group[:downloadable] }
+        ranges = TranscriptWords.merge_ranges(groups.flat_map { |group| group[:source_ranges] }.map do |start_ms, end_ms|
+          [ [ 0, start_ms - before_ms ].max, [ duration, end_ms + after_ms ].min ]
+        end)
+        selected_count = ids.size
+      end
       total = ranges.sum { |start_ms, end_ms| end_ms - start_ms }
       raise Invalid unless ranges.size.between?(1, MAX_SELECTION) && total.between?(1, MAX_DURATION_MS) && ranges.all? { |start_ms, end_ms| end_ms > start_ms }
 
       token = SecureRandom.hex(32)
       AiAudioExportRequest.where(expires_at: ..Time.current).delete_all
       AiAudioExportRequest.create!(ai_audio_job: job, user: user, token_digest: digest(token), ranges: ranges,
-        selected_count: ids.size, gain_db: gain_db.to_f.round(3), channel_output: channel_output, channel_use: channel_use, expires_at: TTL.from_now)
+        selected_count: selected_count, gain_db: gain_db.to_f.round(3), channel_output: channel_output, channel_use: channel_use, expires_at: TTL.from_now)
       { token: token, duration_ms: total }
     end
 
