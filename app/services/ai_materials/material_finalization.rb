@@ -290,12 +290,10 @@ module AiMaterials
     # 補正した本文と整形文は候補の順につなぐ。題名と要約は全体の分を使い、無ければ候補の分で補う。
     def joined_summary(summaries, names)
       text = ->(key) { TranscriptWords.join(summaries.filter_map { |summary| summary[key].presence }) }
-      terms = ->(key) { summaries.flat_map { |summary| Array(summary[key]) }.uniq }
       { summary: names["joined_summary"] || summaries.filter_map { |summary| summary["summary"].presence }.join("\n"),
         formatted_transcription: text.("formatted_transcription"), corrected_transcription: text.("corrected_transcription"),
         correction_status: summaries.all? { |summary| summary["correction_status"] == "applied" } ? "applied" : "not_applied",
-        filename_title: names["joined_title"] || summaries.filter_map { |summary| summary["filename_title"].presence }.first,
-        category: summaries.filter_map { |summary| summary["category"].presence }.first.to_s, keywords: terms.("keywords"), entities: terms.("entities") }
+        filename_title: names["joined_title"] || summaries.filter_map { |summary| summary["filename_title"].presence }.first }
     end
 
     # 登録する素材の題名。全体補正を反映していない（候補のまま確定した）ジョブと、名前を維持するジョブでは仮の名前にする。

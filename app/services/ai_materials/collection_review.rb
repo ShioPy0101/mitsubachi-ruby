@@ -419,6 +419,8 @@ module AiMaterials
           corrected: analysis.summary&.fetch("corrected_transcription", nil),
           formatted: analysis.summary&.fetch("summary", nil),
           proposed_filename: analysis.summary&.fetch("filename_title", nil),
+          # TODO: 廃止した項目で、もうモデルには渡らない。snapshot と content_key に含まれるため、外すと処理中の補正が
+          # 古いものとみなされ、モデルに送り直される。処理中の補正がなくなってから、この項目を外す。
           entities: analysis.summary&.fetch("entities", []) || [],
           # 欠けた発話をモデルに補わせないための印。欠けの無い素材では項目ごと省き、これまでの入力（と snapshot）を変えない。
           **(TranscriptRecovery.missing?(segment, missing) ? { transcript_missing: true } : {}),
@@ -539,19 +541,13 @@ module AiMaterials
       model = AnalysisWorker.model_name(edit["model"])
       analysis.update!(summary_state: "succeeded", summary_model: model, error_code: nil,
         summarized_at: Time.current, summary: { summary: summary, formatted_transcription: formatted,
-          corrected_transcription: corrected, correction_status: model ? "applied" : "not_applied", filename_title: clean_name(edit["title"]),
-          category: edit["category"].is_a?(String) ? edit["category"] : "", keywords: review_terms(edit["keywords"]),
-          entities: review_terms(edit["entities"]) },
+          corrected_transcription: corrected, correction_status: model ? "applied" : "not_applied", filename_title: clean_name(edit["title"]) },
         # 駅名の意思決定より前の本文。履歴でだけ使い、確定した本文（summary・語の補正）とは別に残す。
         text_model_transcription: edit["text_model_text"].is_a?(String) ? edit["text_model_text"].presence : nil)
       # 応答に含まれなかった素材は原文のまま残しただけなので、送信の実績だけを残して利用枠を返す（部分成功）。
       usage&.update!({ state: model ? "consumed" : "unknown", model: model }.compact)
       AnalysisLog.record(analysis, "completed", "summary", reservation_id: usage&.id, model: model,
         request_count: usage&.request_count, collection_pipeline: "two_stage")
-    end
-
-    def review_terms(terms)
-      Array(terms).grep(String)
     end
 
     def destination_candidates(job, selected: nil)

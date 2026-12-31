@@ -33,9 +33,6 @@ module AiMaterials
       combined = SUMMARY_TEXTS.index_with { |key| summaries.filter_map { |summary| summary[key].presence }.join("\n") }
       combined["summary"] = overview.to_s
       combined.merge(
-        "category" => summaries.filter_map { |summary| summary["category"].presence }.first.to_s,
-        "keywords" => summaries.flat_map { |summary| Array(summary["keywords"]) }.uniq,
-        "entities" => summaries.flat_map { |summary| Array(summary["entities"]) }.uniq,
         "correction_status" => summaries.all? { |summary| summary["correction_status"] == "applied" } ? "applied" : "not_applied"
       )
     end
