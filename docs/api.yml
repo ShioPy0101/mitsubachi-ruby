@@ -2798,8 +2798,29 @@ paths:
             can_operate is false: ai_disabled, not_member, or both. While can_operate is true,
             audio_organizing carries the processing settings (content_placement: folder_mode existing is available) and limits carries max_source_bytes, max_sources,
             max_source_duration_ms and max_segments for input checks and guidance; otherwise both are null.
-            The APIs still decide.
+            naming_examples are the names, or forms of names, that the organization wants for its materials (null while can_operate is false),
+            and can_manage says whether the caller can change them. The APIs still decide.
         "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: updateOrganizationAudioPreferences
+      summary: Replace the organization's naming examples. For an organization administrator or a system administrator.
+      description: >-
+        The examples guide the model that corrects the text and names the materials, for every job of the organization wherever
+        it was started. Blank lines and duplicates are removed. An empty array restores the default naming. The change is recorded in the operation log.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [naming_examples]
+              properties:
+                naming_examples: { type: array, maxItems: 20, items: { type: string, maxLength: 50 } }
+      responses:
+        "200": { description: The same body as the read operation. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { description: Not an array of strings, or longer or more than allowed. }
   /api/v1/system_admin/ai_system_settings:
     get:
       operationId: readAiSystemSettings
