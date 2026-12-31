@@ -8,10 +8,18 @@ module AiMaterials
     SPLIT_DEFAULTS = DEFAULTS.except("enabled", "transcription", "gemini").freeze
     MODELS = { "browser" => SegmentAnalyses::BROWSER_MODEL, "cloud" => UsageBudget::TRANSCRIPTION_MODEL }.freeze
 
+    # 新しいフォルダを作らない folder_mode。none は元音声の隣、existing は内容に合う既存のフォルダに置く（AutoPlacement）。
+    FOLDERLESS_MODES = %w[none existing].freeze
+
     class Invalid < StandardError; end
 
     def self.for(organization)
       organization.ai_usage_policy.processing_options
+    end
+
+    # 内容に合う既存のフォルダを選べる設定か。選ぶのは固有名詞補正と同じ意思決定モデルなので、その許可に従う。
+    def self.places_by_content?(options)
+      options["gemini"] == true && options["proper_noun_correction"] == true
     end
 
     def self.validate_split_settings!(input)
@@ -45,8 +53,9 @@ module AiMaterials
       raise Invalid if routing && scope != "full"
       raise Invalid if keep_names && scope != "full"
       folder_mode = input["folder_mode"]
-      raise Invalid if input.key?("folder_mode") && (!%w[none original ai].include?(folder_mode) || routing)
+      raise Invalid if input.key?("folder_mode") && (!%w[none original ai existing].include?(folder_mode) || routing)
       raise Invalid if folder_mode == "ai" && scope != "full"
+      raise Invalid if folder_mode == "existing" && !(scope == "full" && places_by_content?(options))
       raise Invalid if naming_only && (routing || (scope == "split" && folder_mode.nil?))
       options = options.merge("folder_mode" => folder_mode) if folder_mode
       # 固有名詞補正と、それに相乗りする自動タグ付与は、クラウド補正まで行う実行の後段としてだけ動く。

@@ -116,7 +116,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
       next true if result && result == job.browser_vad
       next true if failed && job.state_failed? && job.error_code == "browser_vad_failed"
       next true if failed && job.browser_vad.present?
-      next false unless job.state_queued? && job.browser_vad_pending? && (job.naming_only? || job.output_folder_id || job.processing_options["folder_mode"] == "none") && policy.options["detection"] == "browser_vad"
+      next false unless job.state_queued? && job.browser_vad_pending? && (job.naming_only? || job.output_folder_id || job.folderless?) && policy.options["detection"] == "browser_vad"
 
       source = current_organization.drive_items.active.lock.find(job.source_id)
       next false unless source.parent_id == (job.output_folder_id || job.destination_id) || (job.naming_only? && !job.processing_options.key?("folder_mode"))

@@ -128,7 +128,7 @@ module AiMaterials
         source, destination, folder = authorized_items!(job, lock: true)
         AudioSource.source_path!(source)
         start = validate_part!(job, offset, intervals)
-        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !ranges_only && job.processing_options&.fetch("folder_mode", nil) != "none"
+        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !ranges_only && !job.folderless?
         # 生成した素材もテナントの使用量に数える。素材ごとではなく、受け取った分をまとめて確かめる。
         DriveItems::StorageQuota.new(job.organization).reserve!(files.sum { |file| file[:tempfile].size }) if intervals.any? && !ranges_only
         intervals.zip(ranges_only ? [] : files, recognition, cuts).each.with_index(start + 1) do |((start_ms, end_ms), file, ranges, cut), position|
