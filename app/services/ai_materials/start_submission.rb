@@ -81,6 +81,9 @@ module AiMaterials
       if @settings && @options["gemini"] && !CollectionReview.available?
         raise Rejected.new(:review_unavailable, "全体補正の準備ができていません", :service_unavailable)
       end
+      if @options["folder_mode"] == "existing" && !CollectionReview.two_stage_available?
+        raise Rejected.new(:review_unavailable, "保存先の振り分けの準備ができていません", :service_unavailable)
+      end
       @lease = browser_lease
       raise ProcessingOptions::Invalid if @options["routing"] && (@destination.nil? || batch?)
       # 命名のみは元ファイルをその場で改名するだけなので、保存先を持たない。
@@ -229,7 +232,7 @@ module AiMaterials
         BrowserRun.register(job, @lease)
         BrowserRun.transition(job, "pause", @lease) if @input["start_paused"] == true
       end
-      if @organize && (@options.key?("folder_mode") ? @options["folder_mode"] != "none" : !@naming_only)
+      if @organize && (@options.key?("folder_mode") ? !job.folderless? : !@naming_only)
         WorkerJobs.new.prepare_folder!(job, source)
       end
       job.update!(state: "completed") if @naming_only && options["transcription"] == "none"

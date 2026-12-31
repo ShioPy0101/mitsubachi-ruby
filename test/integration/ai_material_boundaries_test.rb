@@ -222,6 +222,25 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_equal 3, AiAuditEvent.where(audio_job_id: job.id, operation: "material_publish").sole.details["tagged_count"]
   end
 
+  test "保存先は素材を登録してから決め、結合した素材は元の候補の答えが1つにそろうときだけフォルダへ入れる" do
+    @organization.ai_usage_policy.update!(proper_noun_correction: true)
+    folders = %w[到着 乗換].map { |name| @organization.drive_items.create!(name: name, owner_user: @actor, item_type: :directory) }
+    job = split!([ [ 0, 1_000 ], [ 2_000, 3_000 ], [ 9_000, 10_000 ], [ 11_000, 12_000 ], [ 20_000, 21_000 ] ],
+      settings: { scope: "full", mode: "server", model: "auto", folder_mode: "existing" })
+    assert_nil job.output_folder_id
+    choices = ->(ids) { ids.zip([ folders[0].id, nil, folders[0].id, folders[1].id, folders[1].id ]).map { |id, folder| { item_id: id, folder_id: folder } } }
+    segments = assert_no_difference -> { DriveItem.directory.count } do
+      review!(job, %w[次は 鶴橋です。 お乗り 換えです。 終点です。], placements: choices) do |ids, input|
+        assert_equal folders.map(&:id).to_set, input.dig("placement", "folders").pluck("id").to_set & folders.map(&:id)
+        [ edit(ids[0]), edit(ids[1], continues_previous: true), edit(ids[2]), edit(ids[3], continues_previous: true), edit(ids[4]) ]
+      end
+    end
+    assert_equal [ folders[0].id, nil, folders[1].id ], segments.map { |segment| segment.drive_item.parent_id }
+    assert_nil @source.reload.parent_id
+    assert_equal({ "placed_count" => 2, "root_count" => 1, "undecided_count" => 0 },
+      AiAuditEvent.where(audio_job_id: job.id, operation: "material_publish").sole.details["placement"])
+  end
+
   test "結合した素材の再試行の上限は、元の候補の試行を合算しない" do
     job = split!(Array.new(6) { |index| [ index * 2_000, index * 2_000 + 1_000 ] })
     segment = review!(job, %w[次 は 鶴 橋 で す。]) { |ids| [ edit(ids[0]), *ids.drop(1).map { |id| edit(id, continues_previous: true) } ] }.sole
@@ -461,11 +480,11 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
   end
 
   # 文字起こしから素材の登録までを通し、確定した区間を返す。ブロックは区間の ID と入力を受け取り、全体補正の結果を返す。
-  def review!(job, texts, tags = nil)
+  def review!(job, texts, tags = nil, placements: nil)
     transcribe!(texts)
     input = read_review!(job)
     ids = input["items"].pluck("id")
-    apply_review!(job, input, yield(ids, input), tags: tags&.call(ids))
+    apply_review!(job, input, yield(ids, input), tags: tags&.call(ids), placements: placements&.call(ids))
     lease = materials(:claim)
     assert_equal 200, publish(lease, "complete", lease["intervals"], offset: 0).status, internal.last_response.body
     job.ai_audio_segments.reload.order(:position).includes(:drive_item, :ai_audio_analysis).load
@@ -490,9 +509,9 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     JSON.parse(response.body)["data"]
   end
 
-  def apply_review!(job, input, items, tags: nil, folder: nil)
+  def apply_review!(job, input, items, tags: nil, placements: nil, folder: nil)
     review_state!(job, state: "applying")
-    plan = { folder_title: folder, items: items, **(tags ? { tags: tags } : {}) }
+    plan = { folder_title: folder, items: items, **(tags ? { tags: tags } : {}), **(placements ? { placements: placements } : {}) }
     connection.execute("UPDATE ai_audio_collection_reviews SET input = #{connection.quote(input.to_json)}, result = #{connection.quote(plan.to_json)} WHERE audio_job_id = #{job.id}")
     response = collection(job, "apply")
     assert_equal 200, response.status, response.body

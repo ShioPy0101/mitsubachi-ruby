@@ -125,13 +125,13 @@ module AiMaterials
         raise WorkerJobs::InvalidOutput unless rows.none? { |segment| segment.drive_item_id == job.source_id }
 
         job.update!(state: "completed", material_phase: "finalized", output_folder: folder, split_stage: nil, lease_token: nil, lease_expires_at: nil)
-        # 反映のときには付ける先のファイルが無かったタグ。結合した素材には、元の候補すべてのタグを付ける。
+        # 反映のときには付ける先のファイルが無かったタグと、まだ動かせなかった保存先。結合した素材には、元の候補すべての答えを使う。
         owners = job.boundary_review["members"].to_h.flat_map { |id, members| members.map { |member| [ member, Integer(id) ] } }.to_h
         files_by_id = rows.index_by(&:id).transform_values(&:drive_item)
         items = owners.transform_values { |id| files_by_id.fetch(id) }.reverse_merge(files_by_id)
         audit(job, "completed", "material_publish", segment_count: rows.size, material_count: rows.size,
           material_ms: rows.sum { |segment| segment.end_ms - segment.start_ms }, **metrics.slice(:encode_ms),
-          **CollectionReview.assign_tags!(job, items))
+          **CollectionReview.assign_tags!(job, items), **CollectionReview.place!(job, items))
       end
     end
 
@@ -321,7 +321,7 @@ module AiMaterials
         part = rows[done, intervals.size]
         raise WorkerJobs::InvalidOutput unless offset.eql?(done) && part&.map { |segment| [ segment.start_ms, segment.end_ms ] } == intervals
 
-        folder ||= create_output_folder!(job, source, destination) if intervals.any? && job.processing_options&.fetch("folder_mode", nil) != "none"
+        folder ||= create_output_folder!(job, source, destination) if intervals.any? && !job.folderless?
         DriveItems::StorageQuota.new(job.organization).reserve!(files.sum { |file| file[:tempfile].size }) if intervals.any?
         part.zip(files) do |segment, file|
           item = publish_segment!(job, folder || destination, file, segment.position, published, title: title_of(job, segment))

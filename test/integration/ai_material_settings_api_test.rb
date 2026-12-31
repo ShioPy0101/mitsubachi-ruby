@@ -89,6 +89,12 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     get "#{base_path}/audio_preferences"
     assert_response :ok
     assert_equal "cloud", response.parsed_body.dig("data", "audio_organizing", "transcription")
+    assert_equal false, response.parsed_body.dig("data", "audio_organizing", "content_placement")
+
+    # 保存先を選ぶのは固有名詞補正と同じモデルなので、その許可に従う。
+    ai_usage_policies(:disabled).update!(proper_noun_correction: true)
+    get "#{base_path}/audio_preferences"
+    assert_equal true, response.parsed_body.dig("data", "audio_organizing", "content_placement")
   end
 
   test "アップロードポリシーは組織のAI許可と別に変更する" do

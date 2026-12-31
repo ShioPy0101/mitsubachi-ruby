@@ -2796,7 +2796,7 @@ paths:
             read and exported; can_operate says whether they can be edited or retried, which requires an active membership and
             an AI usage policy that enables AI. A system administrator always gets enabled true. operation_blockers lists why
             can_operate is false: ai_disabled, not_member, or both. While can_operate is true,
-            audio_organizing carries the processing settings and limits carries max_source_bytes, max_sources,
+            audio_organizing carries the processing settings (content_placement: folder_mode existing is available) and limits carries max_source_bytes, max_sources,
             max_source_duration_ms and max_segments for input checks and guidance; otherwise both are null.
             The APIs still decide.
         "404": { $ref: "#/components/responses/NotFound" }
@@ -3556,7 +3556,7 @@ paths:
                     routing: { type: boolean, description: Use destination_id as the root for automatic filing after full review. }
                     naming_only: { type: boolean, description: "With scope full only and without destination_id or routing: do not split or re-encode the source; transcribe it in ranges and rename the source DriveItem (same id, folder and extension) after the full review unless keep_names." }
                     keep_names: { type: boolean, description: "With scope full only: preserve file names. Legacy requests without folder_mode also preserve the folder name." }
-                    folder_mode: { type: string, enum: [none, original, ai], description: "Explicit placement per source in its current parent. none places split files beside the source; original creates a folder named after the source; ai requires full scope and applies the review title to the new folder. Incompatible with routing. Omitted keeps legacy placement." }
+                    folder_mode: { type: string, enum: [none, original, ai, existing], description: "Explicit placement per source in its current parent. none places split files beside the source; original creates a folder named after the source; ai requires full scope and applies the review title to the new folder; existing requires full scope and content_placement (see audio_preferences), creates no folder, and moves each split file (with naming_only, the source) into the existing folder that the review selects for its content, or to the top of the drive when none fits. Incompatible with routing. Omitted keeps legacy placement." }
                 browser_lease: { type: string, format: uuid }
                 start_paused: { type: boolean, description: Register browser work in the interrupted state. }
                 browser_vad:

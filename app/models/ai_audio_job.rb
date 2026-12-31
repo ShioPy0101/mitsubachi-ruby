@@ -57,6 +57,16 @@ class AiAudioJob < ApplicationRecord
     processing_options&.fetch("keep_names", false) == true
   end
 
+  # 素材や元音声を入れるフォルダを作らないジョブか。folder_mode の無い従来のジョブは作る（命名のみを除く）。
+  def folderless?
+    AiMaterials::ProcessingOptions::FOLDERLESS_MODES.include?(processing_options&.fetch("folder_mode", nil))
+  end
+
+  # 保存先を、内容に合う既存のフォルダから選ぶジョブか（AiMaterials::AutoPlacement）。
+  def places_by_content?
+    processing_options&.fetch("folder_mode", nil) == "existing"
+  end
+
   def batch_transcription?
     cloud_transcription_provider == "gemini_transcribe" && processing_options&.fetch("transcription", nil) == "cloud"
   end

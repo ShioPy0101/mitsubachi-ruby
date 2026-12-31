@@ -79,10 +79,26 @@ module AiMaterials
     def self.assign_tags!(job, items)
       return {} unless available?
 
-      offered, selected = connection.select_rows("SELECT input->'tags', result->'tags' FROM #{TABLE} WHERE audio_job_id = #{job.id} AND state = 'succeeded'").first
-      offered, selected = [ offered, selected ].map { |value| value.is_a?(String) ? JSON.parse(value) : value }
+      offered, selected = applied_values(job, "tags", "tags")
       AutoTagging.new(job).apply!(offered: offered, selected: selected, items: items)
     end
+
+    # assign_tags! と同じく、ファイルができてから、選ばれた保存先へ移す。反映していなければ元音声の隣に置いたままにし、
+    # 後で反映するときに移す。
+    def self.place!(job, items)
+      return {} unless job.places_by_content? && status(job.id)&.fetch("state") == "succeeded"
+
+      offered, selected = applied_values(job, "placement", "placements")
+      AutoPlacement.new(job).apply!(offered: offered, selected: selected, items: items)
+    end
+
+    # 反映を終えた入力と案から、それぞれ1項目を読む。
+    def self.applied_values(job, input_key, result_key)
+      values = connection.select_rows("SELECT input->#{connection.quote(input_key)}, result->#{connection.quote(result_key)} " \
+        "FROM #{TABLE} WHERE audio_job_id = #{job.id} AND state = 'succeeded'").first
+      Array(values).map { |value| value.is_a?(String) ? JSON.parse(value) : value }
+    end
+    private_class_method :applied_values
 
     # 確定した結果が、意思決定モデルの判断を経たものか。経ていなければ、文章生成モデルの結果がそのまま最終結果である。
     def self.proper_nouns_decided?(job_id)
@@ -197,8 +213,9 @@ module AiMaterials
           end
         end
         input = data.fetch(:input)
-        # snapshot には含めない。ほかの人がタグを変えただけで、補正の結果を古いものとして捨てないため。
-        AutoTagging.enabled?(job) ? input.merge(tags: AutoTagging.new(job).offered) : input
+        # snapshot には含めない。ほかの人がタグやフォルダを変えただけで、補正の結果を古いものとして捨てないため。
+        input = input.merge(tags: AutoTagging.new(job).offered) if AutoTagging.enabled?(job)
+        AutoPlacement.enabled?(job) ? input.merge(placement: AutoPlacement.new(job).offered) : input
       end
     rescue UsageBudget::Limit => error
       # A refusal that recovers makes the review wait; the worker schedules it.
@@ -289,7 +306,7 @@ module AiMaterials
           revised.present? && revised != (before["corrected"].presence || before["raw"])
         end
         # ファイルができる前なら、タグは素材を登録し終えたときに付ける（MaterialFinalization#complete）。
-        tagging = pending ? {} : assign_tags!(job, data, saved, plan)
+        tagging = pending ? {} : { **assign_tags!(job, data, saved, plan), **place!(job, data, saved, plan) }
         AiAuditEvent.create!(
           organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
           audio_job_id: job.id, event: "completed", operation: "collection_review",
@@ -371,7 +388,7 @@ module AiMaterials
       source = items.fetch(job.source_id) { raise Unavailable }
       # 命名のみは出力フォルダを持たず、どの区間も元ファイルの範囲を指す。
       folder = items.fetch(job.output_folder_id) { raise Unavailable } if job.output_folder_id
-      raise Unavailable unless source.file? && (folder&.directory? || naming_only || job.processing_options["folder_mode"] == "none") && segments.any?
+      raise Unavailable unless source.file? && (folder&.directory? || naming_only || job.folderless?) && segments.any?
 
       if job.processing_options.key?("folder_mode") && source.parent_id != (folder&.id || job.destination_id)
         raise Unavailable
@@ -425,7 +442,7 @@ module AiMaterials
     # 変わるものを除く。後から入力に加えた項目も自動で含まれるので、除くものだけをここで決める。
     # - snapshot と、ファイルができた後は尋ねない境界の印
     # - 分割が付けた仮の素材名。利用者が付けた名前は残すので、変えれば補正し直す
-    # タグは snapshot と同じく含めない（#input が後から加える）。
+    # タグと保存先の候補は snapshot と同じく含めない（#input が後から加える）。
     def content_key(input, segments, items)
       records = input.fetch(:items).zip(segments).map do |record, segment|
         provisional = /(\A|_)#{Regexp.escape(AiAudioSegment.provisional_name(segment.position))}(（\d+）)?\z/
@@ -462,17 +479,23 @@ module AiMaterials
         revised = edits.fetch(before.fetch("id"))["text"]
         revised.present? && revised != (before["corrected"].presence || before["raw"])
       end
-      tagging = assign_tags!(job, data, saved, plan)
+      # 移した先に同じ名前があると番号が付く。命名の結果と混ぜないよう、移す前に確かめる。
+      renamed = source.name != previous
+      tagging = { **assign_tags!(job, data, saved, plan), **place!(job, data, saved, plan) }
       AiAuditEvent.create!(
         organization_id: job.organization_id, actor_user_id: job.organization_membership.user_id,
         audio_job_id: job.id, event: "completed", operation: "collection_review",
         details: { source_id: source.id, naming_only: true, **tagging, segment_count: edits.size, corrected_count: corrected_count,
-          source_renamed: source.name != previous, naming: naming.presence, **(job.keep_names? ? { keep_names: true } : {}) }.compact
+          source_renamed: renamed, naming: naming.presence, **(job.keep_names? ? { keep_names: true } : {}) }.compact
       )
     end
 
     def assign_tags!(job, data, saved, plan)
       AutoTagging.new(job).apply!(offered: saved["tags"], selected: plan["tags"], items: data[:segments].transform_keys(&:id))
+    end
+
+    def place!(job, data, saved, plan)
+      AutoPlacement.new(job).apply!(offered: saved["placement"], selected: plan["placements"], items: data[:segments].transform_keys(&:id))
     end
 
     # @return [Hash] 名前を付ける対象（source・folder）ごとの結果
