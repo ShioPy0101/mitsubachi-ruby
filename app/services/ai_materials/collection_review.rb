@@ -419,9 +419,6 @@ module AiMaterials
           corrected: analysis.summary&.fetch("corrected_transcription", nil),
           formatted: analysis.summary&.fetch("summary", nil),
           proposed_filename: analysis.summary&.fetch("filename_title", nil),
-          # TODO: 廃止した項目で、もうモデルには渡らない。snapshot と content_key に含まれるため、外すと処理中の補正が
-          # 古いものとみなされ、モデルに送り直される。処理中の補正がなくなってから、この項目を外す。
-          entities: analysis.summary&.fetch("entities", []) || [],
           # 欠けた発話をモデルに補わせないための印。欠けの無い素材では項目ごと省き、これまでの入力（と snapshot）を変えない。
           **(TranscriptRecovery.missing?(segment, missing) ? { transcript_missing: true } : {}),
           # 直前の素材と同じ一続きの放送かを尋ねる境界。
