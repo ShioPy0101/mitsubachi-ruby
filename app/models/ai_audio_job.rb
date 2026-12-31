@@ -111,6 +111,12 @@ class AiAudioJob < ApplicationRecord
     effective_split_limits.fetch("audio_speed", 1.0)
   end
 
+  # 文字起こしに送る音声で、離れた範囲の間に入れる無音の上限。この設定ができる前に始めたジョブは値を持たず、
+  # 当時と同じ一律の長さにする。
+  def maximum_pause_ms
+    effective_split_limits.fetch("maximum_pause_ms", AiMaterials::BatchTranscription::PAUSE_MS)
+  end
+
   def status_json
     {
       id: id, submission_id: submission_id, processing_mode: processing_mode, source_id: source_id, source_name: source.name, destination_id: destination_id,

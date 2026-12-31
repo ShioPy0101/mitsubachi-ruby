@@ -29,10 +29,14 @@ module AiMaterials
     SOURCE_DURATION_RANGE = (1.hour.in_milliseconds.to_i..12.hours.in_milliseconds.to_i)
     SEGMENT_COUNT_RANGE = (1..1_000)
     COMPRESSION_THRESHOLD_RANGE = (0..80)
+    # 文字起こしに送る音声で、離れた範囲の間に入れる無音の上限。下限は間隔に関係なく一律に入れていた長さで、
+    # 選ぶとその動作になる。上限は Go が音声を作るときに受け付ける長さ（audio.MaximumPauseMS）。
+    PAUSE_RANGE = (250..1_000)
     SETTING_RANGES = {
       max_source_bytes: SOURCE_BYTES_RANGE, max_sources: SOURCE_COUNT_RANGE,
       max_source_duration_ms: SOURCE_DURATION_RANGE, max_segments: SEGMENT_COUNT_RANGE,
-      compression_threshold_db: COMPRESSION_THRESHOLD_RANGE
+      compression_threshold_db: COMPRESSION_THRESHOLD_RANGE,
+      maximum_pause_ms: PAUSE_RANGE
     }.freeze
 
     def self.max_source_bytes

@@ -39,7 +39,7 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_equal [ "running", "transcribing", nil, "generating" ], job.values_at(:state, :material_phase, :lease_token, :split_stage)
     assert_equal [ @source.id ], job.ai_audio_segments.pluck(:drive_item_id).uniq
     sent = job.ai_audio_transcription_batches.sole
-    assert_equal 6_500 + 2 * AiMaterials::BatchTranscription::PAUSE_MS, sent.duration_ms
+    assert_equal 6_500 + 2 * 1_000, sent.duration_ms, "1秒を超える間は1秒にして送る"
 
     transcribe!([ "まもなく2番線に", "電車がまいります。", "次は鶴橋です。" ])
     assert_nil materials(:claim), "全体補正の答えを待つ"
@@ -296,7 +296,7 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
   end
 
   test "一部の文字起こしに失敗したら候補のまま素材を作り、後の再試行は確定した素材に入る" do
-    job = split!([ [ 0, 2_000 ], [ 3_000, 4_000 ], [ 5_000, 6_000 ] ], maximum_batch_ms: 3_500)
+    job = split!([ [ 0, 2_000 ], [ 3_000, 4_000 ], [ 5_000, 6_000 ] ], maximum_batch_ms: 4_000)
     first, second = job.ai_audio_transcription_batches.order(:position).to_a
     assert_equal 2, first.segment_ids.size
     lease = @batches.claim
@@ -518,11 +518,12 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     AiAudioJob.find(lease[:id])
   end
 
-  # Go の計画と同じく、離れた範囲の間に PAUSE_MS を入れて並べる。
+  # Go の計画と同じく、離れた範囲の間に、元の間隔（1秒まで）の無音を入れて並べる。
   def plan(intervals, maximum)
-    pause = AiMaterials::BatchTranscription::PAUSE_MS
     intervals.each_with_object([]) do |(from, to), batches|
       batch = batches.last
+      gap = batch ? from - batch["parts"].last["source_end_ms"] : 0
+      pause = gap < 250 ? 0 : [ gap, 1_000 ].min
       if batch.nil? || batch["duration_ms"] + pause + to - from > maximum
         batches << (batch = { "duration_ms" => 0, "parts" => [] })
       end

@@ -691,12 +691,12 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       AiMaterials::RecognitionRanges.for(segment).map { |start_ms, end_ms| [ segment.start_ms + start_ms, segment.start_ms + end_ms ] }
     end
     ranges = ranges.each_with_object([]) { |range, merged| merged.any? && merged.last[1] == range[0] ? merged.last[1] = range[1] : merged << range.dup }
-    # Go と同じく、元音声が PAUSE_MS 以上途切れる範囲どうしの間に PAUSE_MS の無音を入れる。
-    pause = AiMaterials::BatchTranscription::PAUSE_MS
+    # Go と同じく、元音声が 250ms 以上途切れる範囲どうしの間に、元の間隔（1秒まで）の無音を入れる。
     batches = [ { "duration_ms" => 0, "parts" => [] } ]
     ranges.each do |from, to|
       batch = batches.last
-      gap = batch["parts"].any? && from - batch["parts"].last["source_end_ms"] >= pause ? pause : 0
+      gap = batch["parts"].any? ? from - batch["parts"].last["source_end_ms"] : 0
+      gap = gap < 250 ? 0 : [ gap, 1_000 ].min
       if batch["parts"].any? && batch["duration_ms"] + gap + to - from > maximum
         batches << (batch = { "duration_ms" => 0, "parts" => [] })
         gap = 0
@@ -2417,7 +2417,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
   end
 
   test "選択件数と分割上限は共通設定に従い、開始済みジョブには保存した値を使う" do
-    setting = AiSystemSetting.create!(max_sources: 1, max_source_duration_ms: 8.hours.in_milliseconds.to_i, max_segments: 12, compression_enabled: false, compression_threshold_db: 25, audio_speed: 1.25)
+    setting = AiSystemSetting.create!(max_sources: 1, max_source_duration_ms: 8.hours.in_milliseconds.to_i, max_segments: 12, compression_enabled: false, compression_threshold_db: 25, audio_speed: 1.25, maximum_pause_ms: 600)
     first = create_audio!(organization: @organization)
     second = create_audio!(organization: @organization)
     post @path, params: { source_ids: [ first.id, second.id ], submission_id: SecureRandom.uuid }, as: :json
@@ -2425,7 +2425,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     post @path, params: { source_ids: [ first.id ], submission_id: SecureRandom.uuid }, as: :json
     assert_response :accepted
     job = AiAudioJob.find(response.parsed_body.dig("data", 0, "id"))
-    assert_equal({ "max_source_duration_ms" => 8.hours.in_milliseconds.to_i, "max_segments" => 12, "compression_enabled" => false, "compression_threshold_db" => 25, "audio_speed" => 1.25 }, job.split_limits)
+    assert_equal({ "max_source_duration_ms" => 8.hours.in_milliseconds.to_i, "max_segments" => 12, "compression_enabled" => false, "compression_threshold_db" => 25, "audio_speed" => 1.25, "maximum_pause_ms" => 600 }, job.split_limits)
     setting.update!(max_sources: 2, max_source_duration_ms: 4.hours.in_milliseconds.to_i, max_segments: 5, compression_enabled: true, compression_threshold_db: 15)
     lease = AiMaterials::WorkerJobs.new.claim
     assert_equal [ 8.hours.in_milliseconds.to_i, 12, false, 25 ], lease.fetch(:split_options).values_at("maximum_duration_ms", "maximum_segments", "compression_enabled", "compression_threshold_db")
@@ -2433,6 +2433,31 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_response :accepted
     lease = AiMaterials::WorkerJobs.new.claim
     assert_equal [ 4.hours.in_milliseconds.to_i, 5, true, 15 ], lease.fetch(:split_options).values_at("maximum_duration_ms", "maximum_segments", "compression_enabled", "compression_threshold_db")
+  end
+
+  test "無音の上限は開始時の共通設定を使い、Go への計画と送信の依頼に付ける" do
+    configure_ai!(@organization, { "enabled" => true, "transcription" => "cloud" }, provider: "gemini_transcribe")
+    setting = AiSystemSetting.create!(maximum_pause_ms: 600)
+    post @path, params: { source_ids: [ create_audio!(organization: @organization).id ], submission_id: SecureRandom.uuid, organize: true }, as: :json
+    assert_response :accepted
+    setting.update!(maximum_pause_ms: 1_000)
+    lease = AiMaterials::WorkerJobs.new.claim
+    assert_equal [ true, 600 ], lease.fetch(:split_options).values_at("plan_transcription", "maximum_pause_ms")
+    plan = ->(pause) {
+      [ { "duration_ms" => 800 + pause, "parts" => [ { "start_ms" => 0, "end_ms" => 400, "source_start_ms" => 0, "source_end_ms" => 400 },
+        { "start_ms" => 400 + pause, "end_ms" => 800 + pause, "source_start_ms" => 3_600, "source_end_ms" => 4_000 } ] } ]
+    }
+    recognition = [ [ [ 0, 400 ], [ 3_600, 4_000 ] ] ]
+    assert_equal 422, post_part(lease, "complete", [ [ 0, 4_000 ] ], recognition: recognition, transcription_batches: plan.call(1_000)).status
+    response = post_part(lease, "complete", [ [ 0, 4_000 ] ], recognition: recognition, transcription_batches: plan.call(600))
+    assert_equal 200, response.status, response.body
+    assert_equal [ 600, 1_400 ], AiMaterials::BatchTranscription.new.claim.values_at(:maximum_pause_ms, :duration_ms)
+  end
+
+  test "無音の上限の設定より前に始めたジョブは、一律250msのままにする" do
+    job = AiAudioJob.new(split_limits: AiMaterials::Limits.current_split_limits.except("maximum_pause_ms"))
+    assert_equal 250, job.maximum_pause_ms
+    assert_equal 1_000, AiAudioJob.new.maximum_pause_ms, "まだ写していないジョブは、いまの共通設定を使う"
   end
 
   test "利用者の設定 API は入力の確認に使う上限を返す" do
@@ -2595,21 +2620,21 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: [ [ [ 0, 1000 ] ] ], transcription_batches: batches)
       assert_equal 422, response.status, batches.inspect
     end
-    # 範囲の間の無音は、元音声が PAUSE_MS 以上途切れるところに PAUSE_MS だけ。
+    # 範囲の間の無音は、元音声が 250ms 以上途切れるところ（ここでは 500〜900）に、元の間隔だけ。
     recognition = [ [ [ 0, 300 ], [ 400, 500 ], [ 900, 1000 ] ] ]
     plan = ->(second, third) {
       [ { "duration_ms" => third + 100, "parts" => [ { "start_ms" => 0, "end_ms" => 300, "source_start_ms" => 0, "source_end_ms" => 300 },
         { "start_ms" => second, "end_ms" => second + 100, "source_start_ms" => 400, "source_end_ms" => 500 },
         { "start_ms" => third, "end_ms" => third + 100, "source_start_ms" => 900, "source_end_ms" => 1000 } ] } ]
     }
-    [ plan.call(550, 650), plan.call(300, 500) ].each do |batches|
+    [ plan.call(550, 650), plan.call(300, 500), plan.call(300, 700), plan.call(300, 801), plan.call(300, 1_400) ].each do |batches|
       response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition, transcription_batches: batches)
       assert_equal 422, response.status, batches.inspect
     end
     assert_empty AiAudioJob.find(lease[:id]).ai_audio_segments
-    response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition, transcription_batches: plan.call(300, 650))
+    response = post_part(lease, "complete", [ [ 0, 1000 ] ], recognition: recognition, transcription_batches: plan.call(300, 800))
     assert_equal 200, response.status, response.body
-    assert_equal [ [ 0, 300 ], [ 300, 400 ], [ 650, 750 ] ],
+    assert_equal [ [ 0, 300 ], [ 300, 400 ], [ 800, 900 ] ],
       AiAudioJob.find(lease[:id]).ai_audio_transcription_batches.sole.parts.map { |part| part.values_at("start_ms", "end_ms") }
   end
 

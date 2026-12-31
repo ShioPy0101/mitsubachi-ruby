@@ -22,10 +22,10 @@ class AiSystemSetting < ApplicationRecord
   end
 
   def split_settings_json
-    limits_json.slice(:max_source_duration_ms, :max_segments).merge(compression_json, audio_speed: audio_speed.to_f)
+    limits_json.slice(:max_source_duration_ms, :max_segments).merge(compression_json, audio_speed: audio_speed.to_f, maximum_pause_ms: maximum_pause_ms)
   end
 
   def settings_json
-    limits_json.merge(compression_json, audio_speed: audio_speed.to_f, lock_version: lock_version)
+    limits_json.merge(compression_json, audio_speed: audio_speed.to_f, maximum_pause_ms: maximum_pause_ms, lock_version: lock_version)
   end
 end
