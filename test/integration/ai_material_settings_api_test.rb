@@ -170,6 +170,124 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_equal false, response.parsed_body.dig("data", "enabled")
   end
 
+  test "MP3強制変換中はWAVの直接アップロードと拡張子の偽装を拒否する" do
+    sign_in_with_magic_link(@member)
+    @organization.ai_usage_policy.update!(force_mp3_uploads: true)
+    get "#{@base_path}/upload_policy"
+    assert_response :ok
+    assert response.parsed_body.dig("data", "force_mp3_uploads")
+    samples = "\0" * 160
+    wave = "RIFF" + [ 36 + samples.bytesize ].pack("V") + "WAVEfmt " +
+      [ 16, 1, 1, 8000, 16000, 2, 16 ].pack("VvvVVvv") + "data" + [ samples.bytesize ].pack("V") + samples
+    %w[wav mp3 txt].each do |extension|
+      Tempfile.create([ "source", ".#{extension}" ]) do |file|
+        file.binmode
+        file.write(wave)
+        file.flush
+        upload = Rack::Test::UploadedFile.new(file.path, "application/octet-stream")
+        assert_no_difference "DriveItem.count" do
+          post "#{@base_path}/drive_items", params: { file: upload, name: "source", item_type: "file" }
+          assert_response :unsupported_media_type
+          assert_equal "mp3_upload_required", response.parsed_body.dig("error", "code")
+        end
+      end
+    end
+  end
+
+  test "MP3強制変換中もMP3と変換の対象外のファイルは保存し、ID3付きのWAVとRF64は拒む" do
+    sign_in_with_magic_link(@member)
+    @organization.ai_usage_policy.update!(force_mp3_uploads: true)
+    id3 = "ID3\x03\0\0\0\0\x01\x00".b + "\0".b * 128
+    wave = "\x24\0\0\0WAVEfmt ".b + "\0".b * 64
+    mp3 = "\xFF\xFB\x90\x64".b + "\0".b * 413
+    upload = lambda do |name, extension, body|
+      Tempfile.create([ name, ".#{extension}" ], binmode: true) do |file|
+        file.write(body)
+        file.flush
+        post "#{@base_path}/drive_items", params: { name: name, item_type: "file",
+          file: Rack::Test::UploadedFile.new(file.path, "application/octet-stream") }
+      end
+    end
+
+    { "id3-wav" => id3 + "RIFF".b + wave, "rf64" => "RF64".b + wave }.each do |name, body|
+      assert_no_difference -> { DriveItem.count }, name do
+        upload.call(name, "mp3", body)
+      end
+      assert_response :unsupported_media_type, name
+      assert_equal "mp3_upload_required", response.parsed_body.dig("error", "code"), name
+    end
+
+    [ [ "plain", "mp3", mp3 ], [ "tagged", "mp3", id3 + mp3 ], [ "padded", "mp3", "\0".b * 8 + mp3 ],
+      [ "layer2", "mp2", "\xFF\xFD\x90\x64".b + "\0".b * 413 ], [ "lossless", "flac", "fLaC".b + "\0".b * 64 ], [ "notes", "txt", "memo" ] ].each do |name, extension, body|
+      upload.call(name, extension, body)
+      assert_response :created, name
+      FileUtils.rm_f(DriveItem.find(response.parsed_body.fetch("id")).absolute_storage_path)
+    end
+  end
+
+  test "MP3を強制する組織への移動は、単体・一括・フォルダの中身とゴミ箱のどれでもWAVを拒む" do
+    destination = organizations(:two)
+    destination.update!(ai_usage_policy: AiUsagePolicy.create!(name: "mp3-only", ai_enabled: false, transcription_method: "none",
+      cloud_correction: false, force_mp3_uploads: true))
+    @member.organization_memberships.find_or_create_by!(organization: destination) { |membership| membership.assign_attributes(role: :member, status: :active) }
+    sign_in_with_magic_link(@member)
+    folder = @organization.drive_items.create!(name: "mp3-move", owner_user: @member, item_type: :directory)
+    wave = "RIFF\x24\0\0\0WAVEfmt ".b + "\0".b * 64
+    paths = []
+    create_file = lambda do |name, extension, content_type, body|
+      item = @organization.drive_items.create!(name: name, owner_user: @member, item_type: :file, parent: folder, extension: extension,
+        storage_key: "#{SecureRandom.uuid}.#{extension}", content_type: content_type, file_size: 1)
+      if body
+        paths << item.absolute_storage_path
+        FileUtils.mkdir_p(paths.last.dirname)
+        paths.last.binwrite(body)
+      end
+      item
+    end
+    move = ->(item) { patch "#{@base_path}/drive_items/#{item.id}/move", params: { destination_organization_id: destination.id }, as: :json }
+    bulk_move = ->(items) { post "#{@base_path}/drive_items/bulk_move", params: { ids: items.map(&:id), destination_organization_id: destination.id }, as: :json }
+    assert_blocked = lambda do |items|
+      assert_response :unprocessable_content
+      assert_equal "mp3_upload_required", response.parsed_body.dig("error", "code")
+      items.each { |item| assert_equal @organization, item.reload.organization }
+    end
+
+    wav = create_file.call("wav", "wav", "audio/x-wav", wave)
+    disguised = create_file.call("disguised", "txt", "text/plain", wave)
+    # 保存時の記録では MP3 になっていても、アップロードと同じ判定で実データを確かめる。
+    tagged = create_file.call("tagged", "mp3", "audio/mpeg", "ID3\x03\0\0\0\0\x01\x00".b + "\0".b * 128 + wave)
+    mp3 = create_file.call("mp3", "mp3", "audio/mpeg", "\xFF\xFB\x90\x64".b + "\0".b * 413)
+    flac = create_file.call("flac", "flac", "audio/flac", "fLaC".b + "\0".b * 64)
+    text = create_file.call("text", "txt", "text/plain", "memo")
+    [ wav, disguised, tagged ].each do |item|
+      move.call(item)
+      assert_blocked.call([ item ])
+    end
+    # 一件でも拒まれたら、先に処理したファイルも移さない。
+    bulk_move.call([ mp3, wav ])
+    assert_blocked.call([ mp3, wav ])
+
+    parent = @organization.drive_items.create!(name: "mp3-move-parent", owner_user: @member, item_type: :directory)
+    folder.update!(parent: parent)
+    [ wav, disguised, tagged ].each { |item| item.update!(deleted_at: Time.current) }
+    move.call(folder)
+    assert_blocked.call([ folder, wav, mp3 ])
+
+    missing = create_file.call("missing", "mp3", "audio/mpeg", nil)
+    move.call(missing)
+    assert_response :unprocessable_content
+    assert_equal "storage_file_unreadable", response.parsed_body.dig("error", "code")
+    assert_equal @organization, missing.reload.organization
+
+    [ mp3, flac, text ].each do |item|
+      move.call(item)
+      assert_response :ok
+      assert_equal destination, item.reload.organization
+    end
+  ensure
+    paths&.each { |path| FileUtils.rm_f(path) }
+  end
+
   test "AIアップロードを権限と実ファイルの種類で検査する" do
     sign_in_with_magic_link(@member)
     post "#{@base_path}/ai_audio_uploads"

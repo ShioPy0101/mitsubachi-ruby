@@ -59,6 +59,19 @@ class AiUsagePoliciesApiTest < ActionDispatch::IntegrationTest
     assert_equal %w[policy_created policy_updated policy_default_changed policy_default_changed policy_deleted], events
   end
 
+  test "MP3強制変換はAI利用可否と独立した既定無効のポリシー" do
+    sign_in_with_magic_link(@admin)
+    policy = ai_usage_policies(:disabled)
+    assert_not policy.force_mp3_uploads?
+    patch "#{@path}/#{policy.id}", params: { force_mp3_uploads: true, lock_version: policy.lock_version }, as: :json
+    assert_response :ok
+    assert response.parsed_body.dig("data", "force_mp3_uploads")
+    assert_not policy.reload.ai_enabled?
+    assert_equal [ false, true ], AiAuditEvent.where(event: "policy_updated").last.details.dig("changes", "force_mp3_uploads")
+    patch "#{@path}/#{policy.id}", params: { force_mp3_uploads: "true", lock_version: policy.lock_version }, as: :json
+    assert_response :unprocessable_content
+  end
+
   test "音声分割設定をポリシーで変更すると所属組織すべてに反映される" do
     sign_in_with_magic_link(@admin)
     policy = ai_usage_policies(:browser)

@@ -27,9 +27,11 @@ class UploadMetricsApiTest < ActionDispatch::IntegrationTest
     assert_equal @user, metric.user
 
     sign_in @user
-    patch "/api/v1/upload_metrics/#{UUID}", params: { status: "completed", completed_files: 2, completed_bytes: 30 }
+    patch "/api/v1/upload_metrics/#{UUID}", params: { status: "completed", completed_files: 2, completed_bytes: 30,
+      transfer_ms: 15, encoding_ms: 0 }
     assert_response :ok
     assert_equal "completed", metric.reload.status
+    assert_equal [ 15, 0 ], [ metric.transfer_ms, metric.encoding_ms ]
   end
 
   test "選択Organization境界を越えて更新できない" do
@@ -49,6 +51,16 @@ class UploadMetricsApiTest < ActionDispatch::IntegrationTest
     sign_in @user
     post "/api/v1/upload_metrics", params: valid_params.merge(total_bytes: 11.petabytes)
     assert_response :unprocessable_entity
+  end
+
+  test "通信時間と変換時間は送らなければ未計測のままにし、負数を拒否する" do
+    post "/api/v1/upload_metrics", params: valid_params
+    assert_response :created
+    metric = UploadMetric.find_by!(upload_session_id: UUID)
+    assert_equal [ nil, nil ], [ metric.transfer_ms, metric.encoding_ms ]
+    sign_in @user
+    patch "/api/v1/upload_metrics/#{UUID}", params: { encoding_ms: -1 }
+    assert_response :unprocessable_content
   end
 
   test "巨大payloadを拒否し完了後の遅延定期更新で状態を戻さない" do

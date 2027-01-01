@@ -97,6 +97,10 @@ class StorageLimitTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_content
     assert_equal "storage_limit_exceeded", response.parsed_body.dig("error", "code")
     assert_equal @organization, item.reload.organization
+    patch "#{@path}/#{item.id}/move", params: { destination_organization_id: other.id }, as: :json
+    assert_response :unprocessable_content
+    assert_equal "storage_limit_exceeded", response.parsed_body.dig("error", "code")
+    assert_equal @organization, item.reload.organization
     limited.update!(storage_limit_bytes: DriveItems::StorageQuota.new(other).used_bytes + 6)
     move.call
     assert_response :ok

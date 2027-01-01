@@ -4,6 +4,8 @@ require "securerandom"
 class Api::V1::DriveItemsController < ApplicationController
   DuplicateNameError = Class.new(StandardError)
   ReplaceTargetPurgedError = Class.new(StandardError)
+  Mp3RequiredError = Class.new(StandardError)
+  UnreadableFileError = Class.new(StandardError)
 
   rescue_from ActiveRecord::RecordNotFound, with: :render_not_found
 
@@ -197,6 +199,13 @@ class Api::V1::DriveItemsController < ApplicationController
 
       upload_hash = stored_file.sha256
       upload_attempt.transition!(:start_validation)
+      # クライアント側の変換だけではポリシーを迂回できるため、保存前に実データも確認する。
+      if current_organization.ai_usage_policy.force_mp3_uploads? &&
+          AiMaterials::AudioSource.mp3_required?(extension, stored_file.temporary_path)
+        upload_attempt.transition!(:validation_failed)
+        stored_file.cleanup_temporary!
+        return render_api_error(:mp3_upload_required, "この組織ではWAVをそのまま保存できません。", status: :unsupported_media_type)
+      end
       if (ai_intake || current_organization.audio_only_uploads?) &&
           !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(Marcel::MimeType.for(stored_file.temporary_path))
         upload_attempt.transition!(:validation_failed)
@@ -472,17 +481,16 @@ class Api::V1::DriveItemsController < ApplicationController
       return
     end
 
-    if move_drive_item_tree!(@drive_item, destination_organization)
-      record_drive_item_event!(
-        "drive_item.moved",
-        @drive_item,
-        changes: changed_values(before, @drive_item.slice("parent_id", "organization_id")),
-        metadata: { destination_organization_id: destination_organization.id }
-      )
-      render json: { data: drive_item_json(@drive_item), request_id: request.request_id }
-    else
-      render_validation_failed(@drive_item)
-    end
+    # 失敗した理由は move_drive_item_tree! が応答済み。ここで重ねて render すると 500 になる。
+    return unless move_drive_item_tree!(@drive_item, destination_organization)
+
+    record_drive_item_event!(
+      "drive_item.moved",
+      @drive_item,
+      changes: changed_values(before, @drive_item.slice("parent_id", "organization_id")),
+      metadata: { destination_organization_id: destination_organization.id }
+    )
+    render json: { data: drive_item_json(@drive_item), request_id: request.request_id }
   end
 
   def destroy
@@ -1158,6 +1166,7 @@ class Api::V1::DriveItemsController < ApplicationController
       descendants = drive_item.directory? ? DriveItems::TreeCollector.new(root: drive_item).call.drop(1) : []
       # 組織をまたぐ移動は、移動先の使用量を増やす。同じ組織の中の移動では変わらない。
       if drive_item.organization_id != destination_organization.id
+        ensure_mp3_policy_for_transfer!([ drive_item, *descendants ], destination_organization)
         bytes = [ drive_item, *descendants ].sum { |item| item.file? && item.purged_at.nil? ? item.file_size.to_i : 0 }
         DriveItems::StorageQuota.new(destination_organization).reserve!(bytes) if bytes.positive?
         detach_tags_for_transfer!([ drive_item, *descendants ])
@@ -1178,9 +1187,30 @@ class Api::V1::DriveItemsController < ApplicationController
   rescue DriveItems::StorageQuota::Exceeded => error
     render_storage_limit(error)
     false
+  rescue Mp3RequiredError
+    render_api_error(:mp3_upload_required, "移動先の組織ではWAVを保存できません。", status: :unprocessable_content)
+    false
+  rescue UnreadableFileError
+    render_api_error(:storage_file_unreadable, "ファイルの内容を確認できないため、この組織へは移動できません", status: :unprocessable_content)
+    false
   rescue DriveItems::TreeCollector::OrganizationBoundaryError
     render_api_error(:validation_failed, "フォルダ配下に別組織の項目が含まれています", status: :unprocessable_content)
     false
+  end
+
+  # 組織をまたぐ移動は移動先への新しい保存にあたるので、アップロードと同じ条件で確かめる。
+  # 保存済みの content_type は判定の方法が違うので使わず、実データの先頭を読む。
+  # 移動の後に復元できるため、ゴミ箱のファイルも対象にする。実データを確かめられないファイルは通さない。
+  def ensure_mp3_policy_for_transfer!(items, destination_organization)
+    return unless destination_organization.ai_usage_policy.force_mp3_uploads?
+
+    blocked = items.any? do |item|
+      item.file? && item.purged_at.nil? && AiMaterials::AudioSource.mp3_required?(item.extension, item.absolute_storage_path)
+    end
+    raise Mp3RequiredError if blocked
+  rescue SystemCallError => error
+    Rails.logger.error("[drive_items.move] failed to read storage error=#{error.class}")
+    raise UnreadableFileError
   end
 
   # タグは組織のものなので、別の組織へ移すファイルからは外す。移動先に元の組織のタグ名を持ち込まないため。
