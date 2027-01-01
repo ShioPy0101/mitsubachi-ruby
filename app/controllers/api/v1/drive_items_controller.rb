@@ -5,6 +5,7 @@ class Api::V1::DriveItemsController < ApplicationController
   DuplicateNameError = Class.new(StandardError)
   ReplaceTargetPurgedError = Class.new(StandardError)
   Mp3RequiredError = Class.new(StandardError)
+  UnreadableFileError = Class.new(StandardError)
 
   rescue_from ActiveRecord::RecordNotFound, with: :render_not_found
 
@@ -200,7 +201,7 @@ class Api::V1::DriveItemsController < ApplicationController
       upload_attempt.transition!(:start_validation)
       # クライアント側の変換だけではポリシーを迂回できるため、保存前に実データも確認する。
       if current_organization.ai_usage_policy.force_mp3_uploads? &&
-          AiMaterials::AudioSource.mp3_required?(extension, AiMaterials::AudioSource.detect_type(stored_file.temporary_path))
+          AiMaterials::AudioSource.mp3_required?(extension, stored_file.temporary_path)
         upload_attempt.transition!(:validation_failed)
         stored_file.cleanup_temporary!
         return render_api_error(:mp3_upload_required, "この組織ではWAV・FLACをMP3に変換してからアップロードしてください", status: :unsupported_media_type)
@@ -1189,24 +1190,27 @@ class Api::V1::DriveItemsController < ApplicationController
   rescue Mp3RequiredError
     render_api_error(:mp3_upload_required, "移動先の組織ではWAV・FLACを保存できません。フォルダ内のファイルとゴミ箱も確認してください", status: :unprocessable_content)
     false
+  rescue UnreadableFileError
+    render_api_error(:storage_file_unreadable, "ファイルの内容を確認できないため、この組織へは移動できません", status: :unprocessable_content)
+    false
   rescue DriveItems::TreeCollector::OrganizationBoundaryError
     render_api_error(:validation_failed, "フォルダ配下に別組織の項目が含まれています", status: :unprocessable_content)
     false
   end
 
   # 組織をまたぐ移動は移動先への新しい保存にあたるので、アップロードと同じ条件で確かめる。
-  # 移動の後に復元できるため、ゴミ箱のファイルも対象にする。transaction の中で全ファイルを読まずに済むよう、
-  # 保存時に実データから判定した content_type を使い、それが無い古い行だけ拡張子から補う。
+  # 保存済みの content_type は判定の方法が違うので使わず、実データの先頭を読む。
+  # 移動の後に復元できるため、ゴミ箱のファイルも対象にする。実データを確かめられないファイルは通さない。
   def ensure_mp3_policy_for_transfer!(items, destination_organization)
     return unless destination_organization.ai_usage_policy.force_mp3_uploads?
 
     blocked = items.any? do |item|
-      next false unless item.file? && item.purged_at.nil?
-
-      content_type = item.content_type.presence || Marcel::MimeType.for(extension: item.extension)
-      AiMaterials::AudioSource.mp3_required?(item.extension, content_type)
+      item.file? && item.purged_at.nil? && AiMaterials::AudioSource.mp3_required?(item.extension, item.absolute_storage_path)
     end
     raise Mp3RequiredError if blocked
+  rescue SystemCallError => error
+    Rails.logger.error("[drive_items.move] failed to read storage error=#{error.class}")
+    raise UnreadableFileError
   end
 
   # タグは組織のものなので、別の組織へ移すファイルからは外す。移動先に元の組織のタグ名を持ち込まないため。

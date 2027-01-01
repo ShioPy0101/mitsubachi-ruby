@@ -17,11 +17,12 @@ module AiMaterials
       item.nil? || item.file_hash != sha256
     end
 
-    # MP3 を強制する組織に保存できない音声（WAV・FLAC）か。拡張子の偽装で通り抜けられないよう、
-    # 拡張子と実データの種類のどちらかが当てはまれば対象にする。画面が変換しない形式（MP2 など）まで拒むと
-    # 利用者に直す手段が無いため、変換する形式だけを対象にする。
-    def self.mp3_required?(extension, content_type)
-      MP3_REQUIRED_TYPES.key?(extension.to_s.downcase) || MP3_REQUIRED_TYPES.values.flatten.include?(content_type)
+    # MP3 を強制する組織に保存できないファイル（WAV・FLAC）か。アップロードと組織をまたぐ移動の判定は、
+    # 条件がずれないよう必ずここを通す。拡張子の偽装で通り抜けられないよう、拡張子と実データの種類の
+    # どちらかが当てはまれば対象にする。画面が変換しない形式（MP2 など）まで拒むと利用者に直す手段が
+    # 無いため、変換する形式だけを対象にする。実データを読めないときは SystemCallError を上げる。
+    def self.mp3_required?(extension, path)
+      MP3_REQUIRED_TYPES.key?(extension.to_s.downcase) || MP3_REQUIRED_TYPES.values.flatten.include?(detect_type(path))
     end
 
     # 先頭だけを見る判定では、ID3 タグを付けた WAV・FLAC が MP3 に、4GB を超える WAV（RF64・BW64）が
@@ -46,7 +47,7 @@ module AiMaterials
 
       "audio/x-wav" if %w[RIFF RF64 BW64].include?(bytes.byteslice(0, 4)) && bytes.byteslice(8, 4) == "WAVE"
     end
-    private_class_method :container_type
+    private_class_method :detect_type, :container_type
 
     # 利用者が選んだ元音声。上限はシステム共通設定（ai_system_settings）の値。
     def self.source_path!(item)

@@ -232,9 +232,17 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     @member.organization_memberships.find_or_create_by!(organization: destination) { |membership| membership.assign_attributes(role: :member, status: :active) }
     sign_in_with_magic_link(@member)
     folder = @organization.drive_items.create!(name: "mp3-move", owner_user: @member, item_type: :directory)
-    create_file = lambda do |name, extension, content_type, **attributes|
-      @organization.drive_items.create!(name: name, owner_user: @member, item_type: :file, parent: folder, extension: extension,
-        storage_key: "#{SecureRandom.uuid}.#{extension}", content_type: content_type, file_size: 1, **attributes)
+    wave = "RIFF\x24\0\0\0WAVEfmt ".b + "\0".b * 64
+    paths = []
+    create_file = lambda do |name, extension, content_type, body|
+      item = @organization.drive_items.create!(name: name, owner_user: @member, item_type: :file, parent: folder, extension: extension,
+        storage_key: "#{SecureRandom.uuid}.#{extension}", content_type: content_type, file_size: 1)
+      if body
+        paths << item.absolute_storage_path
+        FileUtils.mkdir_p(paths.last.dirname)
+        paths.last.binwrite(body)
+      end
+      item
     end
     move = ->(item) { patch "#{@base_path}/drive_items/#{item.id}/move", params: { destination_organization_id: destination.id }, as: :json }
     bulk_move = ->(items) { post "#{@base_path}/drive_items/bulk_move", params: { ids: items.map(&:id), destination_organization_id: destination.id }, as: :json }
@@ -244,12 +252,13 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
       items.each { |item| assert_equal @organization, item.reload.organization }
     end
 
-    wav = create_file.call("wav", "wav", "audio/x-wav")
-    disguised = create_file.call("disguised", "txt", "audio/flac")
-    legacy = create_file.call("legacy", "flac", nil)
-    mp3 = create_file.call("mp3", "mp3", "audio/mpeg")
-    text = create_file.call("text", "txt", "text/plain")
-    [ wav, disguised, legacy ].each do |item|
+    wav = create_file.call("wav", "wav", "audio/x-wav", wave)
+    disguised = create_file.call("disguised", "txt", "text/plain", "fLaC".b + "\0".b * 64)
+    # 保存時の記録では MP3 になっていても、アップロードと同じ判定で実データを確かめる。
+    tagged = create_file.call("tagged", "mp3", "audio/mpeg", "ID3\x03\0\0\0\0\x01\x00".b + "\0".b * 128 + wave)
+    mp3 = create_file.call("mp3", "mp3", "audio/mpeg", "\xFF\xFB\x90\x64".b + "\0".b * 413)
+    text = create_file.call("text", "txt", "text/plain", "memo")
+    [ wav, disguised, tagged ].each do |item|
       move.call(item)
       assert_blocked.call([ item ])
     end
@@ -259,15 +268,23 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
 
     parent = @organization.drive_items.create!(name: "mp3-move-parent", owner_user: @member, item_type: :directory)
     folder.update!(parent: parent)
-    [ wav, disguised, legacy ].each { |item| item.update!(deleted_at: Time.current) }
+    [ wav, disguised, tagged ].each { |item| item.update!(deleted_at: Time.current) }
     move.call(folder)
     assert_blocked.call([ folder, wav, mp3 ])
+
+    missing = create_file.call("missing", "mp3", "audio/mpeg", nil)
+    move.call(missing)
+    assert_response :unprocessable_content
+    assert_equal "storage_file_unreadable", response.parsed_body.dig("error", "code")
+    assert_equal @organization, missing.reload.organization
 
     [ mp3, text ].each do |item|
       move.call(item)
       assert_response :ok
       assert_equal destination, item.reload.organization
     end
+  ensure
+    paths&.each { |path| FileUtils.rm_f(path) }
   end
 
   test "AIアップロードを権限と実ファイルの種類で検査する" do
