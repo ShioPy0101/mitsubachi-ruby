@@ -204,7 +204,7 @@ class Api::V1::DriveItemsController < ApplicationController
           AiMaterials::AudioSource.mp3_required?(extension, stored_file.temporary_path)
         upload_attempt.transition!(:validation_failed)
         stored_file.cleanup_temporary!
-        return render_api_error(:mp3_upload_required, "この組織ではWAVをMP3に変換してからアップロードしてください", status: :unsupported_media_type)
+        return render_api_error(:mp3_upload_required, "この組織ではWAVをそのまま保存できません。", status: :unsupported_media_type)
       end
       if (ai_intake || current_organization.audio_only_uploads?) &&
           !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(Marcel::MimeType.for(stored_file.temporary_path))
@@ -1188,7 +1188,7 @@ class Api::V1::DriveItemsController < ApplicationController
     render_storage_limit(error)
     false
   rescue Mp3RequiredError
-    render_api_error(:mp3_upload_required, "移動先の組織ではWAVを保存できません。フォルダ内のファイルとゴミ箱も確認してください", status: :unprocessable_content)
+    render_api_error(:mp3_upload_required, "移動先の組織ではWAVを保存できません。", status: :unprocessable_content)
     false
   rescue UnreadableFileError
     render_api_error(:storage_file_unreadable, "ファイルの内容を確認できないため、この組織へは移動できません", status: :unprocessable_content)
