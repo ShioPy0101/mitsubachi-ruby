@@ -4,6 +4,6 @@ class Api::V1::OrganizationUploadPoliciesController < ApplicationController
 
   def show
     response.headers["Cache-Control"] = "private, no-store"
-    render json: { data: current_organization.slice(:audio_only_uploads) }
+    render json: { data: current_organization.slice(:audio_only_uploads).merge(force_mp3_uploads: current_organization.ai_usage_policy.force_mp3_uploads?) }
   end
 end

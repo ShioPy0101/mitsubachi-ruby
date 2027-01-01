@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_030000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -375,6 +375,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_030000) do
     t.integer "batch_preparation_timeout_ms", default: 3600000, null: false
     t.bigint "storage_limit_bytes"
     t.boolean "auto_tagging", default: false, null: false
+    t.boolean "force_mp3_uploads", default: false, null: false
     t.index [ "default_policy" ], name: "index_ai_usage_policies_single_default", unique: true, where: "default_policy"
     t.index [ "name" ], name: "index_ai_usage_policies_on_name", unique: true
     t.check_constraint "batch_daily_submission_limit IS NULL OR batch_daily_submission_limit >= 0", name: "ai_usage_policies_batch_daily_submission_limit_non_negative"

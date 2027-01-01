@@ -29,7 +29,7 @@ class AiUsagePolicy < ApplicationRecord
     length: { maximum: 100, message: "名前は100文字以内で入力してください" },
     uniqueness: { message: "同じ名前のポリシーがあります" }
   validates :ai_enabled, :drive_processing_enabled, :batch_processing_enabled, :cloud_correction, :proper_noun_correction,
-    :auto_tagging, :usage_limits_enabled, inclusion: { in: [ true, false ], message: "設定値が不正です" }
+    :auto_tagging, :usage_limits_enabled, :force_mp3_uploads, inclusion: { in: [ true, false ], message: "設定値が不正です" }
   validates :transcription_method, inclusion: { in: TRANSCRIPTION_METHODS, message: "文字起こし方式が不正です" }
   validate :correction_needs_transcription
   validate :proper_nouns_need_correction
@@ -124,7 +124,7 @@ class AiUsagePolicy < ApplicationRecord
       drive_processing_enabled: drive_processing_enabled, batch_processing_enabled: batch_processing_enabled, transcription_method: transcription_method,
       cloud_correction: cloud_correction, proper_noun_correction: proper_noun_correction, auto_tagging: auto_tagging, usage_limits_enabled: usage_limits_enabled,
       limits: LIMIT_ATTRIBUTES.index_with { |attribute| public_send(attribute) },
-      batch_settings: batch_settings, storage_limit_bytes: storage_limit_bytes,
+      batch_settings: batch_settings, storage_limit_bytes: storage_limit_bytes, force_mp3_uploads: force_mp3_uploads,
       audio_split_settings: audio_split_settings, default_policy: default_policy, lock_version: lock_version
     }
   end
