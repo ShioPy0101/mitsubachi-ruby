@@ -902,7 +902,7 @@ paths:
         "409":
           $ref: "#/components/responses/Error"
         "415":
-          description: Unsupported audio in an audio-only upload (unsupported_audio), or WAV or FLAC while the usage policy forces MP3 (mp3_upload_required).
+          description: Unsupported audio in an audio-only upload (unsupported_audio), or WAV while the usage policy forces MP3 (mp3_upload_required).
   /api/v1/drive_items/check_name:
     get:
       operationId: getApiV1DriveItemsCheckName
@@ -1380,7 +1380,7 @@ paths:
         "409":
           $ref: "#/components/responses/Error"
         "415":
-          description: Unsupported audio in an audio-only upload (unsupported_audio), or WAV or FLAC while the usage policy forces MP3 (mp3_upload_required).
+          description: Unsupported audio in an audio-only upload (unsupported_audio), or WAV while the usage policy forces MP3 (mp3_upload_required).
   /api/v1/organizations/{organization_id}/drive_items/check_name:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -3819,7 +3819,7 @@ paths:
         "413":
           description: Audio exceeds the upload size limit.
         "415":
-          description: Unsupported audio file (unsupported_audio), or WAV or FLAC while the usage policy forces MP3 (mp3_upload_required).
+          description: Unsupported audio file (unsupported_audio), or WAV while the usage policy forces MP3 (mp3_upload_required).
   /api/v1/system_admin/ai_collection_board:
     get:
       operationId: readAiCollectionBoard
@@ -4135,7 +4135,7 @@ paths:
         "422":
           $ref: "#/components/responses/ValidationError"
         "415":
-          description: Unsupported audio in an audio-only upload (unsupported_audio), or WAV or FLAC while the usage policy forces MP3 (mp3_upload_required).
+          description: Unsupported audio in an audio-only upload (unsupported_audio), or WAV while the usage policy forces MP3 (mp3_upload_required).
   /api/v1/organizations/{organization_id}/drive_items/search:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -5133,7 +5133,7 @@ components:
             summary_daily_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
             summary_monthly_requests: { type: integer, minimum: 0, nullable: true, description: Counted per material. }
             batch_daily_submission_limit: { type: integer, minimum: 0, nullable: true, description: "Batch submissions an organization may start per UTC day. null is unlimited, 0 allows none." }
-        force_mp3_uploads: { type: boolean, default: false, description: "Reject WAV and FLAC uploads, and moves of them from other organizations. The frontend converts them to MP3 first. Applies whether or not AI is enabled. Stored files are not changed." }
+        force_mp3_uploads: { type: boolean, default: false, description: "Reject WAV uploads, and moves of WAV files from other organizations. The frontend converts them to MP3 first. Other formats, FLAC included, are stored as they are. Applies whether or not AI is enabled. Stored files are not changed." }
         storage_limit_bytes: { type: integer, minimum: 0, nullable: true, description: "Storage each organization of the policy may use, trash included. null is unlimited, 0 allows no files. Applies whether or not AI is enabled." }
         batch_settings:
           type: object

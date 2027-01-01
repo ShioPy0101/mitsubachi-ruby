@@ -5,7 +5,7 @@ module AiMaterials
       "wav" => %w[audio/x-wav audio/wav],
       "flac" => %w[audio/flac audio/x-flac]
     }.freeze
-    MP3_REQUIRED_TYPES = TYPES.except("mp3").freeze
+    MP3_REQUIRED_TYPES = TYPES.slice("wav").freeze
 
     class Unsupported < StandardError; end
     class TooLarge < StandardError; end
@@ -17,15 +17,15 @@ module AiMaterials
       item.nil? || item.file_hash != sha256
     end
 
-    # MP3 を強制する組織に保存できないファイル（WAV・FLAC）か。アップロードと組織をまたぐ移動の判定は、
+    # MP3 を強制する組織に保存できないファイル（WAV）か。アップロードと組織をまたぐ移動の判定は、
     # 条件がずれないよう必ずここを通す。拡張子の偽装で通り抜けられないよう、拡張子と実データの種類の
-    # どちらかが当てはまれば対象にする。画面が変換しない形式（MP2 など）まで拒むと利用者に直す手段が
+    # どちらかが当てはまれば対象にする。画面が変換しない形式（圧縮済みの FLAC や MP2 など）まで拒むと利用者に直す手段が
     # 無いため、変換する形式だけを対象にする。実データを読めないときは SystemCallError を上げる。
     def self.mp3_required?(extension, path)
       MP3_REQUIRED_TYPES.key?(extension.to_s.downcase) || MP3_REQUIRED_TYPES.values.flatten.include?(detect_type(path))
     end
 
-    # 先頭だけを見る判定では、ID3 タグを付けた WAV・FLAC が MP3 に、4GB を超える WAV（RF64・BW64）が
+    # 先頭だけを見る判定では、ID3 タグを付けた WAV が MP3 に、4GB を超える WAV（RF64・BW64）が
     # 不明な種類になる。ポリシーの判定ではタグの後ろの実データまで確かめる。
     def self.detect_type(path)
       File.open(path, "rb") do |file|
@@ -43,8 +43,6 @@ module AiMaterials
     end
 
     def self.container_type(bytes)
-      return "audio/flac" if bytes.start_with?("fLaC")
-
       "audio/x-wav" if %w[RIFF RF64 BW64].include?(bytes.byteslice(0, 4)) && bytes.byteslice(8, 4) == "WAVE"
     end
     private_class_method :detect_type, :container_type

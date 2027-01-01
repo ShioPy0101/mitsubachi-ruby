@@ -194,7 +194,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "MP3強制変換中もMP3と変換の対象外のファイルは保存し、ID3付きのWAV・FLACとRF64は拒む" do
+  test "MP3強制変換中もMP3と変換の対象外のファイルは保存し、ID3付きのWAVとRF64は拒む" do
     sign_in_with_magic_link(@member)
     @organization.ai_usage_policy.update!(force_mp3_uploads: true)
     id3 = "ID3\x03\0\0\0\0\x01\x00".b + "\0".b * 128
@@ -209,7 +209,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
       end
     end
 
-    { "id3-wav" => id3 + "RIFF".b + wave, "id3-flac" => id3 + "fLaC".b + "\0".b * 64, "rf64" => "RF64".b + wave }.each do |name, body|
+    { "id3-wav" => id3 + "RIFF".b + wave, "rf64" => "RF64".b + wave }.each do |name, body|
       assert_no_difference -> { DriveItem.count }, name do
         upload.call(name, "mp3", body)
       end
@@ -218,14 +218,14 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
 
     [ [ "plain", "mp3", mp3 ], [ "tagged", "mp3", id3 + mp3 ], [ "padded", "mp3", "\0".b * 8 + mp3 ],
-      [ "layer2", "mp2", "\xFF\xFD\x90\x64".b + "\0".b * 413 ], [ "notes", "txt", "memo" ] ].each do |name, extension, body|
+      [ "layer2", "mp2", "\xFF\xFD\x90\x64".b + "\0".b * 413 ], [ "lossless", "flac", "fLaC".b + "\0".b * 64 ], [ "notes", "txt", "memo" ] ].each do |name, extension, body|
       upload.call(name, extension, body)
       assert_response :created, name
       FileUtils.rm_f(DriveItem.find(response.parsed_body.fetch("id")).absolute_storage_path)
     end
   end
 
-  test "MP3を強制する組織への移動は、単体・一括・フォルダの中身とゴミ箱のどれでもWAV・FLACを拒む" do
+  test "MP3を強制する組織への移動は、単体・一括・フォルダの中身とゴミ箱のどれでもWAVを拒む" do
     destination = organizations(:two)
     destination.update!(ai_usage_policy: AiUsagePolicy.create!(name: "mp3-only", ai_enabled: false, transcription_method: "none",
       cloud_correction: false, force_mp3_uploads: true))
@@ -253,10 +253,11 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
 
     wav = create_file.call("wav", "wav", "audio/x-wav", wave)
-    disguised = create_file.call("disguised", "txt", "text/plain", "fLaC".b + "\0".b * 64)
+    disguised = create_file.call("disguised", "txt", "text/plain", wave)
     # 保存時の記録では MP3 になっていても、アップロードと同じ判定で実データを確かめる。
     tagged = create_file.call("tagged", "mp3", "audio/mpeg", "ID3\x03\0\0\0\0\x01\x00".b + "\0".b * 128 + wave)
     mp3 = create_file.call("mp3", "mp3", "audio/mpeg", "\xFF\xFB\x90\x64".b + "\0".b * 413)
+    flac = create_file.call("flac", "flac", "audio/flac", "fLaC".b + "\0".b * 64)
     text = create_file.call("text", "txt", "text/plain", "memo")
     [ wav, disguised, tagged ].each do |item|
       move.call(item)
@@ -278,7 +279,7 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_equal "storage_file_unreadable", response.parsed_body.dig("error", "code")
     assert_equal @organization, missing.reload.organization
 
-    [ mp3, text ].each do |item|
+    [ mp3, flac, text ].each do |item|
       move.call(item)
       assert_response :ok
       assert_equal destination, item.reload.organization
