@@ -62,9 +62,10 @@ module AiMaterials
         words.group_by(&:group_leader_id).each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |(leader_id, group), result|
           leader = group.find { |word| word.id == leader_id }
           before = TranscriptWords.text(group)
-          next if leader.nil? || leader.corrected_text.nil? || leader.corrected_text == before
+          after = leader&.corrected_text&.strip
+          next if after.nil? || after == before
 
-          result[leader.ai_audio_segment_id] << { start_ms: leader.start_ms || leader.bound_start_ms, before: before, after: leader.corrected_text }
+          result[leader.ai_audio_segment_id] << { start_ms: leader.start_ms || leader.bound_start_ms, before: before, after: after }
         end
       end
 

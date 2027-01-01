@@ -147,7 +147,7 @@ module AiMaterials
         start_ms = group.map { |word| [ word.start_ms, word.bound_start_ms ].compact.min }.min
         end_ms = group.map { |word| [ word.end_ms, word.start_ms, word.bound_end_ms ].compact.max }.max
         { id: row.id, start_ms: start_ms, end_ms: end_ms, source_ranges: [ [ start_ms, end_ms ] ],
-          text: row.corrected_text.presence || TranscriptWords.text(group), precise: group.all? { |word| word.timing == "timed" },
+          text: row.corrected_text&.strip.presence || TranscriptWords.text(group), precise: group.all? { |word| word.timing == "timed" },
           downloadable: verified && end_ms <= job.source_duration_ms.to_i }
       end
     end
