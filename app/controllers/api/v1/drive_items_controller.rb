@@ -197,8 +197,17 @@ class Api::V1::DriveItemsController < ApplicationController
 
       upload_hash = stored_file.sha256
       upload_attempt.transition!(:start_validation)
-      if (ai_intake || current_organization.audio_only_uploads?) &&
-          !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(Marcel::MimeType.for(stored_file.temporary_path))
+      enforce_mp3 = current_organization.ai_usage_policy.force_mp3_uploads?
+      audio_only = ai_intake || current_organization.audio_only_uploads?
+      actual_type = Marcel::MimeType.for(stored_file.temporary_path) if enforce_mp3 || audio_only
+      # クライアント側の変換だけではポリシーを迂回できるため、保存前に実データも確認する。
+      if enforce_mp3 && (AiMaterials::AudioSource::TYPES.key?(extension.to_s.downcase) || AiMaterials::AudioSource::TYPES.values.flatten.include?(actual_type)) &&
+          !(extension.to_s.downcase == "mp3" && AiMaterials::AudioSource::TYPES.fetch("mp3").include?(actual_type))
+        upload_attempt.transition!(:validation_failed)
+        stored_file.cleanup_temporary!
+        return render_api_error(:mp3_upload_required, "この組織では音声をMP3に変換してからアップロードしてください", status: :unsupported_media_type)
+      end
+      if audio_only && !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(actual_type)
         upload_attempt.transition!(:validation_failed)
         stored_file.cleanup_temporary!
         return render_api_error(:unsupported_audio, "MP3・WAV・FLACの音声ファイルを指定してください", status: :unsupported_media_type)

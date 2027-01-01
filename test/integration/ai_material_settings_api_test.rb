@@ -170,6 +170,30 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     assert_equal false, response.parsed_body.dig("data", "enabled")
   end
 
+  test "MP3強制変換中はWAVの直接アップロードと拡張子の偽装を拒否する" do
+    sign_in_with_magic_link(@member)
+    @organization.ai_usage_policy.update!(force_mp3_uploads: true)
+    get "#{@base_path}/upload_policy"
+    assert_response :ok
+    assert response.parsed_body.dig("data", "force_mp3_uploads")
+    samples = "\0" * 160
+    wave = "RIFF" + [ 36 + samples.bytesize ].pack("V") + "WAVEfmt " +
+      [ 16, 1, 1, 8000, 16000, 2, 16 ].pack("VvvVVvv") + "data" + [ samples.bytesize ].pack("V") + samples
+    %w[wav mp3 txt].each do |extension|
+      Tempfile.create([ "source", ".#{extension}" ]) do |file|
+        file.binmode
+        file.write(wave)
+        file.flush
+        upload = Rack::Test::UploadedFile.new(file.path, "application/octet-stream")
+        assert_no_difference "DriveItem.count" do
+          post "#{@base_path}/drive_items", params: { file: upload, name: "source", item_type: "file" }
+          assert_response :unsupported_media_type
+          assert_equal "mp3_upload_required", response.parsed_body.dig("error", "code")
+        end
+      end
+    end
+  end
+
   test "AIアップロードを権限と実ファイルの種類で検査する" do
     sign_in_with_magic_link(@member)
     post "#{@base_path}/ai_audio_uploads"
