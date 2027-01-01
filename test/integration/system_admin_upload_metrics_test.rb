@@ -52,14 +52,17 @@ class SystemAdminUploadMetricsTest < ActionDispatch::IntegrationTest
     assert_equal 2_000, data["p50_transfer_throughput_bytes_per_second"]
     assert_equal 1, data["encoded_sessions"]
 
+    sign_in @admin
     get "/api/v1/system_admin/upload_metrics/timeseries", params: { period: "24h", organization_id: organization.id }
     assert_equal 1_005, response.parsed_body.dig("data", 0, "p50_throughput_bytes_per_second")
 
+    sign_in @admin
     get "/api/v1/system_admin/upload_metrics/#{encoded.upload_session_id}"
     detail = response.parsed_body["data"]
     assert_equal [ 2_000, 90_000, 1_000, 20 ],
       detail.values_at("transfer_ms", "encoding_ms", "transfer_throughput_bytes_per_second", "effective_throughput_bytes_per_second")
 
+    sign_in @admin
     get "/api/v1/system_admin/upload_metrics/summary", params: { period: "24h", organization_id: organizations(:two).id }
     assert_nil response.parsed_body.dig("data", "p50_transfer_throughput_bytes_per_second")
   end
@@ -76,6 +79,7 @@ class SystemAdminUploadMetricsTest < ActionDispatch::IntegrationTest
     previous = ENV["UPLOAD_METRIC_LOW_THROUGHPUT_BPS"]
     ENV["UPLOAD_METRIC_LOW_THROUGHPUT_BPS"] = "500"
     flagged = metrics.transform_values do |metric|
+      sign_in @admin
       get "/api/v1/system_admin/upload_metrics/#{metric.upload_session_id}"
       response.parsed_body.dig("data", "needs_review").include?("低スループット")
     end
