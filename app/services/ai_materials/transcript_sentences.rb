@@ -75,7 +75,7 @@ module AiMaterials
         text = if group && corrected.key?(group)
           placed.add?(group) ? corrected.fetch(group) : ""
         else
-          TranscriptWords.join(members.map(&:text))
+          TranscriptWords.concat(members.map(&:text))
         end
         Unit.new(words: members, text: text)
       end
@@ -92,7 +92,7 @@ module AiMaterials
     def sentence_end?(text, following)
       return false unless text.match?(/[。！？!?．.][」』）”’"']*\s*\z/)
       # Decimal points, unlike sentence punctuation, join the surrounding digits.
-      return false if text.match?(/[0-9][.．]\z/) && following.match?(/\A[0-9]/)
+      return false if text.match?(/[0-9][.．]\s*\z/) && following.match?(/\A\s*[0-9]/)
 
       true
     end

@@ -31,6 +31,21 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 0, 500, texts[0] ], [ 1000, 1500, texts[1] ] ], [ first, second ].map { |word| [ word.start_ms, word.end_ms, word.text ] }
   end
 
+  test "補正しない外国語の語が持つ空白も、文に残す" do
+    texts = [ "다음", " 역은", " 서울입니다.", " Next", " stop", " is", " No. 3.", " 5" ]
+    segment = create_analysis_segment!
+    segment.update!(end_ms: 10_000)
+    timestamps = texts.each_with_index.map { |text, i| { "start" => i * 0.5, "end" => i * 0.5 + 0.4, "text" => text } }
+    store_words!(segment.create_ai_audio_analysis!(source_sha256: "b" * 64, transcription_state: "succeeded", transcription: texts.join, transcription_segments: timestamps))
+    AiMaterials::TranscriptSentences.rebuild!(segment.ai_audio_job)
+    assert_equal [ "다음 역은 서울입니다.", "Next stop is No. 3. 5" ], segment.ai_audio_job.ai_audio_transcript_sentences.order(:position).pluck(:text)
+  end
+
+  test "アクセント記号の付く語の間にも空白を入れ、日本語の間には入れない" do
+    assert_equal "Bonjour été à Paris", AiMaterials::TranscriptWords.join(%w[Bonjour été à Paris])
+    assert_equal "次は京橋です。Next stop", AiMaterials::TranscriptWords.join(%w[次は 京橋 です。 Next stop])
+  end
+
   test "全体補正の文の区切りは文の根拠として残し、句読点の無いところを区切る" do
     segment = create_analysis_segment!
     segment.update!(end_ms: 10_000)

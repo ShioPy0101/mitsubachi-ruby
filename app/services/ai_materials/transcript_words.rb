@@ -69,11 +69,21 @@ module AiMaterials
       join(words.map(&:text))
     end
 
+    # アクセント記号の付くラテン文字（é など）を含む。全角英字は含まない。
+    LATIN = "A-Za-z0-9\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F"
+    JOINT_LEFT = /[#{LATIN}][,.;:!?)]?\z/
+    JOINT_RIGHT = /\A[#{LATIN}(]/
+
     # 語・単位をつなぐ。英数字（とその後の半角の句読点）と英数字が空白なしで接するところにだけ空白を入れる。
     def join(texts)
+      concat(texts).strip
+    end
+
+    # join と同じで、両端の空白を残す。語が自分で持つ空白は、さらに前後とつなぐまで消さない。
+    def concat(texts)
       texts.inject(+"") do |text, piece|
-        text.match?(/[A-Za-z0-9][,.;:!?)]?\z/) && piece.match?(/\A[A-Za-z0-9(]/) && !text.match?(/[0-9][.,]\z/) ? text << " " << piece : text << piece
-      end.strip
+        text.match?(JOINT_LEFT) && piece.match?(JOINT_RIGHT) && !text.match?(/[0-9][.,]\z/) ? text << " " << piece : text << piece
+      end
     end
 
     # 時刻の分かる語はその時刻のある素材（境目は後ろの素材）、分からない語はありうる範囲が1つの素材に収まるときその素材。
