@@ -480,17 +480,16 @@ class Api::V1::DriveItemsController < ApplicationController
       return
     end
 
-    if move_drive_item_tree!(@drive_item, destination_organization)
-      record_drive_item_event!(
-        "drive_item.moved",
-        @drive_item,
-        changes: changed_values(before, @drive_item.slice("parent_id", "organization_id")),
-        metadata: { destination_organization_id: destination_organization.id }
-      )
-      render json: { data: drive_item_json(@drive_item), request_id: request.request_id }
-    else
-      render_validation_failed(@drive_item)
-    end
+    # 失敗した理由は move_drive_item_tree! が応答済み。ここで重ねて render すると 500 になる。
+    return unless move_drive_item_tree!(@drive_item, destination_organization)
+
+    record_drive_item_event!(
+      "drive_item.moved",
+      @drive_item,
+      changes: changed_values(before, @drive_item.slice("parent_id", "organization_id")),
+      metadata: { destination_organization_id: destination_organization.id }
+    )
+    render json: { data: drive_item_json(@drive_item), request_id: request.request_id }
   end
 
   def destroy
