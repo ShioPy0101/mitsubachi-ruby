@@ -1359,8 +1359,8 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     worker.complete(id: job[:id], token: job[:lease_token], result: {
       # The model the Gateway chose from its pool, and a summary longer than
       # the old 4,000-character limit, are stored as answered.
-      "summary" => "東京への案内" + "。" * 5000, "model" => "gemini-3.5-flash-lite", "category" => "鉄道", "filename_title" => "東京行き/の案内.mp3",
-      "keywords" => [ "東京" ] + Array.new(40) { |i| "語#{i}" }, "entities" => [ "東京" ], "corrected_transcription" => "次は東京です。",
+      "summary" => "東京への案内" + "。" * 5000, "model" => "gemini-3.5-flash-lite", "filename_title" => "東京行き/の案内.mp3",
+      "corrected_transcription" => "次は東京です。",
       "correction_status" => "applied", "estimated_cost_micro_usd" => 200_000
     })
     get endpoint
@@ -1573,7 +1573,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
       job = worker.claim
       assert_equal "summary", job[:operation]
       worker.complete(id: job[:id], token: job[:lease_token], result: {
-        "summary" => "新宿駅の案内", "category" => "案内", "keywords" => [], "entities" => [], "model" => "mock"
+        "summary" => "新宿駅の案内", "model" => "mock"
       })
       analysis = segment.ai_audio_analysis.reload
       assert_equal [ "succeeded", nil, nil ], [ analysis.summary_state, analysis.error_code, analysis.available_at ]
@@ -1946,7 +1946,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     original_folder_id = job.output_folder_id
     segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "browser",
       source_sha256: segment.drive_item.file_hash, transcription: "新徳到着です。",
-      summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内", entities: [ "新得" ] })
+      summary_state: "succeeded", summary: { correction_status: "applied", corrected_transcription: "新得到着です。", summary: "到着案内" })
     untouched = @organization.drive_items.create!(name: "002_発車案内", parent: job.output_folder,
       owner_user: @actor, item_type: :file, extension: "mp3", storage_key: "#{SecureRandom.uuid}.mp3", file_hash: "c" * 64)
     second = job.ai_audio_segments.create!(drive_item: untouched, position: 2, start_ms: 1000, end_ms: 2200)
@@ -2093,7 +2093,7 @@ class AiAudioJobsTest < ActionDispatch::IntegrationTest
     assert_equal [ true, "completed" ], stages.call
 
     revised = { id: segment.id, text: "新得です。", text_model_text: "新徳でございます。" }
-    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。", category: "案内",
+    plan = { folder_title: "新得放送", items: [ revised.merge(title: "到着", summary: "到着案内", formatted: "新得です。",
       model: "gemini-3.5-flash-lite") ] }
     # A plan made for materials that changed since is stale: refused with 410.
     changed = snapshot.merge("snapshot" => "changed")

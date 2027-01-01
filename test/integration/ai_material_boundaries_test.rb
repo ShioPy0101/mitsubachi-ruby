@@ -50,9 +50,9 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_equal %w[segment_001.mp3 segment_002.mp3 segment_003.mp3], input["items"].pluck("filename")
     first, second, third = input["items"].pluck("id")
     apply_review!(job, input, [
-      edit(first, title: "2番線", summary: "前半", keywords: %w[2番線], entities: %w[2番線]),
+      edit(first, title: "2番線", summary: "前半"),
       edit(second, title: "電車", summary: "後半", text: "列車がまいります。", changes: [ { before: "電車", after: "列車", reason: "表記" } ], breaks: [],
-        keywords: %w[列車 2番線], continues_previous: true, joined_title: "2番線到着", joined_summary: "2番線に列車が来る案内"),
+        continues_previous: true, joined_title: "2番線到着", joined_summary: "2番線に列車が来る案内"),
       edit(third, title: "次の駅", continues_previous: false)
     ])
 
@@ -70,11 +70,11 @@ class AiMaterialBoundariesTest < ActionDispatch::IntegrationTest
     assert_equal [ [ 0, 2_000 ], [ 3_500, 6_000 ] ], joined.recognition_ranges
     [ joined, apart ].each { |segment| assert_equal segment.drive_item.file_hash, segment.ai_audio_analysis.source_sha256 }
 
-    # 本文・補正・要約・用語は、結合した素材全体のものになる。
+    # 本文・補正・要約は、結合した素材全体のものになる。
     analysis = joined.ai_audio_analysis
     assert_equal "まもなく2番線に電車がまいります。", analysis.transcription
-    assert_equal [ "2番線に列車が来る案内", "まもなく2番線に列車がまいります。", "2番線到着", %w[2番線 列車], "applied" ],
-      analysis.summary.values_at("summary", "corrected_transcription", "filename_title", "keywords", "correction_status")
+    assert_equal [ "2番線に列車が来る案内", "まもなく2番線に列車がまいります。", "2番線到着", "applied" ],
+      analysis.summary.values_at("summary", "corrected_transcription", "filename_title", "correction_status")
     assert_equal({ first => "まもなく2番線に列車がまいります。", third => nil }, AiMaterials::CollectionReview.final_texts(job.id).slice(first, third))
     # 語とその時刻はそのまま残り、文は結合した素材の中でつながる。
     words = job.ai_audio_transcript_words.where(ai_audio_segment_id: first).order(:origin_ms).to_a
