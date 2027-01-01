@@ -33,8 +33,10 @@ module AiMaterials
       end
       ids = words.map(&:id)
       AiAudioTranscriptWord.where(id: ids).update_all(group_leader_id: nil, corrected_text: nil)
-      groups.sort.each do |first, last|
-        next if first == last && edits.none? { |start, finish, _| start < offsets[first].last && finish > offsets[first].first }
+      groups = groups.sort
+      plain = groups.filter_map { |first, last| first if first == last && edits.none? { |start, finish, _| start < offsets[first].last && finish > offsets[first].first } }.to_set
+      groups.each do |first, last|
+        next if plain.include?(first)
 
         left, right = offsets[first].first, offsets[last].last
         text = base[left...right].dup
@@ -43,7 +45,8 @@ module AiMaterials
           text[start - left...finish - left] = replacement
         end
         AiAudioTranscriptWord.where(id: ids[first..last]).update_all(group_leader_id: ids[first])
-        AiAudioTranscriptWord.where(id: ids[first]).update_all(corrected_text: text.strip)
+        AiAudioTranscriptWord.where(id: ids[first]).update_all(corrected_text: spaced(text.strip, base, left, right,
+          before: (words[first - 1].text if plain.include?(first - 1)), after: (words[last + 1].text if plain.include?(last + 1))))
       end
       # 補正が見た語にだけ根拠を残す。素材の最初の語は、文の始まりと答えたときだけ根拠にする（答えないことは
       # 前の素材の続きという根拠にしない）。
@@ -51,6 +54,18 @@ module AiMaterials
 
       AiAudioTranscriptWord.where(id: ids.drop(1)).update_all(review_start: false)
       AiAudioTranscriptWord.where(id: starts.map { |index| ids[index] }).update_all(review_start: true)
+    end
+
+    # 補正後の文に、本文で前後の語との間にあった空白を付ける。語をつなぐとき（TranscriptWords.join）は英数字どうしの
+    # 間にしか空白を入れないので、補正後が英数字でなくなると、ここで残さない限り空白が失われる。
+    # 前後の語がその空白を自分で持つときは、二重に付けない。
+    # before・after: 前後の補正しない語の文。まとまりや端なら nil（まとまりどうしの空白は、後ろのまとまりが前に付ける）。
+    def spaced(text, base, left, right, before:, after:)
+      return text if text.empty?
+
+      lead = before&.match?(/\s\z/) ? "" : base[...left][/\s*\z/]
+      trail = after.nil? || after.match?(/\A\s/) ? "" : base[left...right][/\s*\z/]
+      "#{lead}#{text}#{trail}"
     end
 
     # 文の始まりになる語の位置（0始まり）。不正な値なら nil（根拠として使わない）。
