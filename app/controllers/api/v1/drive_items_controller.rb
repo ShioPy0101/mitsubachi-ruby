@@ -198,16 +198,15 @@ class Api::V1::DriveItemsController < ApplicationController
 
       upload_hash = stored_file.sha256
       upload_attempt.transition!(:start_validation)
-      enforce_mp3 = current_organization.ai_usage_policy.force_mp3_uploads?
-      audio_only = ai_intake || current_organization.audio_only_uploads?
-      actual_type = Marcel::MimeType.for(stored_file.temporary_path) if enforce_mp3 || audio_only
       # クライアント側の変換だけではポリシーを迂回できるため、保存前に実データも確認する。
-      if enforce_mp3 && AiMaterials::AudioSource.mp3_required?(extension, actual_type)
+      if current_organization.ai_usage_policy.force_mp3_uploads? &&
+          AiMaterials::AudioSource.mp3_required?(extension, AiMaterials::AudioSource.detect_type(stored_file.temporary_path))
         upload_attempt.transition!(:validation_failed)
         stored_file.cleanup_temporary!
-        return render_api_error(:mp3_upload_required, "この組織では音声をMP3に変換してからアップロードしてください", status: :unsupported_media_type)
+        return render_api_error(:mp3_upload_required, "この組織ではWAV・FLACをMP3に変換してからアップロードしてください", status: :unsupported_media_type)
       end
-      if audio_only && !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(actual_type)
+      if (ai_intake || current_organization.audio_only_uploads?) &&
+          !AiMaterials::AudioSource::TYPES.fetch(extension.to_s.downcase, []).include?(Marcel::MimeType.for(stored_file.temporary_path))
         upload_attempt.transition!(:validation_failed)
         stored_file.cleanup_temporary!
         return render_api_error(:unsupported_audio, "MP3・WAV・FLACの音声ファイルを指定してください", status: :unsupported_media_type)
@@ -1189,7 +1188,7 @@ class Api::V1::DriveItemsController < ApplicationController
     render_storage_limit(error)
     false
   rescue Mp3RequiredError
-    render_api_error(:mp3_upload_required, "移動先の組織ではMP3以外の音声を保存できません。フォルダ内のファイルとゴミ箱も確認してください", status: :unprocessable_content)
+    render_api_error(:mp3_upload_required, "移動先の組織ではWAV・FLACを保存できません。フォルダ内のファイルとゴミ箱も確認してください", status: :unprocessable_content)
     false
   rescue DriveItems::TreeCollector::OrganizationBoundaryError
     render_api_error(:validation_failed, "フォルダ配下に別組織の項目が含まれています", status: :unprocessable_content)

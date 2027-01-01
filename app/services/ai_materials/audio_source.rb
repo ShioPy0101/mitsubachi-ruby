@@ -5,6 +5,7 @@ module AiMaterials
       "wav" => %w[audio/x-wav audio/wav],
       "flac" => %w[audio/flac audio/x-flac]
     }.freeze
+    MP3_REQUIRED_TYPES = TYPES.except("mp3").freeze
 
     class Unsupported < StandardError; end
     class TooLarge < StandardError; end
@@ -16,14 +17,36 @@ module AiMaterials
       item.nil? || item.file_hash != sha256
     end
 
-    # MP3 を強制する組織に保存できない音声か。拡張子と実データの種類のどちらかが音声なら対象にし、
-    # 拡張子の偽装で通り抜けられないよう、両方が MP3 のときだけ許す。
+    # MP3 を強制する組織に保存できない音声（WAV・FLAC）か。拡張子の偽装で通り抜けられないよう、
+    # 拡張子と実データの種類のどちらかが当てはまれば対象にする。画面が変換しない形式（MP2 など）まで拒むと
+    # 利用者に直す手段が無いため、変換する形式だけを対象にする。
     def self.mp3_required?(extension, content_type)
-      extension = extension.to_s.downcase
-      return false unless TYPES.key?(extension) || TYPES.values.flatten.include?(content_type)
-
-      !(extension == "mp3" && TYPES.fetch("mp3").include?(content_type))
+      MP3_REQUIRED_TYPES.key?(extension.to_s.downcase) || MP3_REQUIRED_TYPES.values.flatten.include?(content_type)
     end
+
+    # 先頭だけを見る判定では、ID3 タグを付けた WAV・FLAC が MP3 に、4GB を超える WAV（RF64・BW64）が
+    # 不明な種類になる。ポリシーの判定ではタグの後ろの実データまで確かめる。
+    def self.detect_type(path)
+      File.open(path, "rb") do |file|
+        header = file.read(10).to_s
+        if header.start_with?("ID3") && header.bytesize == 10
+          # ID3v2 の長さは、各バイトの下位 7 ビットだけを使う。末尾のフッターがあれば 10 バイト増える。
+          size = header.byteslice(6, 4).bytes.reduce(0) { |sum, byte| (sum << 7) | (byte & 0x7f) }
+          file.seek(10 + size + (header.getbyte(5).anybits?(0x10) ? 10 : 0))
+          body = container_type(file.read(12).to_s)
+          return body if body
+        end
+        file.rewind
+        container_type(file.read(12).to_s)
+      end || Marcel::MimeType.for(Pathname(path))
+    end
+
+    def self.container_type(bytes)
+      return "audio/flac" if bytes.start_with?("fLaC")
+
+      "audio/x-wav" if %w[RIFF RF64 BW64].include?(bytes.byteslice(0, 4)) && bytes.byteslice(8, 4) == "WAVE"
+    end
+    private_class_method :container_type
 
     # 利用者が選んだ元音声。上限はシステム共通設定（ai_system_settings）の値。
     def self.source_path!(item)

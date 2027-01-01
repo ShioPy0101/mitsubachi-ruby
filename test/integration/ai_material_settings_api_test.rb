@@ -194,7 +194,38 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "MP3を強制する組織への移動は、単体・一括・フォルダの中身とゴミ箱のどれでもMP3以外の音声を拒む" do
+  test "MP3強制変換中もMP3と変換の対象外のファイルは保存し、ID3付きのWAV・FLACとRF64は拒む" do
+    sign_in_with_magic_link(@member)
+    @organization.ai_usage_policy.update!(force_mp3_uploads: true)
+    id3 = "ID3\x03\0\0\0\0\x01\x00".b + "\0".b * 128
+    wave = "\x24\0\0\0WAVEfmt ".b + "\0".b * 64
+    mp3 = "\xFF\xFB\x90\x64".b + "\0".b * 413
+    upload = lambda do |name, extension, body|
+      Tempfile.create([ name, ".#{extension}" ], binmode: true) do |file|
+        file.write(body)
+        file.flush
+        post "#{@base_path}/drive_items", params: { name: name, item_type: "file",
+          file: Rack::Test::UploadedFile.new(file.path, "application/octet-stream") }
+      end
+    end
+
+    { "id3-wav" => id3 + "RIFF".b + wave, "id3-flac" => id3 + "fLaC".b + "\0".b * 64, "rf64" => "RF64".b + wave }.each do |name, body|
+      assert_no_difference -> { DriveItem.count }, name do
+        upload.call(name, "mp3", body)
+      end
+      assert_response :unsupported_media_type, name
+      assert_equal "mp3_upload_required", response.parsed_body.dig("error", "code"), name
+    end
+
+    [ [ "plain", "mp3", mp3 ], [ "tagged", "mp3", id3 + mp3 ], [ "padded", "mp3", "\0".b * 8 + mp3 ],
+      [ "layer2", "mp2", "\xFF\xFD\x90\x64".b + "\0".b * 413 ], [ "notes", "txt", "memo" ] ].each do |name, extension, body|
+      upload.call(name, extension, body)
+      assert_response :created, name
+      FileUtils.rm_f(DriveItem.find(response.parsed_body.fetch("id")).absolute_storage_path)
+    end
+  end
+
+  test "MP3を強制する組織への移動は、単体・一括・フォルダの中身とゴミ箱のどれでもWAV・FLACを拒む" do
     destination = organizations(:two)
     destination.update!(ai_usage_policy: AiUsagePolicy.create!(name: "mp3-only", ai_enabled: false, transcription_method: "none",
       cloud_correction: false, force_mp3_uploads: true))
