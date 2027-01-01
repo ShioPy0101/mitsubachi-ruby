@@ -194,6 +194,51 @@ class AiMaterialSettingsApiTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "MP3を強制する組織への移動は、単体・一括・フォルダの中身とゴミ箱のどれでもMP3以外の音声を拒む" do
+    destination = organizations(:two)
+    destination.update!(ai_usage_policy: AiUsagePolicy.create!(name: "mp3-only", ai_enabled: false, transcription_method: "none",
+      cloud_correction: false, force_mp3_uploads: true))
+    @member.organization_memberships.find_or_create_by!(organization: destination) { |membership| membership.assign_attributes(role: :member, status: :active) }
+    sign_in_with_magic_link(@member)
+    folder = @organization.drive_items.create!(name: "mp3-move", owner_user: @member, item_type: :directory)
+    create_file = lambda do |name, extension, content_type, **attributes|
+      @organization.drive_items.create!(name: name, owner_user: @member, item_type: :file, parent: folder, extension: extension,
+        storage_key: "#{SecureRandom.uuid}.#{extension}", content_type: content_type, file_size: 1, **attributes)
+    end
+    move = ->(item) { patch "#{@base_path}/drive_items/#{item.id}/move", params: { destination_organization_id: destination.id }, as: :json }
+    bulk_move = ->(items) { post "#{@base_path}/drive_items/bulk_move", params: { ids: items.map(&:id), destination_organization_id: destination.id }, as: :json }
+    assert_blocked = lambda do |items|
+      assert_response :unprocessable_content
+      assert_equal "mp3_upload_required", response.parsed_body.dig("error", "code")
+      items.each { |item| assert_equal @organization, item.reload.organization }
+    end
+
+    wav = create_file.call("wav", "wav", "audio/x-wav")
+    disguised = create_file.call("disguised", "txt", "audio/flac")
+    legacy = create_file.call("legacy", "flac", nil)
+    mp3 = create_file.call("mp3", "mp3", "audio/mpeg")
+    text = create_file.call("text", "txt", "text/plain")
+    [ wav, disguised, legacy ].each do |item|
+      move.call(item)
+      assert_blocked.call([ item ])
+    end
+    # 一件でも拒まれたら、先に処理したファイルも移さない。
+    bulk_move.call([ mp3, wav ])
+    assert_blocked.call([ mp3, wav ])
+
+    parent = @organization.drive_items.create!(name: "mp3-move-parent", owner_user: @member, item_type: :directory)
+    folder.update!(parent: parent)
+    [ wav, disguised, legacy ].each { |item| item.update!(deleted_at: Time.current) }
+    move.call(folder)
+    assert_blocked.call([ folder, wav, mp3 ])
+
+    [ mp3, text ].each do |item|
+      move.call(item)
+      assert_response :ok
+      assert_equal destination, item.reload.organization
+    end
+  end
+
   test "AIアップロードを権限と実ファイルの種類で検査する" do
     sign_in_with_magic_link(@member)
     post "#{@base_path}/ai_audio_uploads"

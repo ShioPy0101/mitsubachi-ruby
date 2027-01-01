@@ -16,6 +16,15 @@ module AiMaterials
       item.nil? || item.file_hash != sha256
     end
 
+    # MP3 を強制する組織に保存できない音声か。拡張子と実データの種類のどちらかが音声なら対象にし、
+    # 拡張子の偽装で通り抜けられないよう、両方が MP3 のときだけ許す。
+    def self.mp3_required?(extension, content_type)
+      extension = extension.to_s.downcase
+      return false unless TYPES.key?(extension) || TYPES.values.flatten.include?(content_type)
+
+      !(extension == "mp3" && TYPES.fetch("mp3").include?(content_type))
+    end
+
     # 利用者が選んだ元音声。上限はシステム共通設定（ai_system_settings）の値。
     def self.source_path!(item)
       path!(item, Limits.max_source_bytes)
