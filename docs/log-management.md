@@ -40,6 +40,7 @@ system_admin のファイルアクセスも省略せず記録し、閲覧だけ�
 
 - 実行者の権限は、アクセス時点の値を `drive_item_access_logs.actor_system_admin` に保存する。後の権限変更では書き換えない。
 - 閲覧者の権限は、取得時点の値で判定する。`/api/v1/organization_management/organizations/:organization_id/drive_item_access_logs` は、system_admin 以外には `true` の履歴を返さず、件数とページ数にも含めない。
+- 組織管理では、閲覧者が system_admin でも、実行者が現在対象組織に所属（`active` または `suspended`）しない `true` の履歴をページ分割前に除外する。システム管理 API では所属にかかわらず全履歴を閲覧できる。
 - `NULL` は権限を保存する前の履歴で、当時の権限が不明であることを表す。現在の role から推測せず、従来どおり表示する。
 ### システム管理者による操作履歴
 
