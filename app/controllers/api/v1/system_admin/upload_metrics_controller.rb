@@ -2,6 +2,9 @@ class Api::V1::SystemAdmin::UploadMetricsController < Api::V1::SystemAdmin::Base
   MAX_RANGE = 366.days
   MAX_PER_PAGE = 100
   STATUSES = UploadMetric::STATUSES.freeze
+  # 実効速度の集計は過去の値と比べ続けられるよう、MP3 変換の時間を含むセッションを除く。
+  EFFECTIVE_THROUGHPUT = "CASE WHEN COALESCE(encoding_ms,0)=0 THEN NULLIF(effective_throughput_bytes_per_second,0) END".freeze
+  TRANSFER_THROUGHPUT = "NULLIF(completed_bytes,0) * 1000.0 / NULLIF(transfer_ms,0)".freeze
 
   before_action :set_range, only: %i[index summary timeseries]
 
@@ -40,14 +43,16 @@ class Api::V1::SystemAdmin::UploadMetricsController < Api::V1::SystemAdmin::Base
       Arel.sql("COUNT(*) FILTER (WHERE status='abandoned')"),
       Arel.sql("COALESCE(SUM(failed_files),0)"), Arel.sql("COALESCE(SUM(retry_count),0)"),
       Arel.sql("COALESCE(SUM(retried_files),0)"), Arel.sql("COALESCE(SUM(completed_files + failed_files),0)"),
-      Arel.sql("COALESCE(AVG(NULLIF(effective_throughput_bytes_per_second,0)),0)"),
-      Arel.sql("COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY NULLIF(effective_throughput_bytes_per_second,0)),0)"),
+      Arel.sql("COALESCE(AVG(#{EFFECTIVE_THROUGHPUT}),0)"),
+      Arel.sql("COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY #{EFFECTIVE_THROUGHPUT}),0)"),
       Arel.sql("COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY NULLIF(elapsed_ms,0)),0)"),
-      Arel.sql("COALESCE(MAX(total_bytes),0)")
+      Arel.sql("COALESCE(MAX(total_bytes),0)"),
+      Arel.sql("percentile_cont(0.5) WITHIN GROUP (ORDER BY #{TRANSFER_THROUGHPUT})"),
+      Arel.sql("COUNT(*) FILTER (WHERE encoding_ms > 0)")
     )
     total, total_bytes, total_files, completed, failed, partial, abandoned,
       failed_files, retry_count, retried_files, attempted_files, average_throughput,
-      p50_throughput, p95_elapsed, max_bytes = aggregate
+      p50_throughput, p95_elapsed, max_bytes, p50_transfer, encoded = aggregate
     render json: { data: {
       range: range_json, session_count: total.to_i, total_bytes: total_bytes.to_i, total_files: total_files.to_i,
       session_success_rate: ratio(completed, total), failed_sessions: failed.to_i,
@@ -55,7 +60,8 @@ class Api::V1::SystemAdmin::UploadMetricsController < Api::V1::SystemAdmin::Base
       file_failure_rate: ratio(failed_files, attempted_files), retry_rate: ratio(retried_files, total_files),
       retry_count: retry_count.to_i, average_throughput_bytes_per_second: average_throughput.to_f.round,
       p50_throughput_bytes_per_second: p50_throughput.to_f.round,
-      p95_elapsed_ms: p95_elapsed.to_f.round, max_upload_bytes: max_bytes.to_i
+      p95_elapsed_ms: p95_elapsed.to_f.round, max_upload_bytes: max_bytes.to_i,
+      p50_transfer_throughput_bytes_per_second: p50_transfer&.round, encoded_sessions: encoded.to_i
     } }
   end
 
@@ -70,8 +76,8 @@ class Api::V1::SystemAdmin::UploadMetricsController < Api::V1::SystemAdmin::Base
                            Arel.sql("COUNT(*) FILTER (WHERE status='failed')"),
                            Arel.sql("COUNT(*) FILTER (WHERE status='completed_with_errors')"),
                            Arel.sql("COUNT(*) FILTER (WHERE status='abandoned')"),
-                           Arel.sql("COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY NULLIF(effective_throughput_bytes_per_second,0)),0)"),
-                           Arel.sql("COALESCE(percentile_cont(0.1) WITHIN GROUP (ORDER BY NULLIF(effective_throughput_bytes_per_second,0)),0)"),
+                           Arel.sql("COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY #{EFFECTIVE_THROUGHPUT}),0)"),
+                           Arel.sql("COALESCE(percentile_cont(0.1) WITHIN GROUP (ORDER BY #{EFFECTIVE_THROUGHPUT}),0)"),
                            Arel.sql("COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY NULLIF(elapsed_ms,0)),0)"),
                            Arel.sql("COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY NULLIF(elapsed_ms,0)),0)"),
                            Arel.sql("COALESCE(SUM(failed_files),0)"),
@@ -124,7 +130,8 @@ class Api::V1::SystemAdmin::UploadMetricsController < Api::V1::SystemAdmin::Base
   def serialize(metric)
     metric.as_json(except: %i[id user_id request_ids], methods: []).merge(
       organization_name: metric.organization.name, user_id: metric.user_id,
-      user_name: metric.user.safe_display_name, needs_review: needs_review?(metric)
+      user_name: metric.user.safe_display_name, needs_review: needs_review?(metric),
+      transfer_throughput_bytes_per_second: metric.transfer_throughput_bytes_per_second
     )
   end
 
@@ -136,7 +143,9 @@ class Api::V1::SystemAdmin::UploadMetricsController < Api::V1::SystemAdmin::Base
     reasons << "再試行率" if metric.total_files.positive? && metric.retried_files.fdiv(metric.total_files) >= threshold("UPLOAD_METRIC_RETRY_RATE_THRESHOLD", 0.1)
     reasons << "進捗停止" if metric.progress_stall_count.positive?
     slow = ENV.fetch("UPLOAD_METRIC_LOW_THROUGHPUT_BPS", "0").to_i
-    reasons << "低スループット" if slow.positive? && metric.effective_throughput_bytes_per_second.between?(1, slow - 1)
+    # 変換したセッションだけ通信速度で判定する。ほかは、しきい値を決めたときと同じ実効速度のままにする。
+    throughput = metric.encoded? ? metric.transfer_throughput_bytes_per_second.to_i : metric.effective_throughput_bytes_per_second
+    reasons << "低スループット" if slow.positive? && throughput.between?(1, slow - 1)
     reasons
   end
 

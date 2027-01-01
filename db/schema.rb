@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_010000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_020000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -767,6 +767,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_010000) do
     t.datetime "created_at", null: false
     t.bigint "effective_throughput_bytes_per_second", default: 0, null: false
     t.bigint "elapsed_ms", default: 0, null: false
+    t.bigint "encoding_ms"
     t.jsonb "error_code_counts", default: {}, null: false
     t.bigint "failed_files", default: 0, null: false
     t.string "frontend_version"
@@ -790,6 +791,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_010000) do
     t.string "status", default: "in_progress", null: false
     t.bigint "total_bytes", default: 0, null: false
     t.bigint "total_files", default: 0, null: false
+    t.bigint "transfer_ms"
     t.bigint "under_1mb_count", default: 0, null: false
     t.datetime "updated_at", null: false
     t.string "upload_kind", default: "single", null: false

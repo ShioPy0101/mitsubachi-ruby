@@ -3,7 +3,7 @@ class Api::V1::UploadMetricsController < ApplicationController
   FIELDS = %i[
     upload_kind status started_at completed_at last_observed_at total_files total_bytes
     completed_files completed_bytes failed_files retried_files retry_count cancelled_files
-    max_concurrency elapsed_ms effective_throughput_bytes_per_second min_file_size_bytes
+    max_concurrency elapsed_ms transfer_ms encoding_ms effective_throughput_bytes_per_second min_file_size_bytes
     max_file_size_bytes average_file_size_bytes max_relative_depth under_1mb_count
     between_1mb_and_100mb_count between_100mb_and_1gb_count over_1gb_count
     progress_stall_count long_task_count long_task_total_duration_ms

@@ -21,6 +21,7 @@ class UploadMetric < ApplicationRecord
             :long_task_total_duration_ms, :long_task_max_duration_ms,
             :background_duration_ms,
             numericality: { only_integer: true, in: 0..MAX_BYTES }
+  validates :transfer_ms, :encoding_ms, numericality: { only_integer: true, in: 0..MAX_BYTES }, allow_nil: true
   validates :max_concurrency, numericality: { only_integer: true, in: 0..100 }
   validates :max_relative_depth, numericality: { only_integer: true, in: 0..1_000 }
   validates :progress_stall_count, :long_task_count,
@@ -28,6 +29,16 @@ class UploadMetric < ApplicationRecord
   validate :request_ids_are_bounded_uuids
 
   scope :stale_in_progress, ->(before) { where(status: "in_progress", last_observed_at: ...before) }
+
+  # 送信していた時間だけで割った通信速度。サーバーが応答を返すまでの時間を含む。
+  def transfer_throughput_bytes_per_second
+    (completed_bytes * 1000.0 / transfer_ms).round if transfer_ms&.positive?
+  end
+
+  # 実効速度には変換の時間も含まれるため、変換したセッションは従来の実効速度と比べられない。
+  def encoded?
+    encoding_ms.to_i.positive?
+  end
 
   private
 
