@@ -17,3 +17,6 @@ Rails.application.config.filter_parameters += [ /\Acode\z/, /\Astate\z/ ]
 
 # 紹介リンクの経路。識別子から、誰のリンクで登録したかをログの上でたどれないようにする。
 Rails.application.config.filter_parameters += [ :referral_route ]
+
+# 通知の送信先と鍵。URL を知っていれば、その端末に届く要求を送れる。
+Rails.application.config.filter_parameters += [ /\Aendpoint\z/, /\Ap256dh\z/, /\Aauth\z/ ]

@@ -13,6 +13,8 @@ class CreateAiAudioSubmissionsTest < ActiveSupport::TestCase
         submission_id: submission_id, state: "completed", created_at: Time.utc(2026, 12, 1 + index)).id
     end
 
+    # 実際の巻き戻しと同じく、この表を参照する後の migration の表から消す。
+    ApplicationRecord.connection.drop_table(:push_deliveries)
     migration.suppress_messages do
       migration.down
       migration.up

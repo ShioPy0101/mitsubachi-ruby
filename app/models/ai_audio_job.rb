@@ -43,6 +43,11 @@ class AiAudioJob < ApplicationRecord
     state_completed? || (state_running? && material_phase == "transcribing")
   end
 
+  # 人がやり直して処理が動き出したときに、やり直しと同じ transaction の中で呼ぶ。次に終わったときに、もう一度知らせる。
+  def await_completion_notice!
+    AiAudioSubmission.where(id: ai_audio_submission_id).update_all(completion_notified_at: nil)
+  end
+
   def processing_mode
     ai_audio_submission&.processing_mode || "drive"
   end

@@ -26,3 +26,7 @@ production:
   clean_up_media_playback_cache:
     class: MediaPlaybackCacheCleanupJob
     schedule: every hour at minute 50
+  # AI素材整理の終わりを調べ、通知を送る。
+  notify_ai_completions:
+    class: PushNotifications::CompletionJob
+    schedule: every 30 seconds

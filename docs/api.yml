@@ -305,6 +305,83 @@ paths:
           $ref: "#/components/responses/Message"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/me/push_subscription:
+    get:
+      operationId: getApiV1MePushSubscription
+      tags: [Session]
+      summary: Return the key a browser needs to subscribe to push notifications.
+      responses:
+        "200":
+          description: The public key. Null when this server does not send push notifications.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [public_key]
+                    properties:
+                      public_key:
+                        type: [string, "null"]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: postApiV1MePushSubscription
+      tags: [Session]
+      summary: Register this browser to receive push notifications.
+      description: |
+        Repeating the request updates the registration. A browser registered by another user is transferred to the current user. Only
+        endpoints of the known browser push services are accepted. The notification is sent when an AI material run started by the user
+        has finished all of its stages, and only while the user can still view it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, p256dh, auth]
+              properties:
+                endpoint:
+                  type: string
+                  format: uri
+                p256dh:
+                  type: string
+                  description: Base64url of the browser's P-256 public key.
+                auth:
+                  type: string
+                  description: Base64url of the 16-byte authentication secret.
+      responses:
+        "204":
+          description: Registered.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: This server does not send push notifications.
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      operationId: deleteApiV1MePushSubscription
+      tags: [Session]
+      summary: Stop push notifications to this browser.
+      description: Succeeds even if the browser is not registered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint]
+              properties:
+                endpoint:
+                  type: string
+                  format: uri
+      responses:
+        "204":
+          description: The browser is not registered for the current user.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/me/discord_account:
     post:
       operationId: startDiscordAccountLinking

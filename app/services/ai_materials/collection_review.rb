@@ -132,6 +132,7 @@ module AiMaterials
         SubmissionQuota.readmit!(job)
         next false unless connection.select_value("SELECT retry_ai_audio_collection_review($1)", "Retry AI collection review", [ job_id_bind(job.id) ]) == true
 
+        job.await_completion_notice!
         if job.two_stage_collection?
           if ProcessingOptions.permits?(job, "transcription")
             failed_segments = job.ai_audio_segments.joins(:ai_audio_analysis)

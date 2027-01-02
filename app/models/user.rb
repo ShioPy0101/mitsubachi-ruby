@@ -25,6 +25,7 @@ class User < ApplicationRecord
            dependent: :restrict_with_error
 
   has_many :user_email_changes, dependent: :restrict_with_error
+  has_many :push_subscriptions, dependent: :delete_all
   # Discord で登録したか、後から連携した利用者だけが持つ。
   has_one :discord_account, dependent: :destroy, inverse_of: :user
   has_many :created_external_shares,

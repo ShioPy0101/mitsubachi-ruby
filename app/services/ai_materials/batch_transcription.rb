@@ -343,6 +343,7 @@ module AiMaterials
         return false if failed.empty?
 
         SubmissionQuota.readmit!(job)
+        job.await_completion_notice!
         failed.each do |batch|
           analyses = analyses_for(batch)
           # A person asked for another run of the same batch, unchanged.

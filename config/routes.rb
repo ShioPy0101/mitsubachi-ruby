@@ -12,6 +12,7 @@ Rails.application.routes.draw do
         post "email_change", action: :request_email_change
         post "email_change/verify", action: :verify_email_change
         delete "email_change", action: :cancel_email_change
+        resource :push_subscription, only: %i[show create destroy]
         resource :discord_account, only: %i[create destroy] do
           # リンクを開いたときの確認では使用済みにしない。値が URL に残らないよう、確認も POST で受け付ける。
           resource :verification, only: :create, controller: :discord_link_verifications do
