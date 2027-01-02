@@ -45,11 +45,21 @@ module Auth
       build_registration_request!(email:, invite_code:, display_name:)
     end
 
-    def request_login(email:)
+    # @param code_binding [String, nil] 申し込んだブラウザのセッションに入れた値。渡すと、メールに確認コードも載せる
+    def request_login(email:, code_binding: nil)
       email = self.class.normalize_email(email)
       raise Failure.new("email は必須です", :bad_request) if email.blank?
 
-      build_login_request!(email:)
+      build_login_request!(email:, code_binding:)
+    end
+
+    # メールの確認コードで、申し込んだブラウザ自身にログインする。iOS のホーム画面のアプリは Safari と Cookie を
+    # 共有しないので、リンクを開いてもアプリにはログインできない。
+    def verify_login_code(email:, code:, binding:)
+      code = code.to_s.gsub(/[[:space:]-]/, "").unicode_normalize(:nfkc)
+      authentication = use_login_code!(self.class.normalize_email(email), code, binding.to_s)
+
+      verify_authentication!(authentication, expected_purpose: "login")
     end
 
     def check_registration_invite!(code)
@@ -132,7 +142,7 @@ module Auth
       )
     end
 
-    def build_login_request!(email:)
+    def build_login_request!(email:, code_binding:)
       raw_token = SecureRandom.urlsafe_base64(32)
       hashed_token = Digest::SHA256.hexdigest(raw_token)
       now = Time.current
@@ -152,7 +162,8 @@ module Auth
           token: hashed_token,
           expires_at: now + AUTHENTICATION_TOKEN_TTL,
           purpose: "login",
-          delivery_token: raw_token
+          delivery_token: raw_token,
+          code_digest: code_binding && EmailAuthentication.code_digest(EmailAuthentication.login_code_for(raw_token), code_binding)
         )
       end
 
@@ -168,8 +179,29 @@ module Auth
       )
     end
 
+    # 間違えた回数は、失敗として例外を返す前に確定させる。例外で transaction ごと戻ると、何度でも試せてしまう。
+    def use_login_code!(email, code, binding)
+      matched = nil
+      EmailAuthentication.transaction do
+        authentication = EmailAuthentication.lock
+          .where(purpose: "login", used_at: nil).where.not(code_digest: nil)
+          .where("LOWER(email) = ? AND expires_at > ?", email, Time.current).order(id: :desc).first
+        next if authentication.nil? || authentication.code_attempts >= EmailAuthentication::LOGIN_CODE_MAX_ATTEMPTS
+
+        if ActiveSupport::SecurityUtils.secure_compare(authentication.code_digest, EmailAuthentication.code_digest(code, binding))
+          matched = authentication
+        else
+          authentication.increment!(:code_attempts)
+        end
+      end
+      matched || raise(Failure.new("確認コードが正しくないか、期限が切れています。メールを送り直してください", :unauthorized, code: :invalid_login_code))
+    end
+
     def verify_token!(raw_token, expected_purpose:)
-      hashed_token = Digest::SHA256.hexdigest(raw_token)
+      verify_authentication!(EmailAuthentication.find_by(token: Digest::SHA256.hexdigest(raw_token)), expected_purpose:)
+    end
+
+    def verify_authentication!(pending, expected_purpose:)
       now = Time.current
       verified_user = nil
       failure = nil
@@ -178,9 +210,8 @@ module Auth
 
       ActiveRecord::Base.transaction do
         # Registration requests also take the invite lock before replacing its pending links.
-        pending = EmailAuthentication.find_by(token: hashed_token)
         OrganizationInvite.find(pending.organization_invite_id).lock_for_use! if pending&.registration? && pending.organization_invite_id
-        authentication = EmailAuthentication.lock.find_by(token: hashed_token)
+        authentication = pending && EmailAuthentication.lock.find_by(id: pending.id)
         validate_authentication!(authentication, now)
         validate_authentication_purpose!(authentication, expected_purpose) if expected_purpose.present?
 

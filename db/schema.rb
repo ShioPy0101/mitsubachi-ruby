@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_02_020000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -511,6 +511,8 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
   end
 
   create_table "email_authentications", force: :cascade do |t|
+    t.integer "code_attempts", default: 0, null: false
+    t.string "code_digest"
     t.datetime "created_at", null: false
     t.text "delivery_token_ciphertext"
     t.string "display_name"
