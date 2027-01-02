@@ -51,6 +51,15 @@ module ActiveSupport
       organization.reload
       policy
     end
+
+    # 一括配信のアクセス履歴だけを保存できない状態にする。
+    # DB の制約違反で再現すると、テスト全体を包む transaction まで中断されるため、保存の入口で失敗させる。
+    def with_failing_bulk_access_log
+      DriveItemAccessLog.define_singleton_method(:insert_all!) { |*, **| raise ActiveRecord::StatementInvalid, "insert failure" }
+      yield
+    ensure
+      DriveItemAccessLog.singleton_class.remove_method(:insert_all!)
+    end
   end
 end
 

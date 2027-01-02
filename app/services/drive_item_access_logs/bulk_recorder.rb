@@ -15,6 +15,8 @@ module DriveItemAccessLogs
       @metadata = metadata
     end
 
+    # @return [Recorder::Result] 失敗時は配信を始めてはならない。単一ファイルの Recorder と同じ型で返し、
+    #   どちらの入口も「記録できなければ配信しない」判定を同じ形で書けるようにする。
     def call
       now = Time.current
       batch_id = @metadata[:batch_id].presence || @request.request_id.to_s
@@ -38,13 +40,13 @@ module DriveItemAccessLogs
         }
       end
       DriveItemAccessLog.insert_all!(rows) if rows.any?
-      true
+      Recorder::Result.success
     rescue StandardError => error
       Rails.logger.error(
         "[drive_item_access_logs.bulk_recorder] failed organization_id=#{@organization.id} action=#{@action} " \
         "request_id=#{@request.request_id} error=#{error.class}: #{error.message}"
       )
-      false
+      Recorder::Result.failure("ファイルアクセス履歴の保存に失敗しました")
     end
 
     private

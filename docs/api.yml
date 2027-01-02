@@ -1109,6 +1109,8 @@ paths:
           $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/Error"
+        "503":
+          description: The access log could not be saved, so the archive was not delivered.
   /api/v1/drive_items/{id}:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -4258,6 +4260,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/ValidationError"
+        "503":
+          description: The access log could not be saved, so the archive was not delivered.
   /api/v1/organizations/{organization_id}/drive_items/{id}:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
