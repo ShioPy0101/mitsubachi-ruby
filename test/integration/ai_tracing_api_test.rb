@@ -342,6 +342,42 @@ class AiTracingApiTest < ActionDispatch::IntegrationTest
     assert_equal "no_text_in_answer", response.parsed_body.dig("data", "reason")
   end
 
+  test "Gateway自身の計算は外部AIのリクエストに数えず、経過と監査ログに示し、渡した内容は閲覧を記録して返す" do
+    job = create_job!
+    gateway = SecureRandom.uuid
+    post_event = audit!(job, "provider_post", stage: "station_names", provider_posts: [ { destination: "https://generativelanguage.googleapis.com/v1beta/decisions",
+      sent_at: "2027-01-02T00:00:00Z", gateway_request_id: gateway, status: 200, verdict: "answered", body: {} } ])
+    computation = { name: "station_correction", runtime: "durable_object", outcome: "failed", elapsed_ms: 120, model_wait_ms: 900, attempts: 2, request_bytes: 30,
+      failures: [ { at: "2027-01-02T00:00:01Z", code: "object_reset", message: "reset" } ] }
+    event = audit!(job, "computation", stage: "station_names", gateway_request_id: gateway, computation: computation, request: "計算へ渡した文字起こし")
+    expected = JSON.parse(computation.to_json)
+
+    get REQUESTS, params: { audio_job_id: job.id }
+    assert_equal [ "p#{post_event.id}.0" ], response.parsed_body["data"].map { it["key"] }
+    [ "#{JOBS}/#{job.id}", "#{REQUESTS}/p#{post_event.id}.0" ].each do |path|
+      get path
+      assert_response :ok
+      refute_includes response.body, "計算へ渡した文字起こし"
+      assert_equal expected, response.parsed_body.dig("data", "events").find { it["event"] == "computation" }.dig("details", "computation")
+    end
+    get "/api/v1/system_admin/ai_audit_events", params: { event: "computation" }
+    refute_includes response.body, "計算へ渡した文字起こし"
+    row = response.parsed_body["data"].sole
+    assert_equal [ true, expected, [] ], [ row.dig("details", "request_saved"), row.dig("details", "computation"), row["provider_posts"] ]
+
+    assert_difference -> { OperationLog.where(operation_type: "ai_request.content_viewed").count }, 1 do
+      get "/api/v1/system_admin/ai_audit_events/#{event.id}"
+    end
+    assert_equal [ [], "計算へ渡した文字起こし" ], response.parsed_body.values_at("data", "computation_request")
+
+    AiMaterials::ContentRetention.new(now: 13.days.from_now).call
+    assert event.reload.details.key?("request")
+    AiMaterials::ContentRetention.new(now: 15.days.from_now).call
+    details = event.reload.details
+    assert_equal [ false, true, expected ], [ details.key?("request"), details.key?("request_expired_at"), details["computation"] ]
+    assert_equal 0, AiMaterials::ContentRetention.new(now: 15.days.from_now).call[:computation_requests]
+  end
+
   test "提供元が拒んだ呼び出しは1件に数え、送る前にGatewayが断ったものは呼び出しに含めない" do
     job = create_job!
     gateway = SecureRandom.uuid

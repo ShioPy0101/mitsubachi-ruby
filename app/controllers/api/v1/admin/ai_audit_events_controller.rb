@@ -16,9 +16,10 @@ class Api::V1::Admin::AiAuditEventsController < Api::V1::Admin::BaseController
     event = AiAuditEvent.find(params[:id])
     posts = event.provider_posts
     # 送信本文には文字起こしが入る。AIリクエスト履歴の本文と同じく、見た記録を残せるときだけ返す。
-    return if posts.any? && !record_content_access!("ai_request.content_viewed", organization_id: event.organization_id,
+    request_body = event.computation_request
+    return if (posts.any? || request_body) && !record_content_access!("ai_request.content_viewed", organization_id: event.organization_id,
       metadata: { ai_audit_event_id: event.id, part: "request" })
 
-    render json: { data: posts }
+    render json: { data: posts, **(request_body ? { computation_request: request_body } : {}) }
   end
 end

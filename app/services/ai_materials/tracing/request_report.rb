@@ -91,7 +91,7 @@ module AiMaterials
         ids = @rows.filter_map { |row| row["gateway_request_id"] }.uniq
         @events = ids.empty? ? {} : AiAuditEvent.where(gateway_request_id: ids).order(:id)
           .select(:id, :audio_job_id, :analysis_id, :event, :operation, :created_at, :gateway_request_id,
-            "COALESCE(outline, CASE WHEN provider_calls IS NULL THEN details END, '{}'::jsonb) AS facts").group_by(&:gateway_request_id)
+            "COALESCE(outline, CASE WHEN provider_calls IS NULL THEN details - 'request' END, '{}'::jsonb) AS facts").group_by(&:gateway_request_id)
       end
 
       def load_jobs

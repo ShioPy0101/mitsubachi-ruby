@@ -74,7 +74,7 @@ module AiMaterials
         @report.events_for(@row).map do |event|
           { id: event.id, event: event.event, operation: event.operation, audio_job_id: event.audio_job_id, created_at: event.created_at.utc.iso8601(3),
             details: event["facts"].slice("stage", "reason", "failure_code", "failure_class", "provider_status", "gateway_status", "batch_id", "retry_count",
-              "retry_after_seconds", "retry_delay_seconds", "retry_attempt", "saved_count", "input_tokens", "output_tokens") }
+              "retry_after_seconds", "retry_delay_seconds", "retry_attempt", "saved_count", "input_tokens", "output_tokens", "computation") }
         end
       end
     end
