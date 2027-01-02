@@ -26,6 +26,20 @@ class EmailAuthenticationMailerTest < ActionMailer::TestCase
     end
   end
 
+  test "ログインのメールは、申し込んだブラウザ向けの確認コードがあるときだけ載せる" do
+    token = "login-code-token"
+    authentication = EmailAuthentication.create!(email: users(:one).email, token: Digest::SHA256.hexdigest(token),
+      expires_at: 15.minutes.from_now, purpose: "login", delivery_token: token)
+    bodies = lambda do
+      mail = EmailAuthenticationMailer.with(email: authentication.email, organizations: [], authentication: authentication).login_link
+      [ mail.text_part.decoded, mail.html_part.decoded ]
+    end
+    bodies.call.each { |body| assert_not_includes body, "確認コード" }
+
+    authentication.update!(code_digest: EmailAuthentication.code_digest(authentication.login_code.to_s, "binding"))
+    bodies.call.each { |body| assert_includes body, authentication.login_code.scan(/.{4}/).join(" ") }
+  end
+
   test "registration link mail clearly describes account registration" do
     travel_to Time.zone.local(2026, 7, 19, 22, 30, 0) do
       organization = organizations(:one)

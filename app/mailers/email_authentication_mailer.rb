@@ -14,6 +14,7 @@ class EmailAuthenticationMailer < ApplicationMailer
   def login_link
     @organizations = params.fetch(:organizations)
     assign_authentication_mail_values
+    @login_code = @authentication.login_code&.scan(/.{4}/)&.join(" ")
 
     mail(
       to: params[:email],
