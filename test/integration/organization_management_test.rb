@@ -261,6 +261,30 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     assert_equal visible.map(&:id).sort, response.parsed_body.fetch("data").pluck("id").sort
   end
 
+  test "タグの改名・削除・付与の履歴を、対象組織の分だけタグ名とともに返す" do
+    renamed = @organization.tags.create!(name: "車内放送")
+    deleted = @organization.tags.create!(name: "使わないタグ", deleted_at: Time.current)
+    foreign = @other.tags.create!(name: "他組織のタグ")
+    logs = {
+      create_operation(@organization, "tag.updated", renamed) => "車内放送",
+      create_operation(@organization, "tag.deleted", deleted) => "使わないタグ",
+      # 複数のファイルをまとめて扱う操作なので、単一の対象を持たない。
+      create_operation(@organization, "drive_item.tags_updated", nil) => nil
+    }
+    create_operation(@other, "tag.updated", foreign)
+    # 対象の ID が他組織のタグを指していても、名前を返さない。
+    logs[create_operation(@organization, "tag.updated", foreign)] = nil
+
+    sign_in_with_magic_link(@user)
+    get "#{@path}/operation_logs"
+
+    assert_response :ok
+    rows = response.parsed_body.fetch("data")
+    assert_equal logs.to_h { |log, name| [ log.id, [ log.operation_type, name ] ] },
+      rows.to_h { |row| [ row.fetch("id"), row.values_at("operation_type", "target_name") ] }
+    assert_not_includes response.body, "他組織のタグ"
+  end
+
   test "昇格の記録が無いシステム管理者を API で降格しても旧ログを公開しない" do
     actor = create_system_admin("unrecorded-admin")
     legacy = create_legacy_operation(actor)
