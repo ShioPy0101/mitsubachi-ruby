@@ -2799,6 +2799,116 @@ paths:
         "200": { description: Saved upload policy. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { description: Invalid upload policy. }
+  /api/v1/system_admin/organizations/{organization_id}/offline_policy:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: readSystemOrganizationOfflinePolicy
+      responses:
+        "200": { description: Whether members' devices may keep transcripts for offline reading. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateSystemOrganizationOfflinePolicy
+      description: Recorded in the operation log. Once forbidden, devices delete what they saved the next time they connect.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [offline_transcripts_allowed]
+              properties:
+                offline_transcripts_allowed: { type: boolean }
+      responses:
+        "200": { description: Saved offline policy. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { description: Invalid offline policy. }
+  /api/v1/organizations/{organization_id}/offline_transcripts:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: listOfflineTranscripts
+      summary: Check which saved transcripts the caller can still read, and whether they changed.
+      description: >-
+        Files that the caller can no longer read, or that have no transcript, are left out. A device deletes them. The version
+        changes when the name, the text or the summary changes. It may also change when none of them did.
+      parameters:
+        - name: ids[]
+          in: query
+          required: true
+          description: File ids, at most 200.
+          schema: { type: array, maxItems: 200, items: { type: integer } }
+      responses:
+        "200":
+          description: Readable files.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [drive_item_id, version]
+                      properties:
+                        drive_item_id: { type: integer }
+                        version: { type: string }
+        "400": { description: More than 200 ids. }
+        "403": { description: "The organization forbids saving, its AI is turned off, or the caller is not an active member." }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/organizations/{organization_id}/offline_transcripts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - name: id
+        in: path
+        required: true
+        description: File id.
+        schema: { type: integer }
+    get:
+      operationId: readOfflineTranscript
+      summary: Read the parts of a file's latest transcript that a device keeps for offline reading.
+      description: >-
+        materials lists the intervals of a recording with their titles and summaries; text is set only where the result has no
+        sentences. Times are in milliseconds from the start of the file.
+      responses:
+        "200":
+          description: Transcript.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [drive_item_id, version, name, summary, materials, sentences]
+                    properties:
+                      drive_item_id: { type: integer }
+                      version: { type: string }
+                      name: { type: string }
+                      summary: { type: [string, "null"] }
+                      materials:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            start_ms: { type: integer }
+                            end_ms: { type: integer }
+                            title: { type: [string, "null"] }
+                            summary: { type: [string, "null"] }
+                            text: { type: [string, "null"] }
+                      sentences:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            start_ms: { type: integer }
+                            end_ms: { type: integer }
+                            text: { type: string }
+        "403": { description: Same as the list operation. }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/organizations/{organization_id}/audio_preferences:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -2815,7 +2925,8 @@ paths:
             audio_organizing carries the processing settings (content_placement: folder_mode existing is available) and limits carries max_source_bytes, max_sources,
             max_source_duration_ms and max_segments for input checks and guidance; otherwise both are null.
             naming_examples are the names, or forms of names, that the organization wants for its materials (null while can_operate is false),
-            and can_manage says whether the caller can change them. The APIs still decide.
+            and can_manage says whether the caller can change them. The APIs still decide. offline_transcripts says whether the
+            caller's devices may keep this organization's transcripts.
         "404": { $ref: "#/components/responses/NotFound" }
     patch:
       operationId: updateOrganizationAudioPreferences
