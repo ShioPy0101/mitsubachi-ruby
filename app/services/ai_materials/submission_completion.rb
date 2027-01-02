@@ -13,8 +13,9 @@ module AiMaterials
     # @param submissions [ActiveRecord::Relation<AiAudioSubmission>]
     # @return [ActiveRecord::Relation<AiAudioSubmission>] 音声のジョブがあり、そのすべてが終わったもの
     def settled(submissions)
-      jobs = "SELECT 1 FROM ai_audio_jobs WHERE ai_audio_jobs.ai_audio_submission_id = ai_audio_submissions.id"
-      submissions.where("EXISTS (#{jobs}) AND NOT EXISTS (#{jobs} AND NOT (#{job_settled_sql}))")
+      jobs = AiAudioJob.where("ai_audio_jobs.ai_audio_submission_id = ai_audio_submissions.id")
+      unsettled = jobs.where.not(Arel.sql(job_settled_sql))
+      submissions.where(jobs.arel.exists).where.not(unsettled.arel.exists)
     end
 
     # どの列も NULL のまま比較すると「分からない」になり、終わっていないものを見落とす。必ず真偽に直してから使う。
