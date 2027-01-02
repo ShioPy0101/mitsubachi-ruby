@@ -159,7 +159,7 @@ class Api::V1::Public::SharesController < ApplicationController
     ).call
     return render_public_not_found unless result.success?
 
-    DriveItemAccessLogs::BulkRecorder.new(
+    audit_result = DriveItemAccessLogs::BulkRecorder.new(
       organization: @external_share.organization,
       drive_items: result.drive_items,
       action: :bulk_download,
@@ -167,6 +167,12 @@ class Api::V1::Public::SharesController < ApplicationController
       external_share: @external_share,
       metadata: { client_type: "external_share", target_count: result.drive_items.size }
     ).call
+    unless audit_result.success?
+      result.cleanup!
+      # 外部の利用者には内部の失敗理由を見せず、単一ファイルの配信と同じ応答にそろえる。
+      return render_public_not_found
+    end
+
     send_zip_file(result)
   rescue StandardError => error
     result&.cleanup!

@@ -431,6 +431,24 @@ class ExternalSharesApiTest < ActionDispatch::IntegrationTest
     assert_nil response.headers["X-Accel-Redirect"]
   end
 
+  test "一括ダウンロードは監査記録を残せたときだけ配信する" do
+    raw_token, share, = create_folder_share!
+    share.update!(allow_bulk_download: true)
+
+    with_failing_bulk_access_log do
+      post "/api/v1/public/shares/#{raw_token}/bulk_download"
+    end
+    assert_response :not_found
+    assert_equal "application/json", response.media_type
+    assert_equal "not_found", response.parsed_body.dig("error", "code")
+
+    assert_difference "DriveItemAccessLog.where(action: 'bulk_download', external_share: share).count", 2 do
+      post "/api/v1/public/shares/#{raw_token}/bulk_download"
+    end
+    assert_response :ok
+    assert_equal "application/zip", response.media_type
+  end
+
   private
 
   def create_share!(password_protected: false, allow_download: true, return_share: false)

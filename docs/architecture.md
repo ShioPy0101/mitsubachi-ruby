@@ -199,7 +199,7 @@
 - ZIP エントリ名は改行、NUL、パス区切り、`..` を避ける形に正規化する
 - 同一 file は ZIP 内に重複して含めない
 - 生成した一時 ZIP はレスポンス body の close 時、またはエラー時に削除する
-- 成功時は ZIP に含めた file ごとに `bulk_download` の操作履歴を記録する
+- 配信前に ZIP に含めた file ごとの `bulk_download` をファイルアクセス履歴へ記録する。記録できなければ ZIP を削除し、配信しない（ログイン利用者には 503、外部共有では 404）
 
 ## Mailers
 - `ApplicationMailer` - 共通メーラーベース
