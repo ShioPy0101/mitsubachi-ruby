@@ -55,9 +55,20 @@ class DriveItemAccessLogs::RecorderTest < ActiveSupport::TestCase
     [ [ @user, true ], [ nil, false ] ].each do |user, expected|
       assert DriveItemAccessLogs::BulkRecorder.new(
         organization: @organization, drive_items: [ @drive_item ], action: :bulk_download, request: @request, user: user
-      ).call
+      ).call.success?
       assert_equal expected, DriveItemAccessLog.order(:id).last.actor_system_admin
     end
+  end
+
+  test "一括記録の保存に失敗したら失敗を返す" do
+    result = with_failing_bulk_access_log do
+      DriveItemAccessLogs::BulkRecorder.new(
+        organization: @organization, drive_items: [ @drive_item ], action: :bulk_download, request: @request, user: @user
+      ).call
+    end
+
+    assert_not result.success?
+    assert_equal "ファイルアクセス履歴の保存に失敗しました", result.error_message
   end
 
   private
