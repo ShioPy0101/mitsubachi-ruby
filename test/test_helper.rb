@@ -25,6 +25,21 @@ module ActiveSupport
 
     # Add more helper methods to be used by all tests here...
 
+    def push_subscription_attributes(endpoint: "https://fcm.googleapis.com/fcm/send/device")
+      { endpoint: endpoint, p256dh: PushNotifications::Vapid.generate[:public_key], auth: PushNotifications::Vapid.encode("a" * 16) }
+    end
+
+    # 通知の鍵を、ブロックの間だけ設定する。テストはプロセスごとに並列なので、他のテストには影響しない。
+    def with_vapid
+      keys = PushNotifications::Vapid.generate
+      values = { "VAPID_PUBLIC_KEY" => keys[:public_key], "VAPID_PRIVATE_KEY" => keys[:private_key], "VAPID_SUBJECT" => "mailto:admin@example.com" }
+      saved = ENV.to_h.slice(*values.keys)
+      ENV.update(values)
+      yield keys
+    ensure
+      values.each_key { |name| ENV[name] = saved[name] }
+    end
+
     # 組織に専用の AI利用ポリシーを割り当てて変更する。options は旧来の processing_options と同じ形で、
     # 指定すると置き換える（省略したキーは既定値）。上限を渡すと利用量制限を有効にする。
     def configure_ai!(organization, options = nil, provider: nil, **limits)

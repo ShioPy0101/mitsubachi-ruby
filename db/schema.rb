@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_02_030000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -163,9 +163,11 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
     t.boolean "refund_on_failure", default: true, null: false
     t.jsonb "requested_settings"
     t.jsonb "policy_snapshot"
+    t.datetime "completion_notified_at"
     t.index [ "id", "organization_id" ], name: "idx_ai_audio_submission_tenant", unique: true
     t.index [ "organization_id", "processing_mode", "started_at" ], name: "idx_ai_audio_submission_daily_count"
     t.index [ "organization_membership_id", "submission_id" ], name: "idx_ai_audio_submission_request", unique: true
+    t.index [ "started_at" ], name: "idx_ai_audio_submission_unnotified", where: "(completion_notified_at IS NULL)"
     t.check_constraint "processing_mode::text <> 'batch'::text OR num_nonnulls(request_max_audio_ms, request_max_recordings, preparation_timeout_ms) = 3", name: "ai_audio_submissions_batch_settings"
     t.check_constraint "processing_mode::text = ANY (ARRAY['drive'::character varying, 'batch'::character varying]::text[])", name: "ai_audio_submissions_processing_mode"
   end
@@ -689,6 +691,31 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
     t.index [ "ai_usage_policy_id" ], name: "index_organizations_on_ai_usage_policy_id"
   end
 
+  create_table "push_deliveries", force: :cascade do |t|
+    t.bigint "ai_audio_submission_id", null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "next_attempt_at", null: false
+    t.bigint "push_subscription_id", null: false
+    t.string "state", default: "pending", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "ai_audio_submission_id", "push_subscription_id" ], name: "idx_push_delivery_once", unique: true
+    t.index [ "next_attempt_at" ], name: "idx_push_delivery_due", where: "((state)::text = 'pending'::text)"
+    t.index [ "push_subscription_id" ], name: "index_push_deliveries_on_push_subscription_id"
+    t.check_constraint "state::text = ANY (ARRAY['pending'::character varying, 'delivered'::character varying, 'failed'::character varying]::text[])", name: "push_deliveries_state"
+  end
+
+  create_table "push_subscriptions", force: :cascade do |t|
+    t.string "auth", null: false
+    t.datetime "created_at", null: false
+    t.text "endpoint", null: false
+    t.string "p256dh", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index [ "endpoint" ], name: "index_push_subscriptions_on_endpoint", unique: true
+    t.index [ "user_id" ], name: "index_push_subscriptions_on_user_id"
+  end
+
   create_table "system_events", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.string "error_class"
@@ -917,6 +944,9 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
   add_foreign_key "organization_signup_links", "ai_usage_policies", on_delete: :restrict
   add_foreign_key "organization_signup_links", "users", column: "created_by_user_id"
   add_foreign_key "organizations", "ai_usage_policies", on_delete: :restrict
+  add_foreign_key "push_deliveries", "ai_audio_submissions", on_delete: :cascade
+  add_foreign_key "push_deliveries", "push_subscriptions", on_delete: :cascade
+  add_foreign_key "push_subscriptions", "users"
   add_foreign_key "system_events", "organizations"
   add_foreign_key "system_events", "users", column: "related_user_id"
   add_foreign_key "tags", "organizations"
