@@ -54,6 +54,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
       if job.reload.state_failed? && jobs_for_membership.processed_by(job.processing_mode).preparing.count < max_sources_for(job.processing_mode)
         AiMaterials::SubmissionQuota.readmit!(job)
         job.update!(state: "queued", error_code: nil)
+        job.await_completion_notice!
         AiAuditEvent.create!(organization: current_organization, actor_user: current_user, audio_job_id: job.id,
           event: "queued", operation: "split", details: { retry: true })
       end
@@ -181,6 +182,7 @@ class Api::V1::AiAudioJobsController < ApplicationController
         changes[:processing_options] = job.processing_options.merge(options) if options
         changes.merge!(state: "queued", error_code: nil) if job.state_failed?
         job.update!(changes) if changes.any?
+        job.await_completion_notice!
         analyses = AiAudioAnalysis.where(ai_audio_segment_id: job.ai_audio_segments.select(:id))
         analyses.where(transcription_state: "queued").or(analyses.where(summary_state: "queued"))
           .update_all(updated_at: Time.current)

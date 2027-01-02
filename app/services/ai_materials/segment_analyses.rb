@@ -34,6 +34,7 @@ module AiMaterials
         SubmissionQuota.readmit!(segment.ai_audio_job)
         changes = operation == "transcription" ? { transcription_method: "cloud", correction_requested: correct_transcription } : {}
         enqueue_locked!(analysis, operation, changes)
+        segment.ai_audio_job.await_completion_notice!
         analysis
       end
     rescue UsageBudget::Limit => error
