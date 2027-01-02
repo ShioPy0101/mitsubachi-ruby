@@ -1478,6 +1478,60 @@ class DriveItemsControllerTest < ActionDispatch::IntegrationTest
     cleanup_created_file(created) if created
   end
 
+  test "一時保存に失敗したアップロードは同じupload idで再試行できる" do
+    sign_in @user
+    upload_id = SecureRandom.uuid
+    original_copy = DriveItems::StoredFileInspector.method(:copy_upload!)
+    DriveItems::StoredFileInspector.define_singleton_method(:copy_upload!) { |**| raise Errno::ENOSPC }
+    begin
+      assert_raises(Errno::ENOSPC) { post_upload(upload_id) }
+    ensure
+      DriveItems::StoredFileInspector.define_singleton_method(:copy_upload!, original_copy)
+    end
+    attempt = UploadAttempt.find_by!(organization: @organization, client_upload_id: upload_id)
+    assert_equal [ "failed", "staging_failed" ], attempt.values_at(:state, :error_code)
+
+    assert_retry_creates_once(upload_id)
+  end
+
+  test "検証中のファイル読み取りに失敗したら一時ファイルを消し、同じupload idで再試行できる" do
+    sign_in @user
+    upload_id = SecureRandom.uuid
+    original = AiMaterials::AudioSource.method(:mp3_required?)
+    configure_ai!(@organization)
+    @organization.ai_usage_policy.update!(force_mp3_uploads: true)
+    AiMaterials::AudioSource.define_singleton_method(:mp3_required?) { |*| raise Errno::EIO }
+    begin
+      assert_raises(Errno::EIO) { post_upload(upload_id) }
+    ensure
+      AiMaterials::AudioSource.define_singleton_method(:mp3_required?, original)
+    end
+    attempt = UploadAttempt.find_by!(organization: @organization, client_upload_id: upload_id)
+    assert_equal [ "failed", "validation_failed" ], attempt.values_at(:state, :error_code)
+    assert_not File.exist?(attempt.staging_path)
+
+    assert_retry_creates_once(upload_id)
+  end
+
+  test "処理中のupload idは拒否し、止まったまま時間が過ぎたものは再試行で作成する" do
+    sign_in @user
+    %w[staging validating].each do |state|
+      upload_id = SecureRandom.uuid
+      attempt = UploadAttempt.create!(organization: @organization, user: @user, client_upload_id: upload_id,
+        state: state, last_transition_at: 1.minute.ago)
+
+      assert_no_difference "DriveItem.count" do
+        post_upload(upload_id, name: state)
+      end
+      assert_response :conflict
+      assert_equal "upload_in_progress", response.parsed_body.dig("error", "code")
+      assert_equal state, attempt.reload.state
+
+      attempt.update!(last_transition_at: (UploadAttempt::STALLED_AFTER + 1.minute).ago)
+      assert_retry_creates_once(upload_id, name: state)
+    end
+  end
+
   test "旧allow_duplicate_contentを送っても内容重複を警告せず作成する" do
     sign_in @user
     existing = create_named_file(name: "既存", extension: "txt", body: "same-content", parent: @root)
@@ -1965,6 +2019,30 @@ class DriveItemsControllerTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def post_upload(upload_id, name: "interrupted")
+    sign_in @user
+    post api_v1_drive_items_url, params: {
+      name: name,
+      item_type: "file",
+      parent_id: @root.id,
+      file: uploaded_file("#{name}.txt", name)
+    }, headers: { "X-Upload-ID" => upload_id }
+  end
+
+  def assert_retry_creates_once(upload_id, name: "interrupted")
+    created = nil
+    assert_difference "DriveItem.count", 1 do
+      post_upload(upload_id, name: name)
+      assert_response :created
+      created = DriveItem.find(response.parsed_body.fetch("id"))
+      post_upload(upload_id, name: name)
+      assert_response :ok
+      assert_equal created.id, response.parsed_body.fetch("id")
+    end
+  ensure
+    cleanup_created_file(created) if created
+  end
 
   def uploaded_file(filename, content)
     tempfile = Tempfile.new([ File.basename(filename, ".*"), File.extname(filename) ])
