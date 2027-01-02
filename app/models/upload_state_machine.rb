@@ -329,6 +329,16 @@ module UploadStateMachine
       recovery_action: :cleanup_staging,
       resulting_state: :failed
     },
+    # 一時ファイルの場所は書き終えてから保存するので、書き込み中に止まると DB からは見つからない。
+    {
+      point: :during_staging_write_path_unknown,
+      observed_state: :staging,
+      filesystem: :no_staging_no_final,
+      db: :drive_item_absent,
+      event: :staging_failed,
+      recovery_action: :cleanup_staging,
+      resulting_state: :failed
+    },
     {
       point: :after_staging_complete,
       observed_state: :staged,
@@ -345,6 +355,16 @@ module UploadStateMachine
       db: :drive_item_absent,
       event: :validation_failed,
       recovery_action: :cleanup_and_restart,
+      resulting_state: :failed
+    },
+    # フォルダの作成中か、一時ファイルを片付けた後に止まった。
+    {
+      point: :during_duplicate_validation_without_staging,
+      observed_state: :validating,
+      filesystem: :no_staging_no_final,
+      db: :drive_item_absent,
+      event: :validation_failed,
+      recovery_action: :cleanup_staging,
       resulting_state: :failed
     },
     {

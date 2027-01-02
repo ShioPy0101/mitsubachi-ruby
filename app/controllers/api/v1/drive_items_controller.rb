@@ -181,7 +181,7 @@ class Api::V1::DriveItemsController < ApplicationController
         upload_attempt.lock!
         return if render_completed_upload_attempt(upload_attempt)
 
-        retry_upload_attempt!(upload_attempt) if upload_attempt.retryable?
+        retry_upload_attempt!(upload_attempt) if upload_attempt.retryable? || upload_attempt.stalled?
         return if render_processing_upload_attempt(upload_attempt)
         return unless transition_upload_attempt_or_processing(upload_attempt, :start_staging)
         stored_file = save_uploaded_file(uploaded_file, generated_storage_key)
@@ -290,7 +290,7 @@ class Api::V1::DriveItemsController < ApplicationController
       begin
         upload_attempt.lock!
         return if render_completed_upload_attempt(upload_attempt)
-        retry_upload_attempt!(upload_attempt) if upload_attempt.retryable?
+        retry_upload_attempt!(upload_attempt) if upload_attempt.retryable? || upload_attempt.stalled?
         return if render_processing_upload_attempt(upload_attempt)
         return unless transition_upload_attempt_or_processing(upload_attempt, :start_staging)
         upload_attempt.transition!(:staging_succeeded)
@@ -326,6 +326,11 @@ class Api::V1::DriveItemsController < ApplicationController
         render_validation_failed(error.record)
       end
     end
+  rescue SystemCallError, IOError
+    # ディスクの空き不足など。確定と公開の失敗は上で処理済みなので、ここに届くのは一時保存と検証の失敗だけ。
+    stored_file&.cleanup_temporary!
+    fail_interrupted_upload!(upload_attempt)
+    raise
   end
 
   def show
@@ -918,9 +923,21 @@ class Api::V1::DriveItemsController < ApplicationController
   def retry_upload_attempt!(upload_attempt)
     if %i[committed publishing].include?(upload_attempt.state_name)
       UploadAttempts::RecoveryService.new(upload_attempt:).call
-    elsif UploadAttempt.allowed_transition?(upload_attempt.state_name, :restart_upload)
-      upload_attempt.transition!(:restart_upload)
+    else
+      # 同時に届いた再試行の一方が再開した直後に、もう一方が失敗扱いへ戻さないよう、判定から再開までを1つの lock で行う。
+      upload_attempt.with_lock do
+        UploadAttempts::RecoveryService.new(upload_attempt:).call if upload_attempt.stalled?
+        if UploadAttempt.allowed_transition?(upload_attempt.state_name, :restart_upload)
+          upload_attempt.transition!(:restart_upload)
+        end
+      end
     end
+  end
+
+  # 応答を返した後も「処理中」のまま残ると、同じ upload ID の再試行が拒否され続ける。
+  def fail_interrupted_upload!(upload_attempt)
+    event = UploadAttempt::INTERRUPTIBLE_STATES[upload_attempt&.state_name]
+    transition_if_allowed(upload_attempt, event) if event
   end
 
   def transition_if_allowed(upload_attempt, event, reason: nil)
