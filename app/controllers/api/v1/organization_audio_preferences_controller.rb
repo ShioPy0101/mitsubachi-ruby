@@ -20,7 +20,9 @@ class Api::V1::OrganizationAudioPreferencesController < ApplicationController
       # 入力の確認と案内のための値。最終的な判定は各 API が行う。
       limits: enabled ? AiMaterials::Limits.for_client : nil,
       naming_examples: enabled ? current_organization.naming_examples : nil,
-      can_manage: enabled && preferences_manager?
+      can_manage: enabled && preferences_manager?,
+      # 文字起こしを端末に保存してよいか。
+      offline_transcripts: policy.stores_offline?
     } }
   end
 

@@ -53,7 +53,7 @@ class AiTenantAccessTest < ActionDispatch::IntegrationTest
     get "#{@base}/audio_preferences"
     assert_equal({ "enabled" => true, "can_operate" => false, "operation_blockers" => [ "not_member" ], "audio_only_uploads" => false, "audio_organizing" => nil,
       "processing_modes" => { "drive" => false, "batch" => false }, "batch_max_sources" => nil, "limits" => nil,
-      "naming_examples" => nil, "can_manage" => false },
+      "naming_examples" => nil, "can_manage" => false, "offline_transcripts" => false },
       response.parsed_body.fetch("data"))
 
     join(@admin)

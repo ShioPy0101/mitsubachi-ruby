@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_02_040000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -686,6 +686,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
     t.datetime "updated_at", null: false
     t.bigint "ai_usage_policy_id", null: false
     t.string "naming_examples", default: [], null: false, array: true
+    t.boolean "offline_transcripts_allowed", default: false, null: false
     t.index [ "ai_usage_policy_id" ], name: "index_organizations_on_ai_usage_policy_id"
   end
 

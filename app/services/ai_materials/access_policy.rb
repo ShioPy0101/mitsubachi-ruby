@@ -27,6 +27,12 @@ module AiMaterials
       viewable?
     end
 
+    # 文字起こしを端末に残して、オフラインで読めるか。組織が許可し、有効な所属があるときに限る。システム管理者の
+    # 閲覧の例外は広げない。所属を外しても、端末から消すきっかけが無くなるため。
+    def stores_offline?
+      enabled? && @organization.offline_transcripts_allowed?
+    end
+
     # 閲覧できても操作できない理由。画面が、所属が無いことと AI の利用を止めたことを区別して案内するために使う。
     #
     # @return [Array<String>] ai_disabled（AI の利用を止めた組織）、not_member（有効な所属が無い）。両方のこともある

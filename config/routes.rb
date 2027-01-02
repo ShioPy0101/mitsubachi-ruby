@@ -70,6 +70,7 @@ Rails.application.routes.draw do
         resource :upload_policy, only: :show, controller: :organization_upload_policies
         resource :audio_preferences, only: :show, controller: :organization_audio_preferences
         patch "audio_preferences", to: "organization_audio_preferences#update"
+        resources :offline_transcripts, only: %i[index show]
         resources :ai_audio_uploads, only: :create
         resources :ai_audio_submissions, only: %i[index show create] do
           get :materials, on: :member
@@ -170,6 +171,8 @@ Rails.application.routes.draw do
         resources :ai_audit_events, only: %i[index show], controller: "/api/v1/admin/ai_audit_events"
         get "organizations/:organization_id/upload_policy", to: "organization_upload_policies#show"
         patch "organizations/:organization_id/upload_policy", to: "organization_upload_policies#update"
+        get "organizations/:organization_id/offline_policy", to: "organization_offline_policies#show"
+        patch "organizations/:organization_id/offline_policy", to: "organization_offline_policies#update"
         get "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#show"
         patch "organizations/:organization_id/ai_audio_settings", to: "ai_audio_organization_settings#update"
         patch "ai_usage_policies/assignments", to: "ai_usage_policies#assign"
