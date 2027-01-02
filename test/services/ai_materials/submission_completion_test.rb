@@ -13,7 +13,7 @@ module AiMaterials
           created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
           next_attempt_at timestamptz, retry_count integer NOT NULL DEFAULT 0, stage_progress jsonb);
       SQL
-      @submission = AiAudioSubmission.create!(organization: @organization, organization_membership: @membership, submission_id: SecureRandom.uuid, started_at: Time.current)
+      @submission = AiAudioSubmission.create!(organization: @organization, organization_membership: @membership, submission_id: SecureRandom.uuid, processing_mode: "drive", started_at: Time.current)
     end
 
     test "ジョブがまだ無い処理と、1つでも動いているジョブがある処理は、終わっていない" do

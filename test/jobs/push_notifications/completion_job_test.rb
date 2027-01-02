@@ -130,8 +130,8 @@ module PushNotifications
       PushSubscription.register(user, **push_subscription_attributes(endpoint: "https://fcm.googleapis.com/fcm/send/#{device}"))
     end
 
-    def create_submission!(**attributes)
-      AiAudioSubmission.create!(organization: @organization, organization_membership: @membership, submission_id: SecureRandom.uuid, started_at: Time.current, **attributes)
+    def create_submission!(processing_mode: "drive", **attributes)
+      AiAudioSubmission.create!(organization: @organization, organization_membership: @membership, submission_id: SecureRandom.uuid, processing_mode: processing_mode, started_at: Time.current, **attributes)
     end
 
     def create_job!(submission)
