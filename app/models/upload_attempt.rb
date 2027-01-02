@@ -1,6 +1,15 @@
 class UploadAttempt < ApplicationRecord
   class InvalidTransition < StandardError; end
 
+  # 処理中のまま応答せずに止まる可能性がある状態と、そこで失敗したときの event。
+  # committing は transaction の中だけの状態で、途中で止まると ready に戻るため含めない。
+  INTERRUPTIBLE_STATES = { staging: :staging_failed, validating: :validation_failed }.freeze
+
+  # この時間を過ぎても進まなければ、処理していたプロセスは終了したとみなす。
+  # 対象はサーバー内のコピーと検証だけで、利用者の回線の速さには左右されない。短くしすぎると、
+  # 大きなファイルを処理中のリクエストを、再試行が失敗扱いにしてしまう。
+  STALLED_AFTER = 15.minutes
+
   belongs_to :organization
   belongs_to :user
   belongs_to :drive_item, optional: true
@@ -54,6 +63,10 @@ class UploadAttempt < ApplicationRecord
 
   def retryable?
     UploadStateMachine.events_for(state_name).keys.grep(/\Aretry_|restart_upload\z/).any?
+  end
+
+  def stalled?
+    INTERRUPTIBLE_STATES.key?(state_name) && (last_transition_at || updated_at) < STALLED_AFTER.ago
   end
 
   def storage_path

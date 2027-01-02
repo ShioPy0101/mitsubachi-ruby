@@ -207,6 +207,32 @@ class UploadAttemptTest < ActiveSupport::TestCase
     FileUtils.rm_f(final_path) if final_path
   end
 
+  test "進まなくなった一時保存と検証だけを、時間が過ぎてから中断とみなす" do
+    %i[staging validating].each do |state|
+      attempt = build_attempt(state)
+      attempt.update!(last_transition_at: (UploadAttempt::STALLED_AFTER - 1.minute).ago)
+      assert_not attempt.stalled?, state
+      attempt.update!(last_transition_at: (UploadAttempt::STALLED_AFTER + 1.minute).ago)
+      assert attempt.stalled?, state
+    end
+    %i[received staged ready committed publishing completed failed].each do |state|
+      attempt = build_attempt(state)
+      attempt.update!(last_transition_at: 1.day.ago)
+      assert_not attempt.stalled?, state
+    end
+  end
+
+  test "recovery は一時ファイルの場所が分からない中断も失敗として再開できるようにする" do
+    { staging: "staging_failed", validating: "validation_failed" }.each do |state, error_code|
+      attempt = build_attempt(state)
+
+      UploadAttempts::RecoveryService.new(upload_attempt: attempt).call
+
+      assert_equal [ "failed", error_code ], attempt.reload.values_at(:state, :error_code)
+      assert attempt.retryable?
+    end
+  end
+
   test "upload workflow state is only mutated by UploadAttempt transition implementation" do
     offenders = Dir[Rails.root.join("app/**/*.rb")]
       .reject { |path| path.end_with?("app/models/upload_attempt.rb") }
