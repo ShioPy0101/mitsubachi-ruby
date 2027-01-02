@@ -69,7 +69,7 @@ paths:
       summary: 対象組織の公開可能な操作履歴を取得する
       responses:
         '200':
-          description: アカウント・認証関連イベントや内部メタデータを除いた操作履歴。システム管理者によるフォルダのダウンロードは、閲覧者がシステム管理者の場合だけ含む
+          description: アカウント・認証関連イベントや内部メタデータを除いた操作履歴（タグの改名・削除・付与と解除を含む）。システム管理者によるフォルダのダウンロードは、閲覧者がシステム管理者の場合だけ含む
   /api/v1/organization_management/organizations/{organization_id}/drive_item_access_logs:
     parameters:
       - $ref: '#/components/parameters/OrganizationId'

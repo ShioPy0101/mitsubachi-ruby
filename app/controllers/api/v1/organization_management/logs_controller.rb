@@ -5,6 +5,7 @@ class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationMan
     drive_item.created drive_item.updated drive_item.moved drive_item.deleted drive_item.restored
     drive_item.purged drive_item.bulk_moved drive_item.bulk_deleted drive_item.bulk_restored
     drive_item.bulk_purged drive_item.replaced_from_trash drive_item.download_folder
+    drive_item.tags_updated tag.updated tag.deleted
     external_share.created external_share.updated external_share.revoked external_share.opened
     external_share.folder_opened
   ].freeze
@@ -14,11 +15,14 @@ class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationMan
                                  .visible_to(current_user)
     rows, meta = log_page(scope)
     names = member_names(rows.map(&:actor_user_id))
-    filenames = file_names(rows.filter_map { |log| log.target_id if log.target_type == "DriveItem" })
+    names_by_target = {
+      "DriveItem" => file_names(target_ids(rows, "DriveItem")),
+      "Tag" => tag_names(target_ids(rows, "Tag"))
+    }
     render json: { data: rows.map { |log|
       log.slice(:id, :operation_type, :result, :occurred_at, :actor_kind).merge(
         actor_name: names[log.actor_user_id],
-        target_name: log.target_type == "DriveItem" ? filenames[log.target_id] : nil
+        target_name: names_by_target.dig(log.target_type, log.target_id)
       )
     }, meta: meta }
   end
@@ -44,6 +48,10 @@ class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationMan
     [ records.to_a, meta ]
   end
 
+  def target_ids(rows, type)
+    rows.filter_map { |log| log.target_id if log.target_type == type }
+  end
+
   # ログのメタデータを経由せず、対象組織の現在の公開情報のみを表示する。
   def member_names(ids)
     @managed_organization.organization_memberships.where(status: %i[active suspended], user_id: ids.compact)
@@ -52,5 +60,10 @@ class Api::V1::OrganizationManagement::LogsController < Api::V1::OrganizationMan
 
   def file_names(ids)
     @managed_organization.drive_items.where(id: ids.compact).select(:id, :name, :extension).to_h { |item| [ item.id, item.filename ] }
+  end
+
+  # 何を削除したか分かるよう、削除済みのタグ（行は残る）も含める。改名の履歴には現在の名前が出る。
+  def tag_names(ids)
+    @managed_organization.tags.where(id: ids).pluck(:id, :name).to_h
   end
 end
