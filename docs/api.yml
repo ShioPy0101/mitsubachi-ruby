@@ -78,7 +78,7 @@ paths:
       summary: 対象組織のファイルアクセス履歴を取得する
       responses:
         '200':
-          description: IP アドレス、リクエスト情報、内部メタデータを除いたアクセス履歴。アクセス時点でシステム管理者だった利用者の履歴は、閲覧者がシステム管理者の場合だけ一覧と件数に含む
+          description: IP アドレス、リクエスト情報、内部メタデータを除いたアクセス履歴。アクセス時点でシステム管理者だった利用者の履歴は、閲覧者がシステム管理者であり実行者が現在対象組織に所属（active または suspended）する場合だけ一覧と件数に含む
 
   /api/v1/system_admin/organizations/{organization_id}/memberships:
     parameters:

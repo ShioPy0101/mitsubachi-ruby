@@ -20,6 +20,13 @@ class DriveItemAccessLog < ApplicationRecord
     viewer&.system_admin? ? all : where(actor_system_admin: [ false, nil ])
   }
 
+  # 組織管理では、システム管理者が閲覧する場合でも対象組織に所属しない実行者の履歴は表示しない。
+  # 所属は表示名の公開範囲と同じく現在の active / suspended で判定し、当時の権限が不明な履歴は維持する。
+  scope :visible_in_organization_management, lambda { |organization|
+    member_ids = organization.organization_memberships.where(status: %i[active suspended]).select(:user_id)
+    where(actor_system_admin: [ false, nil ]).or(where(user_id: member_ids))
+  }
+
   validates :action, inclusion: { in: ACTIONS }
   validates :actor_kind, inclusion: { in: ACTOR_KINDS }
   validates :occurred_at, :ip_address, :request_id, presence: true

@@ -73,7 +73,7 @@ class AudioExportAccessTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
-  test "システム管理者のダウンロードの履歴はシステム管理者だけに見せ、一般メンバーの履歴は組織管理者にも見せる" do
+  test "未所属システム管理者のダウンロード履歴はシステム管理画面だけに見せる" do
     sign_in_system_admin
     download!
     admin_log = access_logs.sole
@@ -93,7 +93,16 @@ class AudioExportAccessTest < ActionDispatch::IntegrationTest
     reset!
     sign_in_with_magic_link(@admin)
     get path
+    assert_response :ok
+    ids = response.parsed_body.fetch("data").pluck("id")
+    assert_includes ids, member_log.id
+    assert_not_includes ids, admin_log.id
+
+    @admin.organization_memberships.create!(organization: @organization, role: :member, status: :active)
+    get path
+    assert_response :ok
     assert_empty [ admin_log.id, member_log.id ] - response.parsed_body.fetch("data").pluck("id")
+
     get "/api/v1/admin/drive_item_access_logs", params: { action: "download_audio_segments" }
     assert_equal [ admin_log.id, member_log.id ].sort, response.parsed_body.fetch("data").pluck("id").sort
   end

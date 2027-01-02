@@ -131,10 +131,14 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     assert_equal item.filename, row["filename"]
   end
 
-  test "システム管理者によるファイルアクセスは、件数とページを含めてシステム管理者だけに見せる" do
+  test "システム管理者のファイルアクセスは組織への所属と閲覧権限に応じて公開する" do
     item = drive_items(:child_file)
     actor = create_system_admin("actor")
+    actor.organization_memberships.create!(organization: @other, role: :member, status: :active)
     hidden = DriveItemAccessLog::ACTIONS.map { |action| create_access(@organization, item, actor, action: action, actor_system_admin: true) }
+    affiliated_actor = create_system_admin("affiliated-actor")
+    affiliation = affiliated_actor.organization_memberships.create!(organization: @organization, role: :member, status: :active)
+    affiliated = create_access(@organization, item, affiliated_actor, actor_system_admin: true)
     # 当時の権限が不明な履歴は、現在の role が system_admin でも推測で隠さない。
     unknown = create_access(@organization, item, actor)
     member_access = create_access(@organization, item, @user, actor_system_admin: false)
@@ -163,11 +167,26 @@ class OrganizationManagementTest < ActionDispatch::IntegrationTest
     # 閲覧者の権限は、同じセッションのまま取得時点の値で判定する。
     @user.update!(role: :system_admin)
     get "#{@path}/drive_item_access_logs"
-    all_ids = visible + hidden.map(&:id)
-    assert_equal all_ids.sort, response.parsed_body.fetch("data").pluck("id").sort
-    assert_equal all_ids.size, response.parsed_body.dig("meta", "total_count")
+    organization_ids = visible + [ affiliated.id ]
+    assert_equal organization_ids.sort, response.parsed_body.fetch("data").pluck("id").sort
+    assert_equal organization_ids.size, response.parsed_body.dig("meta", "total_count")
+
+    # 所属の有無は現在の状態で判定する。停止中の所属は残るが、招待中・退会・除名は所属外とする。
+    %i[suspended invited left removed].each do |status|
+      affiliation.update!(status: status)
+      expected_ids = status == :suspended ? organization_ids : visible
+      get "#{@path}/drive_item_access_logs", params: { per_page: 3 }
+      assert_response :ok
+      assert_equal expected_ids.size, response.parsed_body.dig("meta", "total_count")
+      assert_equal 2, response.parsed_body.dig("meta", "total_pages")
+      ids = response.parsed_body.fetch("data").pluck("id")
+      get "#{@path}/drive_item_access_logs", params: { per_page: 3, page: 2 }
+      assert_response :ok
+      assert_equal expected_ids.sort, (ids + response.parsed_body.fetch("data").pluck("id")).sort
+    end
+
     get api_v1_admin_drive_item_access_logs_url, params: { per_page: 100 }
-    assert_empty (all_ids + [ other_tenant.id ]) - response.parsed_body.fetch("data").pluck("id")
+    assert_empty (organization_ids + hidden.map(&:id) + [ other_tenant.id ]) - response.parsed_body.fetch("data").pluck("id")
 
     @user.update!(role: :member)
     get "#{@path}/drive_item_access_logs"
