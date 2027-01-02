@@ -786,6 +786,38 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/login/code:
+    post:
+      operationId: postApiV1AuthLoginCode
+      tags: [Session]
+      summary: Verify the emailed login code in the browser session that requested it.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  description: Eight digits. Spaces and hyphens are ignored.
+      responses:
+        "200":
+          description: Session created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, user]
+                properties:
+                  message:
+                    type: string
+                  user:
+                    $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
   /api/v1/organization_invitations/{token}:
     get:
       operationId: getApiV1OrganizationInvitation

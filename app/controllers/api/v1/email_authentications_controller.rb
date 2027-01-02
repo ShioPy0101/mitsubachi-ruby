@@ -16,7 +16,7 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   LOGIN_REQUEST_MESSAGE = "登録済みの場合は認証リンクを送信しました".freeze
 
   before_action :rate_limit_auth_request!, only: %i[create login]
-  before_action :rate_limit_verify_request!, only: %i[verify verify_registration verify_login check_invite]
+  before_action :rate_limit_verify_request!, only: %i[verify verify_registration verify_login verify_login_code check_invite]
 
   def check_invite
     response.headers["Cache-Control"] = "private, no-store"
@@ -50,7 +50,10 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
   end
 
   def login
-    result = auth_magic_links.request_login(email: params[:email])
+    # 宛先が登録済みかに関わらずセッションに残す。登録済みのときだけ Set-Cookie が変わると、有無を推測できる。
+    binding = SecureRandom.urlsafe_base64(32)
+    session[:login_request] = { "email" => normalize_email(params[:email]), "binding" => binding }
+    result = auth_magic_links.request_login(email: params[:email], code_binding: binding)
     deliver_magic_link(result)
     record_operation!(
       operation_type: "auth.login_link_requested",
@@ -81,6 +84,16 @@ class Api::V1::EmailAuthenticationsController < ApplicationController
 
   def verify_login
     verify_for_purpose!("login")
+  end
+
+  def verify_login_code
+    login_request = session[:login_request] || {}
+    render_verified_user(auth_magic_links.verify_login_code(
+      email: login_request["email"], code: params[:code], binding: login_request["binding"]
+    ))
+  rescue Auth::MagicLinks::Failure => error
+    record_auth_failure!("auth.login_verification_failed", email: login_request["email"], error: error)
+    render_error(error)
   end
 
   private
