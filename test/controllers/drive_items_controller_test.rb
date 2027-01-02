@@ -1932,6 +1932,29 @@ class DriveItemsControllerTest < ActionDispatch::IntegrationTest
     Zip::OutputStream.define_singleton_method(:open, original_open)
   end
 
+  test "一括ダウンロードの監査記録に失敗したら配信せず一時ZIPを削除する" do
+    sign_in @user
+    file = create_file_item(name: "audit_failure.txt", body: "audit failure")
+    captured_zip_path = nil
+    original_open = Zip::OutputStream.method(:open)
+    Zip::OutputStream.define_singleton_method(:open) do |zip_path, *args, **options, &block|
+      captured_zip_path = zip_path
+      original_open.call(zip_path, *args, **options, &block)
+    end
+
+    with_failing_bulk_access_log do
+      post bulk_download_api_v1_drive_items_url, params: { drive_item_ids: [ file.id ] }
+    end
+
+    assert_response :service_unavailable
+    assert_equal "application/json", response.media_type
+    assert_equal "ファイルアクセス履歴の保存に失敗しました", response.parsed_body.dig("error", "message")
+    assert captured_zip_path
+    assert_not File.exist?(captured_zip_path)
+  ensure
+    Zip::OutputStream.define_singleton_method(:open, original_open) if original_open
+  end
+
   test "ZIP送信処理で例外が発生した場合に安全な一時ZIPだけが削除される" do
     sign_in @user
     file = create_file_item(name: "send_failure.txt", body: "send failure")

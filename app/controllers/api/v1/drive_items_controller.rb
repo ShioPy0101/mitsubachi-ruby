@@ -637,7 +637,13 @@ class Api::V1::DriveItemsController < ApplicationController
       return
     end
 
-    record_bulk_download_access!(result.drive_items)
+    audit_result = record_bulk_download_access(result.drive_items)
+    unless audit_result.success?
+      result.cleanup!
+      render_api_error(:service_unavailable, audit_result.error_message, status: :service_unavailable)
+      return
+    end
+
     send_zip_file(result)
   rescue StandardError => error
     result&.cleanup!
@@ -1629,7 +1635,7 @@ class Api::V1::DriveItemsController < ApplicationController
     render_api_error(:not_found, "指定されたファイルが見つかりません", status: :not_found)
   end
 
-  def record_bulk_download_access!(drive_items)
+  def record_bulk_download_access(drive_items)
     DriveItemAccessLogs::BulkRecorder.new(
       organization: current_organization,
       drive_items: drive_items,
