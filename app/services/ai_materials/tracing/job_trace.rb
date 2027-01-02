@@ -27,7 +27,7 @@ module AiMaterials
       def events
         @events ||= AiAuditEvent.where(audio_job_id: @job.id).order(:id)
           .select(:id, :event, :operation, :analysis_id, :created_at, :gateway_request_id, :provider_calls,
-            "COALESCE(outline, CASE WHEN provider_calls IS NULL THEN details END, '{}'::jsonb) AS facts").to_a
+            "COALESCE(outline, CASE WHEN provider_calls IS NULL THEN details - 'request' END, '{}'::jsonb) AS facts").to_a
       end
 
       private
@@ -113,7 +113,7 @@ module AiMaterials
       # 経過に出す項目。値の一覧や設定の写しなど、ほかの欄に出すものは省く。
       FACTS = %w[stage reason failure_source failure_code failure_class provider_status gateway_status provider_rpc_status provider_block_reason model
         batch_id retry_count retry_attempt retry_delay_seconds retry_after_seconds retry_at segment_count saved_count input_tokens output_tokens
-        sent_audio_ms request_audio_ms transcribe_ms dispatch_id dispatch_size decision_id validation cancelled_by stages segment_number attempt].freeze
+        sent_audio_ms request_audio_ms transcribe_ms computation dispatch_id dispatch_size decision_id validation cancelled_by stages segment_number attempt].freeze
       private_constant :FACTS
 
       def event_json(event)

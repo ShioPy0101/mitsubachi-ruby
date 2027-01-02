@@ -25,6 +25,8 @@ SQL やサーバーログを直接見ずに、AI処理で何が起き、提供�
 | 同（使えなかった応答） | `provider_response` イベント、`ai_audio_analyses.retained_response`（最後の1件） | あり |
 | 文章系の呼び出し1回ごとの判定・失敗理由・応答内の状態・トークン数 | `provider_posts[]` の `verdict` など | なし（今後の分から） |
 | 名前の案の有無と、付いたかどうか | 反映の完了イベントの `naming` | なし（今後の分から） |
+| Gateway 自身が行った計算（駅・停留所の補正、経路の参考情報）の結果・時間・失敗 | `computation` イベントの `details.computation` | なし（今後の分から） |
+| 同じ計算が失敗したときに渡した内容 | `computation` イベントの `details.request` | なし（今後の分から） |
 | 送受信の時刻、提供元の状態、Gateway の検証理由 | `ai_audio_transcription_requests.exchange`、`provider_posts[]`、`validation` | なし（今後の分から） |
 | 提供元が 2xx 以外で返した本文 | 保存しない | なし |
 | 送信した音声 | 保存しない（開発環境の `MITSUBACHI_AI_CAPTURE_AUDIO_DIR` だけ） | なし |
@@ -73,6 +75,18 @@ Rails が展開できることと大きさを確かめてファイルに置く�
 - 利用枠などで Gateway が送る前に断ったものは呼び出しに含めない。ジョブの経過に出る。
 - 送信本文と生の応答は数MBになり得る。一覧は `ai_audit_events` の生成列（`gateway_request_id`・`provider_calls`・`outline`）だけを読む。
   生成列にしたのは、この表に Go と Rails の両方が書くため。書き込む側を変えずに、過去の行にも同じ式が効く。
+
+## Gateway 自身の計算
+
+駅・停留所の検索や経路の照合は、外部AIを使わない決まった計算で、Gateway が Durable Object の中で行う。外部AIの呼び出しと混同すると、
+回数や費用、失敗の原因を読み違えるので、`provider_posts` とは別の `computation` イベントに残す。
+
+- AIリクエスト履歴と利用量の集計には含めない。処理履歴の経過、同じ Gateway リクエストの呼び出しの詳細、AI監査ログに出す。
+- `outcome` は `succeeded`、`stopped`（外部AIから使える回答がなく中断。計算の失敗ではない）、`rejected`（入力を読めない）、`failed`。
+- `elapsed_ms` は外部AIの回答を待った時間（`model_wait_ms`）を除き、順番待ちとデータの読み込みを含む。CPU 時間ではない。
+- `details.request` は失敗したときだけあり、文字起こしを含む。一覧と詳細の JSON には `request_saved` だけを載せ、`ai_audit_events/:id` で
+  読んだときに `operation_logs` に残す。失敗した計算には応答が無い。
+- 一般利用者の画面には出さない。計算が失敗して固有名詞を補正できなかったジョブは、固有名詞の工程が `computation_failed` になる。
 
 ## 1つの Gateway リクエストの中の複数の呼び出し
 
@@ -123,7 +137,7 @@ Gateway リクエスト全体の成否を呼び出しに当てはめると、失
 | --- | --- |
 | 処理履歴、開始時の条件、ステータス、時刻、トークン数、判定の理由 | 無期限 |
 | 採用した文字起こしの生の応答（gzip ファイルと控えの `raw_answer`） | 無期限 |
-| 送信本文、文章系の採用した生の応答（DB） | 14日 |
+| 送信本文、文章系の採用した生の応答（DB）、失敗した計算へ渡した内容 | 14日 |
 | 採用しなかった生の応答、採否を判定できなかった応答 | 30日 |
 | 文字起こし・補正の結果（`response`、`recovery`、語、補正の結果） | この処理では消さない |
 | 本文を見た記録（`operation_logs`） | 無期限 |

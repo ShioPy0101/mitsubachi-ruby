@@ -3968,7 +3968,7 @@ paths:
       summary: Read recorded external provider POST bodies for one AI audit event.
       responses:
         "200":
-          description: Recorded provider POST metadata and JSON bodies.
+          description: "data: recorded provider POST metadata and JSON bodies. computation_request: what the Gateway gave its own computation (event computation), only where that failed and until it expires. Reading either is recorded."
         "404":
           description: The audit event was not found in the permitted scope.
   /api/v1/organizations/{organization_id}/group:

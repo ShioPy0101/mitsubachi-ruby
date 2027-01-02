@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_020000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_02_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -321,6 +321,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_020000) do
     t.index [ "analysis_id" ], name: "index_ai_audit_events_on_analysis_id"
     t.index [ "audio_job_id", "id" ], name: "idx_ai_audit_job"
     t.index [ "created_at", "id" ], name: "index_ai_audit_events_on_created_at_and_id"
+    t.index [ "created_at" ], name: "idx_ai_audit_computation_request", where: "(((event)::text = 'computation'::text) AND (details ? 'request'::text))"
     t.index [ "gateway_request_id" ], name: "idx_ai_audit_gateway_request", where: "(gateway_request_id IS NOT NULL)"
     t.index [ "id" ], name: "idx_ai_audit_retained_content", where: "((outline IS NOT NULL) AND (NOT (outline ? 'content_expired_at'::text)))"
     t.index [ "organization_id", "created_at", "id" ], name: "idx_ai_audit_org_time"
