@@ -34,7 +34,8 @@ module PushNotifications
     # ドライブ統合型には履歴の画面が無いので、素材を保存したフォルダを開く。
     def result_folder_id
       folders = @submission.ai_audio_jobs.includes(:source).map { |job| job.output_folder_id || job.destination_id || job.source.parent_id }.uniq
-      return unless folders.one?
+      # one? は nil を数えないので、直下と1つのフォルダに分かれた場合を見落とす。
+      return unless folders.size == 1
 
       @submission.organization.drive_items.active.directory.find_by(id: folders.first)&.id
     end

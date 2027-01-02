@@ -18,16 +18,16 @@ module AiMaterials
 
     test "ジョブがまだ無い処理と、1つでも動いているジョブがある処理は、終わっていない" do
       assert_not settled?
-      create_job!("transcription" => "none")
+      create_job!("none")
       assert settled?
-      running = create_job!({ "transcription" => "none" }, state: "running")
+      running = create_job!("none", state: "running")
       assert_not settled?
       running.update!(state: "failed")
       assert settled?, "失敗も終わりとして扱う"
     end
 
     test "文字起こしをする設定では、解析の行がまだ無い区間を終わっていないものとして扱う" do
-      job = create_job!("transcription" => "cloud")
+      job = create_job!("cloud")
       segment = create_segment!(job)
       assert_not settled?
 
@@ -45,7 +45,7 @@ module AiMaterials
     end
 
     test "まとめて送る文字起こしは、利用枠の回復待ちを含め、すべて終わるまで待つ" do
-      job = create_job!("transcription" => "cloud")
+      job = create_job!("cloud")
       segment = create_segment!(job)
       segment.create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "cloud", source_sha256: "b" * 64)
       batch = job.ai_audio_transcription_batches.create!(position: 1, duration_ms: 1000, state: "queued", available_at: Time.current,
@@ -61,7 +61,7 @@ module AiMaterials
     end
 
     test "全体補正は、始まる前の待機も終わっていないものとして扱う" do
-      job = create_job!("transcription" => "cloud")
+      job = create_job!("cloud")
       analysis = create_segment!(job).create_ai_audio_analysis!(transcription_state: "succeeded", transcription_method: "cloud", source_sha256: "b" * 64)
       connection.execute("INSERT INTO ai_audio_collection_reviews (audio_job_id) VALUES (#{job.id})")
       %w[waiting running applying].each do |state|
@@ -91,9 +91,9 @@ module AiMaterials
       connection.execute("UPDATE ai_audio_collection_reviews SET state = '#{state}' WHERE audio_job_id = #{job.id}")
     end
 
-    def create_job!(options, state: "completed")
+    def create_job!(transcription, state: "completed")
       AiAudioJob.create!(organization: @organization, organization_membership: @membership, source: create_audio!, state: state,
-        submission_id: @submission.submission_id, ai_audio_submission: @submission, processing_options: options)
+        submission_id: @submission.submission_id, ai_audio_submission: @submission, processing_options: { "transcription" => transcription })
     end
 
     def create_segment!(job)
