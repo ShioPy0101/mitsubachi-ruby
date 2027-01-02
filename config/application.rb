@@ -35,9 +35,12 @@ module MitsubachiRuby
     # Skip views, helpers and assets when generating a new resource.
     config.api_only = true
 
+    # 期限の無い Cookie は、iOS のホーム画面のアプリを終了すると消えることがある。最後の利用から数えて保持する。
+    # 応答のたびに期限を延ばし、暗号化した値の中の期限もサーバーが確かめる。
     config.session_store(
       :cookie_store,
       key: "_mitsubachi_ruby_session",
+      expire_after: 14.days,
       httponly: true,
       same_site: :lax,
       secure: Rails.env.production?
